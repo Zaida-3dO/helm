@@ -138,11 +138,15 @@ test('the chat menu follows state: archive or restore and delete, stop first whi
   assert.deepEqual(share.find((i) => i.id === 'share')?.submenu?.map((i) => [i.id, i.checked]), [['share:p2', true]]);
   share.find((i) => i.id === 'share')?.submenu?.[0]?.onSelect?.();
   assert.deepEqual(shared, ['p2']);
-  assert.equal(share[share.findIndex((i) => i.id === 'profile') + 1]?.id, 'share');
-  // Pin leads the menu and Archive closes it: the two switches people reach for sit at the ends.
+  // The menu reads as four groups, in order; the entries sit under the group they belong to.
   const order = share.map((i) => i.id);
-  assert.equal(order[0], 'pin');
-  assert.equal(order[order.length - 1], 'archive');
+  assert.deepEqual(
+    order.filter((id) => id.startsWith('g-')),
+    ['g-open', 'g-organise', 'g-share', 'g-archive'],
+  );
+  assert.ok(order.indexOf('profile') > order.indexOf('g-organise') && order.indexOf('profile') < order.indexOf('g-share'));
+  assert.ok(order.indexOf('share') > order.indexOf('g-share') && order.indexOf('share') < order.indexOf('g-archive'));
+  assert.equal(order[order.length - 1], 'archive', 'the archive group closes the menu');
   assert.equal(ids(row('a', { archived: true })).at(-1), 'delete', 'an archived chat ends on Delete permanently');
   // Cost is there for every chat, archived or busy too.
   assert.ok(ids(row('a', { archived: true })).includes('cost') && ids(row('a', { status: 'running' })).includes('cost'));

@@ -112,7 +112,7 @@ export function ProfileScreen({ api, bus, onClose, onManage }: ProfileScreenProp
             aria-label={`${p.name}, ${tileCounts(p)}`}
             onClick={() => choose(p.id)}
           >
-            <ProfileDisc name={p.name} colour={p.colour} size={72} />
+            <ProfileDisc name={p.name} colour={p.colour} size={72} second />
             <span className="pf-tile-name">{p.name}</span>
             <span className="pf-tile-sub">
               {tileCounts(p)}

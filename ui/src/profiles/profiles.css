@@ -8,10 +8,18 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  color: #fff;
+  /* White on the saturated disc in both themes: a contrast constant, not a theme colour. */
+  color: white;
   font-weight: 600;
   line-height: 1;
   user-select: none;
+}
+
+/* The choose-a-profile screen's avatar: the app's second colour at the dialog's corner. */
+.pf-disc.second {
+  background: var(--accent-2-bg);
+  color: var(--accent-2);
+  border-radius: var(--radius-dialog);
 }
 
 .pf-dot {

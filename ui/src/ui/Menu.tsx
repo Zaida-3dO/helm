@@ -17,7 +17,8 @@ import { layoutSize, nextIndex, placeAtPoint } from './place.ts';
 
 export interface MenuItem {
   id: string;
-  label: ReactNode;
+  /** The item's words; a heading carries them in `heading` instead. */
+  label?: ReactNode;
   icon?: ReactNode;
   /** A chord hint, shown right-aligned. Prefer `command`, which can never go stale. */
   shortcut?: string;
@@ -29,6 +30,8 @@ export interface MenuItem {
   separator?: boolean;
   /** A ticked item (radio or checkbox entries). */
   checked?: boolean;
+  /** A quiet label over a run of items: the menu reads as groups, not one list. */
+  heading?: string;
   submenu?: MenuItem[];
   onSelect?: () => void;
 }
@@ -87,7 +90,7 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
     onClose();
     it.onSelect?.();
   };
-  const disabled = items.map((i) => !!i.disabled);
+  const disabled = items.map((i) => !!(i.disabled || i.heading !== undefined));
   const hint = (it: MenuItem) => (it.command !== undefined ? keys.chordFor(it.command) : it.shortcut);
   return createPortal(
     <>
@@ -120,6 +123,9 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
         {items.map((it, i) => (
           <div key={it.id} className="ui-menu-slot">
             {it.separator && <div className="ui-menu-sep" role="separator" />}
+            {it.heading !== undefined ? (
+              <div className="ui-menu-heading">{it.heading}</div>
+            ) : (
             <button
               type="button"
               role={it.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
@@ -141,6 +147,7 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
               {hint(it) && <kbd>{hint(it)}</kbd>}
               {it.submenu && <Icon name="chevron-right" size={12} />}
             </button>
+            )}
             {it.submenu && sub === i && (
               <div className="ui-menu ui-submenu" role="menu">
                 {it.submenu.map((s) => (

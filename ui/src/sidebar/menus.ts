@@ -90,18 +90,20 @@ export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] 
   const r = i.row;
   const busy = r.status === 'starting' || r.status === 'running' || r.status === 'stopping';
   const archivedGroup = i.projects.find((p) => p.id === r.groupProjectId)?.archived ?? false;
-  const items: MenuItem[] = [
-    // Pin leads the menu (and Archive closes it): the two switches people reach for sit at the ends,
-    // and everything else keeps its order between them.
-    { id: 'pin', label: r.pinned ? 'Unpin chat' : 'Pin chat', shortcut: 'Ctrl+Alt+P', onSelect: () => a.pin(!r.pinned) },
+  // Four groups, in the order a person reaches for them: carry the work on, shape the chat, hand
+  // it to someone, put it away. A heading names the group; the items keep their order within it.
+  const open: MenuItem[] = [
     { id: 'fork', label: 'Fork chat', shortcut: 'Ctrl+Shift+F', disabled: archivedGroup, onSelect: a.fork },
-    { id: 'rename', label: 'Rename chat…', shortcut: 'Ctrl+Alt+R', onSelect: a.rename },
-    // Compacting summarises the conversation so far to free context; not while a turn runs.
-    { id: 'compact', label: 'Compact context', disabled: r.archived || busy, onSelect: a.compact },
     // Rolling over needs the chat idle: the agent writes the hand-off in a turn of its own.
     { id: 'rollover', label: 'Roll over…', disabled: r.archived || busy || archivedGroup, onSelect: a.rollOver },
-    { id: 'cost', label: 'Cost…', onSelect: a.cost },
-    { id: 'export', label: 'Export as Markdown', onSelect: a.exportMarkdown },
+    // Compacting summarises the conversation so far to free context; not while a turn runs.
+    { id: 'compact', label: 'Compact context', disabled: r.archived || busy, onSelect: a.compact },
+  ];
+  const organise: MenuItem[] = [
+    { id: 'pin', label: r.pinned ? 'Unpin chat' : 'Pin chat', shortcut: 'Ctrl+Alt+P', onSelect: () => a.pin(!r.pinned) },
+    { id: 'rename', label: 'Rename chat…', shortcut: 'Ctrl+Alt+R', onSelect: a.rename },
+    { id: 'mute', label: r.muted ? 'Unmute chat' : 'Mute chat', onSelect: () => a.mute(!r.muted) },
+    { id: 'unread', label: 'Mark as unread', shortcut: 'Ctrl+Shift+U', disabled: r.unread, onSelect: a.markUnread },
     {
       id: 'move',
       label: 'Move to project',
@@ -115,54 +117,54 @@ export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] 
           onSelect: () => a.moveTo(p.id),
         })),
     },
+    { id: 'cost', label: 'Cost…', onSelect: a.cost },
   ];
   if (a.moveToProfile && i.profiles && i.profiles.length > 1) {
     const moveToProfile = a.moveToProfile;
-    items.push({
+    organise.push({
       id: 'profile',
       label: 'Move to profile',
       submenu: i.profiles.map((p) => ({ id: `profile:${p.id}`, label: p.name, checked: p.current, disabled: p.current, onSelect: () => moveToProfile(p.id) })),
     });
   }
-  if (a.shareWith && i.shares && i.shares.length > 0) {
-    const shareWith = a.shareWith;
-    items.push({
-      id: 'share',
-      label: 'Share with',
-      submenu: i.shares.map((p) => ({ id: `share:${p.id}`, label: p.name, checked: p.shared, onSelect: () => shareWith(p.id) })),
-    });
-  }
   if (i.view !== 'activity') {
     const targets = nestTargets(i);
-    items.push({
+    organise.push({
       id: 'nest',
       label: 'Nest under…',
       disabled: targets.length === 0,
       submenu: targets.map((t) => ({ id: `nest:${t.chatId}`, label: t.title, onSelect: () => a.nestUnder(t.chatId) })),
     });
-    if (r.parentChatId) items.push({ id: 'top', label: 'Move to top level', onSelect: a.topLevel });
+    if (r.parentChatId) organise.push({ id: 'top', label: 'Move to top level', onSelect: a.topLevel });
     if (r.hasChildren || i.siblings.some((s) => s.parentChatId === r.chatId)) {
-      items.push({ id: 'children', label: i.expanded ? 'Collapse started chats' : 'Expand started chats', onSelect: a.toggleChildren });
+      organise.push({ id: 'children', label: i.expanded ? 'Collapse started chats' : 'Expand started chats', onSelect: a.toggleChildren });
     }
   }
-  // The entries from here on are a plain list: an item added before Archive (a new switch for
-  // the chat) slots in without moving the others, and Archive always closes the menu.
-  items.push(
-    { id: 'unread', label: 'Mark as unread', shortcut: 'Ctrl+Shift+U', disabled: r.unread, onSelect: a.markUnread },
-    { id: 'mute', label: r.muted ? 'Unmute chat' : 'Mute chat', onSelect: () => a.mute(!r.muted) },
-  );
-  if (r.archived) {
-    items.push({ id: 'restore', label: 'Restore chat', onSelect: a.restore });
-    items.push({ id: 'delete', label: 'Delete permanently…', danger: true, disabled: busy, onSelect: a.remove });
-  } else {
-    items.push({
-      id: 'archive',
-      label: 'Archive chat',
-      shortcut: 'Ctrl+Shift+Backspace',
-      onSelect: a.archive,
+  const share: MenuItem[] = [{ id: 'export', label: 'Export as Markdown', onSelect: a.exportMarkdown }];
+  if (a.shareWith && i.shares && i.shares.length > 0) {
+    const shareWith = a.shareWith;
+    share.unshift({
+      id: 'share',
+      label: 'Share with',
+      submenu: i.shares.map((p) => ({ id: `share:${p.id}`, label: p.name, checked: p.shared, onSelect: () => shareWith(p.id) })),
     });
   }
-  return items;
+  const archive: MenuItem[] = r.archived
+    ? [
+        { id: 'restore', label: 'Restore chat', onSelect: a.restore },
+        { id: 'delete', label: 'Delete permanently…', danger: true, disabled: busy, onSelect: a.remove },
+      ]
+    : [{ id: 'archive', label: 'Archive chat', shortcut: 'Ctrl+Shift+Backspace', onSelect: a.archive }];
+  return [
+    { id: 'g-open', heading: 'Open' },
+    ...open,
+    { id: 'g-organise', heading: 'Organise' },
+    ...organise,
+    { id: 'g-share', heading: 'Share' },
+    ...share,
+    { id: 'g-archive', heading: 'Archive' },
+    ...archive,
+  ];
 }
 
 export interface ProjectMenuActions {

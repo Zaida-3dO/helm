@@ -8,7 +8,7 @@ import type { ChangeRecord, ChangeSection, ChangesView, DiffSide, DiffView, Pane
 import { panelOps } from '../../api/panel.ts';
 import { useShell } from '../../shell/context.ts';
 import { Markdown } from '../../markdown/index.ts';
-import { Button, TextArea } from '../../ui/index.ts';
+import { Badge, Button, GroupHead, TextArea } from '../../ui/index.ts';
 import { focusComment, pendingComments, report, setComments } from '../context/store.ts';
 import { BranchIcon, ChevronIcon, FileDiffIcon, ReloadIcon, WrapIcon } from '../icons.tsx';
 import { openInPanel, panelStore } from '../registry.ts';
@@ -168,18 +168,18 @@ export function ChangesSlot({ chatId, visible }: { chatId: string | null; visibl
           <ModeSwitch mode={mode} onChange={setMode} />
         </div>
       )}
-      <div className="ch-subtitle">
+      <div className="ch-head">
         <span className="ch-branch">
           <BranchIcon />
           <span>{view?.branch ?? (view ? 'detached' : '')}</span>
         </span>
-        <span className="ch-count">{view ? `${changed} changed` : ''}</span>
+        {view && <Badge label={`${changed} files changed`}>{changed}</Badge>}
+        <span className="ch-head-gap" />
         <WrapToggle wrap={wrap} onToggle={() => setWrap((w) => !w)} />
         <Button variant="icon" label="Refresh changes from disk" onClick={() => setTick((t) => t + 1)} disabled={loading}>
           <ReloadIcon />
         </Button>
       </div>
-      <div className="ch-notice">Working tree · Staged: compared with HEAD · Unstaged: compared with the index</div>
       {error && (
         <div className="ch-error" role="alert">
           {error.message}
@@ -193,9 +193,9 @@ export function ChangesSlot({ chatId, visible }: { chatId: string | null; visibl
             if (section === 'conflicts' && rows.length === 0) return null;
             return (
               <section key={section} className="ch-section" data-testid="changes-section" data-section={section}>
-                <h3 className="ch-heading" tabIndex={-1} data-section-head={section}>
-                  {SECTION_TITLE[section].toUpperCase()} ({rows.length})
-                </h3>
+                <div tabIndex={-1} data-section-head={section}>
+                  <GroupHead count={rows.length}>{SECTION_TITLE[section]}</GroupHead>
+                </div>
                 {section === 'conflicts' && <div className="ch-hint">Resolve conflicts in your editor or terminal.</div>}
                 {rows.length === 0 && <div className="ch-hint">{EMPTY_TEXT[section]}</div>}
                 {rows.map((r) => (
@@ -316,7 +316,7 @@ function FileRow({ ops, chatId, repoTop, record: r, open, wrap, onToggle, busy, 
               if (busy === null) onStage();
             }}
           >
-            {r.section === 'staged' ? '−' : '+'}
+            <span className={r.section === 'staged' ? 'ch-del' : 'ch-add'}>{r.section === 'staged' ? '−' : '+'}</span>
           </Button>
         )}
       </div>
@@ -375,7 +375,7 @@ function TurnReview({ ops, chatId, messageId, wrap }: { ops: PanelOps; chatId: s
   if (files.length === 0) return <Empty heading="Nothing recorded" text="That turn's edits are no longer available." />;
   return (
     <div className="ch-scroll" data-testid="turn-review">
-      <div className="ch-notice">Net change this turn: what the agent edited, not the current state of the files</div>
+      <div className="ch-hint">Net change this turn: what the agent edited, not the current state of the files</div>
       {files.map((f) => {
         const isOpen = open.has(f.path);
         const { dir, base } = splitPath(f.repositoryPath);
