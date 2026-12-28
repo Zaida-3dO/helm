@@ -4792,6 +4792,38 @@ mod tests {
             6,
             "the caller and the five new chats: no refusal made a chat"
         );
+        // The job's own end-of-turn check rides with the new chat; on another PC it is refused.
+        let r = create(
+            &h,
+            &t,
+            &a,
+            json!({"projectId": "b-home", "endCheck": "node check.mjs"}),
+        )
+        .await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            h.col(&format!(
+                "SELECT end_check FROM chats WHERE id = '{}'",
+                r["result"]["chatId"].as_str().unwrap()
+            )),
+            ["node check.mjs"],
+            "{r}"
+        );
+        let r = create(
+            &h,
+            &t,
+            &a,
+            json!({"projectId": "b-home", "device": "nowhere", "endCheck": "node check.mjs"}),
+        )
+        .await;
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("endCheck is stored on the PC"),
+            "{r}"
+        );
         // A chat started from the deepest level goes beside its starter, under the starter's parent.
         let id = |r: Value| r["result"]["chatId"].as_str().unwrap().to_owned();
         let c1 = id(create(&h, &t, &a, json!({"title": "Child"})).await);
