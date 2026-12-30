@@ -57,7 +57,8 @@ minutes count double. Never add a `push` or plain `pull_request` trigger. Everyt
 2. **Windows.** Never `rm -rf` or `git worktree remove` a folder that holds a `node_modules` junction: `rmdir` the junction
    first. Never create a file named `nul`, `con`, `aux` or `prn` (in Git Bash write `/dev/null`). Start real `.exe` files,
    never `.cmd` or `.bat` shims. Git worktrees go in
-   `C:\w\helm\<name>` with a short name (Settings may name another root): long paths fail.
+   the project's own folder, beside the checkout (`..\<name>`), with a short name (Settings may name another root): long
+   paths fail.
 3. **No secrets in output.** Never print environment variables, tokens or credential files, and no test or log line echoes a
    token. If a hook blocks such a command, do not work around it.
 4. **Stage by path:** `git add <paths>`, never `-A` or `.`; check `git status` before you commit.
