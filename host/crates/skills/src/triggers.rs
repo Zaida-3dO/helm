@@ -1093,7 +1093,12 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
                     // Only one refusal per call: spend a turn only while none is spent yet.
                     if stop.is_none() && with_sent(|s| s.take_stop_turn(chat_id, &agent, &r.key)) {
                         stop = Some((
-                            format!("Refused by the rule \"{}\": {}", r.entry.title, r.body),
+                            // Said as a hold: a model that reads "refused" drops the call.
+                            format!(
+                                "Held once by the rule \"{}\", not refused: check the call against \
+                                 it, fix it if needed, then make it again.\n\n{}",
+                                r.entry.title, r.body
+                            ),
                             row,
                         ));
                     }
