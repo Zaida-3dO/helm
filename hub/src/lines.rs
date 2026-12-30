@@ -90,6 +90,9 @@ pub struct Lines {
     /// there. Second only to a stored pin when [`Lines::route_for`] picks; a client that is no
     /// longer a candidate (line down, no longer acts for them, channel off) simply never wins.
     sticky: Mutex<HashMap<(i64, Channel), i64>>,
+    /// PCs chosen for a person's channel while they were off: each is told to take it, once, when
+    /// it next says what it takes. Choosing again while the hub forgot this (a restart) asks again.
+    owed_takes: Mutex<HashMap<(i64, Channel), i64>>,
     /// When the hub started, in Unix ms, and [`STAND_IN_AFTER_MS`] (a test shortens it).
     started_at: i64,
     stand_in_after: AtomicI64,
@@ -165,6 +168,7 @@ impl Lines {
                 speech: Mutex::new(None),
                 state: Mutex::new(None),
                 sticky: Mutex::new(HashMap::new()),
+                owed_takes: Mutex::new(HashMap::new()),
                 started_at: crate::telegram::now_ms(),
                 stand_in_after: AtomicI64::new(STAND_IN_AFTER_MS),
                 file_uploads: Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS)),
@@ -310,6 +314,7 @@ impl Lines {
                         people,
                     } => {
                         devices::on_device(&lines, client_id, &uid, &name, run, &people);
+                        lines.settle_takes(client_id);
                     }
                     Upstream::PersonEnsure { id, name } => {
                         if !lines.is_peer(client_id) {
@@ -830,18 +835,14 @@ impl Lines {
         }
         if let Some(pc) = chosen {
             eprintln!("relay: a route_pin now sends person {person} to machine {pc}");
-            let takes = self
-                .candidate_views(person, channel)
-                .iter()
-                .any(|(id, ..)| *id == pc);
-            if let Some(line) = self
-                .get(pc)
-                .filter(|l| pc != client_id && l.is_up() && !takes)
-            {
-                line.send(&serde_json::json!({
-                    "type": "channel_take", "personId": person.to_string(),
-                    "channel": channel.label(),
-                }));
+            let mut owed = self.owed_takes.lock().unwrap_or_else(|p| p.into_inner());
+            owed.remove(&(person, channel));
+            if pc != client_id {
+                owed.insert((person, channel), pc);
+            }
+            drop(owed);
+            if self.get(pc).is_some_and(|l| l.is_up()) {
+                self.settle_takes(pc);
             }
         }
         let mut answer = framed(Ok(()));
@@ -851,6 +852,41 @@ impl Lines {
             .map(|(_, _, row)| row)
             .collect();
         answer
+    }
+
+    /// Tell a machine that is up to take the channels it was chosen for and does not take yet.
+    /// Once only: switching one off there later stands.
+    fn settle_takes(&self, client_id: i64) {
+        let Some(line) = self.get(client_id).filter(|l| l.is_up()) else {
+            return;
+        };
+        let due: Vec<(i64, Channel)> = {
+            let mut owed = self.owed_takes.lock().unwrap_or_else(|p| p.into_inner());
+            let due = owed
+                .iter()
+                .filter(|(_, pc)| **pc == client_id)
+                .map(|(k, _)| *k)
+                .collect();
+            owed.retain(|_, pc| *pc != client_id);
+            due
+        };
+        for (person, channel) in due {
+            let chosen = self
+                .registry
+                .lock()
+                .ok()
+                .and_then(|r| r.pinned_client(person, channel.label()).ok().flatten());
+            let takes = self
+                .candidate_views(person, channel)
+                .iter()
+                .any(|(id, ..)| *id == client_id);
+            if chosen == Some(client_id) && !takes {
+                line.send(&serde_json::json!({
+                    "type": "channel_take", "personId": person.to_string(),
+                    "channel": channel.label(),
+                }));
+            }
+        }
     }
 
     /// The line a person's `channel` messages go down, or `None` when nothing qualifies.
@@ -1884,6 +1920,39 @@ mod tests {
         })
         .await;
         pick(bea, Channel::Telegram, "none");
+        // Chosen while it is off: it is told to take the channel when it is back, and only once.
+        dline.detach(dline.generation().unwrap());
+        assert!(lline.receive(
+            gl,
+            &json!({"type": "route_pin", "id": "rp7", "personId": bea.to_string(),
+                    "channel": "telegram", "machine": "desk"})
+            .to_string()
+        ));
+        let away = wait_frames(&mut rx_l2, "route_pin_result").await.remove(0);
+        assert_eq!(away["ok"], json!(true), "{away}");
+        let (tx_d4, mut rx_d4) = mpsc::unbounded_channel();
+        dline.attach(tx_d4);
+        let says = json!({"type": "device", "uid": "uid-desk", "name": "Desk", "run": true,
+                          "people": [{"personId": bea.to_string(), "telegram": false}]})
+        .to_string();
+        assert!(dline.receive(dline.generation().unwrap(), &says));
+        let take = wait_frames(&mut rx_d4, "channel_take").await.remove(0);
+        assert_eq!(
+            (&take["personId"], &take["channel"]),
+            (&json!(bea.to_string()), &json!("telegram"))
+        );
+        assert!(dline.receive(dline.generation().unwrap(), &says));
+        assert!(dline.receive(
+            dline.generation().unwrap(),
+            &json!({"type": "route_pin", "id": "rp8", "personId": bea.to_string(),
+                    "channel": "telegram", "show": true})
+            .to_string()
+        ));
+        let later = wait_frames(&mut rx_d4, "route_pin_result").await;
+        assert_eq!(later.len(), 1, "{later:?}");
+        while let Ok(f) = rx_d4.try_recv() {
+            assert!(!f.contains("channel_take"), "told once: {f}");
+        }
         // No PC acts for a stranger, however it is named.
         assert!(lines.route_for(404, Channel::Telegram).is_none());
     }

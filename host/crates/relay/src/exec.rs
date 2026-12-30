@@ -62,6 +62,8 @@ pub struct Wiring {
 enum SendAs<'a> {
     /// The hub person the call was stamped for (none from an older hub: the default applies).
     Person(Option<&'a str>),
+    /// The same, writing in their own words from the hub's Remote page or their phone.
+    OwnWords(Option<&'a str>),
     /// A household peer: not one of this PC's people, so it cannot reach a chat on a third PC.
     Peer,
 }
@@ -117,11 +119,14 @@ impl AppExecutor {
 
     /// Whether `caller` may send to `to` now: at most [`SENDS_PER_MINUTE`] a minute, and the chats
     /// crate's per-target limit ([`helm_chats::tools::PER_PAIR`] per
-    /// [`helm_chats::tools::RATE_WINDOW`]). Checks only; [`Self::record_send`] counts a send.
+    /// [`helm_chats::tools::RATE_WINDOW`]). The second is there to stop two chats answering each
+    /// other for ever, so it leaves out `own_words`: a person writing from their phone. Checks
+    /// only; [`Self::record_send`] counts a send.
     fn check_send(
         log: &mut SendLog,
         caller: &str,
         to: &str,
+        own_words: bool,
         now: Instant,
     ) -> Result<(), ToolFailure> {
         let window = helm_chats::tools::RATE_WINDOW.max(Duration::from_secs(60));
@@ -139,6 +144,9 @@ impl AppExecutor {
             return Err(refused(format!(
                 "At most {SENDS_PER_MINUTE} messages a minute from outside Helm; try again shortly."
             )));
+        }
+        if own_words {
+            return Ok(());
         }
         let pair = log
             .iter()
@@ -199,10 +207,11 @@ impl AppExecutor {
         if archived {
             return Err(refused("That chat is archived."));
         }
+        let own_words = matches!(as_person, SendAs::OwnWords(_));
         // Held across the send, so two concurrent sends cannot both pass the last free place.
         let mut log = self.sends.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
-        Self::check_send(&mut log, caller, to, now)?;
+        Self::check_send(&mut log, caller, to, own_words, now)?;
         let rt = w
             .services
             .get::<helm_chats::ChatRuntime>()
@@ -246,12 +255,16 @@ impl AppExecutor {
         args: &Value,
         framed: &(dyn Fn(&str) -> String + Sync),
     ) -> Result<Value, ToolFailure> {
-        let SendAs::Person(person) = as_person else {
+        let (person, own_words) = match as_person {
+            SendAs::Person(p) => (p, false),
+            SendAs::OwnWords(p) => (p, true),
             // A household peer is not one of this PC's people; the other PC would read the
             // message as someone else's. It reaches only the chats that run here.
-            return Err(refused(
-                "That chat runs on another PC; household callers can only reach chats that run here.",
-            ));
+            SendAs::Peer => {
+                return Err(refused(
+                    "That chat runs on another PC; household callers can only reach chats that run here.",
+                ))
+            }
         };
         let remote = w
             .services
@@ -294,7 +307,7 @@ impl AppExecutor {
         let now = {
             let mut log = self.sends.lock().unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
-            Self::check_send(&mut log, caller, to, now)?;
+            Self::check_send(&mut log, caller, to, own_words, now)?;
             Self::record_send(&mut log, caller, to, now);
             now
         };
@@ -524,7 +537,7 @@ impl Executor for AppExecutor {
                 "app_send_message" if remote => {
                     let named = Self::person_name(w, person);
                     let framed = |b: &str| gate::remote_frame(named.as_deref(), b);
-                    self.send_message(w, caller, SendAs::Person(person), &call.args, &framed)
+                    self.send_message(w, caller, SendAs::OwnWords(person), &call.args, &framed)
                         .await
                 }
                 "app_send_message" => {
@@ -620,7 +633,8 @@ mod tests {
         let mut log = SendLog::new();
         let t0 = Instant::now();
         let ok = |log: &mut SendLog, c: &str, to: &str, t: Instant| {
-            AppExecutor::check_send(log, c, to, t).map(|_| AppExecutor::record_send(log, c, to, t))
+            AppExecutor::check_send(log, c, to, false, t)
+                .map(|_| AppExecutor::record_send(log, c, to, t))
         };
         // Per target: the chats crate's pair limit.
         for _ in 0..helm_chats::tools::PER_PAIR {
@@ -631,9 +645,13 @@ mod tests {
         assert!(!e.changed);
         assert!(ok(&mut log, "remote", "chat-b", t0).is_ok(), "per target");
         assert!(ok(&mut log, "other", "chat-a", t0).is_ok(), "per caller");
+        assert!(
+            AppExecutor::check_send(&mut log, "remote", "chat-a", true, t0).is_ok(),
+            "a person's own words are not held to the limit between chats"
+        );
         // A check that is never recorded (the send was refused) uses up nothing.
         for _ in 0..100 {
-            assert!(AppExecutor::check_send(&mut log, "remote", "chat-c", t0).is_ok());
+            assert!(AppExecutor::check_send(&mut log, "remote", "chat-c", false, t0).is_ok());
         }
         // Per caller per minute.
         let mut log = SendLog::new();

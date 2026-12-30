@@ -142,6 +142,7 @@ pub use agent_settings::{settings_extension, settings_extension_with};
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("relay", tg_ledger::init);
     reg.initializer("relay-tg-sent", tg_sent::init);
+    reg.initializer("relay-phone", phone::init);
 }
 
 use helm_core::credentials::CredentialStore;

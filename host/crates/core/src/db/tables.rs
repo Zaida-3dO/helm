@@ -238,6 +238,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // by the host and that person's Telegram chat's own tools alone.
     ("tg_sent", Data),
     ("tg_standing", Data),
+    // Chats lately started from the phone, so the same request sent again finds its chat.
+    ("phone_started", Data),
     // This PC's mirror of the hub's household Library: the items, the albums and their links, the
     // sync state, the fetched file cache and the undo rows — what the hub said and the files kept
     // for it, never a setting. A chat changes the shelf only through the library's own tool, which

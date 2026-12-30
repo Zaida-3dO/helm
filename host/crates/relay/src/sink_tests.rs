@@ -603,8 +603,7 @@ fn build_env(spawner: Arc<dyn helm_chats::runtime::Spawner>) -> Env {
     helm_profiles::register_migrations(&mut reg);
     helm_devices::register_migrations(&mut reg);
     // The gate ledger rides along: a delivery reads it for items held for the person.
-    reg.initializer("relay", crate::tg_ledger::init);
-    reg.initializer("relay-tg-sent", crate::tg_sent::init);
+    crate::register_migrations(&mut reg);
     let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
     let rt = ChatRuntime::new(
         db.clone(),

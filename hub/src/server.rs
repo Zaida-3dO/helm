@@ -57,6 +57,8 @@ pub struct AppState {
     pub pair_limit: PairLimit,
     /// How many calls each Remote-page token has made lately.
     pub remote: remote::Limiter,
+    /// Which computer lately took each request to start a chat.
+    pub remote_placed: remote::Placed,
 }
 
 impl AppState {
@@ -83,6 +85,7 @@ impl AppState {
             library: None,
             pair_limit: PairLimit::default(),
             remote: remote::Limiter::default(),
+            remote_placed: remote::Placed::default(),
         }
     }
 

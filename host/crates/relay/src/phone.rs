@@ -9,22 +9,32 @@ use helm_chats::submit::{host_send, HostSend};
 use helm_chats::types::SubmissionOrigin;
 use helm_core::db::Database;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 /// How long a new chat's `requestKey` is remembered: a phone on a bad line asks again, and must
 /// find the chat it already started.
-const KEY_KEPT: Duration = Duration::from_secs(10 * 60);
-/// The most keys remembered at once.
-const MAX_KEYS: usize = 200;
-/// The most new chats one person may start this way in [`KEY_KEPT`].
-const MAX_NEW: usize = 20;
+const KEY_KEPT_MS: i64 = 10 * 60_000;
+/// The most new chats one person may start this way in [`KEY_KEPT_MS`].
+const MAX_NEW: i64 = 20;
 /// The most of one message a whole read answers with (bytes).
 const MAX_WHOLE: usize = 200 * 1024;
 
-/// The chats started lately: when, for whom, the phone's key and the answer it got.
+/// Held while a chat is started, so the same request sent twice at once makes one chat.
 #[derive(Default)]
-pub struct Started(tokio::sync::Mutex<VecDeque<(Instant, String, String, Value)>>);
+pub struct Started(tokio::sync::Mutex<()>);
+
+/// The chats started lately: when, for whom, the phone's key and the answer it got. In the
+/// database, so a restart between the two tries does not make a second chat.
+pub(crate) fn init(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS phone_started (
+             id INTEGER PRIMARY KEY,
+             profile_id TEXT NOT NULL,
+             key TEXT NOT NULL,
+             answer TEXT NOT NULL,
+             at INTEGER NOT NULL
+         );",
+    )
+}
 
 /// `app_create_chat` from the phone: a chat of that person's own, on the board they named or the
 /// default one, whose first message is their words in the page's frame. It notifies like any chat
@@ -54,20 +64,36 @@ pub async fn create_chat(
         .get::<helm_chats::ChatRuntime>()
         .ok_or_else(|| refused("Helm's chats are not available."))?;
     let profile = crate::people::profile_for(&db, person).map_err(refused)?;
-    // Held until the chat is there, so the same request sent twice at once makes one chat.
-    let mut log = started.0.lock().await;
-    let now = Instant::now();
-    log.retain(|(at, ..)| now.duration_since(*at) < KEY_KEPT);
+    // Held until the chat is there.
+    let _one = started.0.lock().await;
+    let now = helm_core::now_ms();
     let key = s("requestKey").unwrap_or_default().to_owned();
-    if !key.is_empty() {
-        if let Some((.., answer)) = log
-            .iter()
-            .find(|(_, who, k, _)| *who == profile.id && *k == key)
-        {
-            return Ok(answer.clone());
-        }
+    let (known, lately): (Option<String>, i64) = db
+        .write(|tx| {
+            use rusqlite::OptionalExtension;
+            tx.execute(
+                "DELETE FROM phone_started WHERE at < ?1 OR at > ?2",
+                [now - KEY_KEPT_MS, now],
+            )?;
+            let known = tx
+                .query_row(
+                    "SELECT answer FROM phone_started WHERE profile_id = ?1 AND key = ?2 AND key <> ''",
+                    [&profile.id, &key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let lately = tx.query_row(
+                "SELECT COUNT(*) FROM phone_started WHERE profile_id = ?1",
+                [&profile.id],
+                |r| r.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>((known, lately))
+        })
+        .map_err(|_| refused("Helm's database could not be read."))?;
+    if let Some(answer) = known.and_then(|a| serde_json::from_str(&a).ok()) {
+        return Ok(answer);
     }
-    if log.iter().filter(|(_, who, ..)| *who == profile.id).count() >= MAX_NEW {
+    if lately >= MAX_NEW {
         return Err(refused(
             "Many chats were just started from the phone; try again in a few minutes.",
         ));
@@ -155,9 +181,14 @@ pub async fn create_chat(
         }
     };
     let answer = json!({ "chatId": id, "title": title, "link": format!("helm://chats/{id}") });
-    log.push_back((now, profile.id, key, answer.clone()));
-    if log.len() > MAX_KEYS {
-        log.pop_front();
+    let kept = db.write(|tx| {
+        tx.execute(
+            "INSERT INTO phone_started(profile_id, key, answer, at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![profile.id, key, answer.to_string(), now],
+        )
+    });
+    if let Err(e) = kept {
+        log::warn!("a chat started from the phone could not be noted: {e}");
     }
     Ok(answer)
 }

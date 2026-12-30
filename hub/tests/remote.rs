@@ -304,13 +304,16 @@ async fn a_call_reaches_only_its_own_persons_computers_stamped_as_from_the_page(
     let mut h = hub();
     let phone = h.add("Sam", "phone", "remote");
     let tablet = h.add("Pat", "tablet", "remote");
-    let (desk, laptop, pat_pc) = (
+    let (desk_token, laptop, pat_pc) = (
         h.add("Sam", "desk", "relay"),
         h.add("Sam", "laptop", "relay"),
         h.add("Pat", "pc", "relay"),
     );
-    let (mut desk, mut laptop, mut pat) =
-        (h.connect(&desk), h.connect(&laptop), h.connect(&pat_pc));
+    let (mut desk, mut laptop, mut pat) = (
+        h.connect(&desk_token),
+        h.connect(&laptop),
+        h.connect(&pat_pc),
+    );
     // Sam's page: (machine asked for, which computer's line the call goes down, the machines the
     // answer lists, whether the line is up)
     let sam = ["desk", "laptop"];
@@ -392,6 +395,33 @@ async fn a_call_reaches_only_its_own_persons_computers_stamped_as_from_the_page(
         assert_eq!(v["machines"], json!(["pc"]));
     }
     assert!(desk.frames.try_recv().is_err() && laptop.frames.try_recv().is_err());
+    // A request to start a chat, sent again, goes to the computer that had it: not to the one used
+    // since, and nowhere while that one is off. (the key, which computer it lands on)
+    let start = |key: &str| {
+        let body = call_body(
+            "app_create_chat",
+            json!({"message": "hi", "requestKey": key}),
+        );
+        let (app, phone) = (h.app.clone(), phone.clone());
+        tokio::spawn(async move { json_of(&send(&app, api(Some(&phone), &body)).await.2) })
+    };
+    let made = json!({"ok": true, "result": {"chatId": "n1"}});
+    let first = start("k1");
+    let frame = json_of(&laptop.frames.recv().await.unwrap());
+    answer(&laptop, &frame, made.clone());
+    assert_eq!(first.await.unwrap()["ok"], json!(true));
+    let mut desk = h.connect(&desk_token);
+    let again = start("k1");
+    let frame = json_of(&laptop.frames.recv().await.unwrap());
+    answer(&laptop, &frame, made.clone());
+    assert_eq!(again.await.unwrap()["ok"], json!(true));
+    let other = start("k2");
+    let frame = json_of(&desk.frames.recv().await.unwrap());
+    answer(&desk, &frame, made);
+    assert_eq!(other.await.unwrap()["ok"], json!(true));
+    laptop.line.detach(laptop.generation);
+    assert_eq!(start("k1").await.unwrap()["offline"], json!(true));
+    assert!(desk.frames.try_recv().is_err());
 }
 
 #[tokio::test]

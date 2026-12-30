@@ -113,6 +113,36 @@ impl Limiter {
     }
 }
 
+/// How long the computer that took a `requestKey` is remembered.
+const PLACED_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The computer (client id) that lately took each person's `requestKey`. The key is known there
+/// alone, so the same request sent again must go to it, or a second chat would start elsewhere.
+#[derive(Default)]
+pub struct Placed(Mutex<HashMap<(i64, String), (Instant, i64)>>);
+
+impl Placed {
+    fn of(&self, person: i64, key: &str, now: Instant) -> Option<i64> {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        m.retain(|_, (at, _)| now.duration_since(*at) < PLACED_FOR);
+        m.get(&(person, key.to_owned())).map(|(_, pc)| *pc)
+    }
+
+    fn note(&self, person: i64, key: &str, pc: i64, now: Instant) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((person, key.to_owned()), (now, pc));
+    }
+
+    fn forget(&self, person: i64, key: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(person, key.to_owned()));
+    }
+}
+
 /// Headers every Remote response carries.
 fn harden(mut resp: Response) -> Response {
     let h = resp.headers_mut();
@@ -231,7 +261,15 @@ pub async fn call(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
         .candidate_names(client.person_id, crate::relay::Channel::App);
     machines.sort();
     let started = Instant::now();
+    // A request to start a chat that was made before goes back to the computer that had it.
+    let key = (asked.name == "app_create_chat")
+        .then(|| args["requestKey"].as_str().map(str::trim).unwrap_or(""))
+        .filter(|k| !k.is_empty());
+    let before = key.and_then(|k| state.remote_placed.of(client.person_id, k, started));
     let chosen = match asked.machine.as_deref() {
+        _ if before.is_some() => before
+            .and_then(|pc| state.lines.get(pc))
+            .filter(|l| l.is_up()),
         Some(name) => {
             state
                 .lines
@@ -243,6 +281,16 @@ pub async fn call(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
     };
     let (line, outcome) = match chosen {
         Some(line) => {
+            if let (Some(k), None) = (key, before) {
+                let pc = state
+                    .lines
+                    .candidates_for(client.person_id, crate::relay::Channel::App)
+                    .into_iter()
+                    .find(|(_, _, l)| Arc::ptr_eq(l, &line));
+                if let Some((pc, ..)) = pc {
+                    state.remote_placed.note(client.person_id, k, pc, started);
+                }
+            }
             let outcome = line
                 .call_remote(&client.name, &asked.name, &args, Some(client.person_id))
                 .await;
@@ -250,6 +298,10 @@ pub async fn call(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
         }
         None => (false, CallOutcome::Offline),
     };
+    // It never reached that computer, so the next try may go to any.
+    if let (Some(k), None, CallOutcome::Offline) = (key, before, &outcome) {
+        state.remote_placed.forget(client.person_id, k);
+    }
     // The tool name and the time, never the arguments (a message or an answer may be in them).
     eprintln!(
         "{} remote/call {} {}ms",
