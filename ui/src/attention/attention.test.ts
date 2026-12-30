@@ -4,7 +4,7 @@ import type { ConsentRequest } from '../api/consent.ts';
 import type { AttentionRow, AttentionSummary, Interaction } from '../api/types.ts';
 import { answersInRow, askerOf, askLine, countText, failedChecks, flagFor, inboxCount, inboxRows, mutedKindLabel, mutedRows, nextAttention, parseDelayMinutes, priorityFor, scopeAttention, snoozeChoices, triageKindFor, whenText } from './model.ts';
 
-const row = (chatId: string, kind: AttentionRow['kind'] = 'question'): AttentionRow => ({ chatId, title: chatId, project: 'p', kind, reason: 'r', profileId: '' });
+const row = (chatId: string, kind: AttentionRow['kind'] = 'question'): AttentionRow => ({ chatId, title: chatId, project: 'p', kind, reason: 'r', profileId: '', filed: false });
 const summary = (over: Partial<AttentionSummary> = {}): AttentionSummary => ({
   badge: 0,
   busy: 0,
@@ -167,6 +167,8 @@ test('a chat shows the note only while the host lists it as flagged and the chec
   const s = summary({ flagged: [{ ...row('f', 'triage'), reason: 'The tests were never run.' }], needsYou: [row('a')] });
   assert.equal(flagFor(s, 'f')?.reason, 'The tests were never run.');
   assert.equal(flagFor(s, 'a'), null, 'a chat waiting on you has its own card, not this note');
+  const asked = summary({ needsYou: [{ ...row('a'), filed: true }] });
+  assert.equal(flagFor(asked, 'a', false)?.chatId, 'a', 'a filed flag shows whether or not the idle check is on');
   assert.equal(flagFor(s, 'f', false), null, 'switching the check off hides it at once');
   assert.equal(flagFor(summary(), 'f'), null, 'once the flag clears, the note goes');
   assert.equal(flagFor(null, 'f'), null);

@@ -10,4 +10,8 @@ reason: string,
  * The profile the chat belongs to; empty for a chat nobody owns (the home profile's). The
  * window keeps the rows of the profile it shows; the badge, tray and keep-awake count all.
  */
-profileId: string, };
+profileId: string, 
+/**
+ * Listed for a flag its agent or Helm filed: no card asks it, so the chat itself says why.
+ */
+filed: boolean, };

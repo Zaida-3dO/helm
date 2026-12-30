@@ -1,6 +1,7 @@
-// The idle check's note inside a chat: when the chat you opened is flagged as quiet but possibly
-// unfinished, the reason sits just above the composer with Snooze and Mark complete. It follows the
-// host's attention summary, so it goes away when the flag clears (new activity, snoozed, marked
+// The flag's note inside a chat: when the chat you opened is flagged, why sits just above the
+// composer with Snooze and Mark complete. A flag its agent or Helm filed waits on your reply; the
+// idle check's says the chat may still need you. It follows the host's attention summary, so it
+// goes away when the flag clears (answered, new activity for the idle check's, snoozed, marked
 // complete, or the check switched off).
 
 import { useEffect, useRef, useState } from 'react';
@@ -37,13 +38,13 @@ function useSummary(ops: ChatOps): AttentionSummary | null {
  */
 export function FlagNote({ chatId, ops, devOps }: { chatId: string; ops: ChatOps; devOps?: RemoteChatOps }) {
   const summary = useSummary(ops);
-  const [remoteFlag, setRemoteFlag] = useState<{ chatId: string; kind: string; reason: string } | null>(null);
+  const [remoteFlag, setRemoteFlag] = useState<{ chatId: string; kind: string; reason: string; filed?: boolean } | null>(null);
   useEffect(() => {
     if (!devOps) return;
     let live = true;
     devOps
       .attention([chatId])
-      .then((r) => live && setRemoteFlag(r.flagged.find((f) => f.chatId === chatId) ?? null))
+      .then((r) => live && setRemoteFlag(r.needsYou.find((f) => f.chatId === chatId && f.filed) ?? r.flagged.find((f) => f.chatId === chatId) ?? null))
       .catch(() => undefined);
     return () => {
       live = false;
@@ -80,10 +81,10 @@ export function FlagNote({ chatId, ops, devOps }: { chatId: string; ops: ChatOps
     onSelect: () => void act(() => ops.snooze(chatId, c.until)),
   }));
   return (
-    <div className="flag-note" data-testid="flag-note" aria-busy={busy ? true : undefined}>
+    <div className="flag-note" data-testid="flag-note" data-filed={row.filed ? true : undefined} aria-busy={busy ? true : undefined}>
       <div className="flag-note-label">
         <IconFlag size={11} filled />
-        Needs attention
+        {row.filed ? 'Waiting on your reply' : 'Needs attention'}
       </div>
       <p className="flag-note-reason" data-testid="flag-note-reason">
         {row.reason}

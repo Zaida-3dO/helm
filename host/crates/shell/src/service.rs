@@ -770,6 +770,7 @@ mod tests {
             kind: k,
             reason: String::new(),
             profile_id: String::new(),
+            filed: false,
         };
         AttentionSummary {
             badge,
@@ -806,6 +807,7 @@ mod tests {
                 kind: AttentionKind::Unread,
                 reason: String::new(),
                 profile_id: String::new(),
+                filed: false,
             })
             .collect();
         s
@@ -1239,6 +1241,7 @@ mod tests {
                     kind: AttentionKind::Running,
                     reason: String::new(),
                     profile_id: String::new(),
+                    filed: false,
                 })
                 .collect();
             s

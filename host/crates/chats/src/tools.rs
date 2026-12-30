@@ -5607,10 +5607,8 @@ mod tests {
         assert_eq!(r["result"]["status"], "filed", "{r}");
         let rows = needs().await;
         assert_eq!(rows.as_array().unwrap().len(), 1);
-        assert!(rows[0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Asked by the agent: Ship it?"));
+        assert_eq!(rows[0]["reason"], "Ship it? Blocked on the answer.");
+        assert_eq!(rows[0]["filed"], true, "the chat itself says why");
         // The same flag again is a duplicate; a different one replaces it.
         let r = call(&h, &t, &a, "app_flag_attention", flag("Ship it?")).await;
         assert_eq!(r["result"]["status"], "duplicate");

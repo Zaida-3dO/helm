@@ -412,6 +412,7 @@ mod tests {
             kind,
             reason: reason.into(),
             profile_id: String::new(),
+            filed: false,
         }
     }
 

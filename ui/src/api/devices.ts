@@ -70,7 +70,7 @@ export function remoteChatOps(api: Api) {
     itemLinks: (chatIds: string[]) => api<{ links: ItemLink[] }>('devices_item_links', { chatIds }),
     /** Needs-you and flag rows of chats that run on other PCs, and the cards they show or raised
      *  (`asks` is missing from an older Helm). */
-    attention: (chatIds: string[]) => api<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks?: AskRow[] }>('devices_attention', { chatIds }),
+    attention: (chatIds: string[]) => api<{ needsYou: { chatId: string; kind: AttentionKind; reason: string; filed?: boolean }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks?: AskRow[] }>('devices_attention', { chatIds }),
   };
 }
 

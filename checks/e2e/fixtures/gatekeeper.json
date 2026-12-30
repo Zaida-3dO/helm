@@ -1,5 +1,5 @@
 {
-  "description": "The question gate and the working mode end to end. One script serves every claude the app starts. The gatekeeper helper's prompt (it carries a <card> block) is answered by the tag in the card's option descriptions: [GATE-DECIDE] takes Rename it, [GATE-ASK] escalates with a brief, [GATE-HANG] never answers. The stop judge's prompt (it carries a <facts> block) answers from the chat's own last line: the sign-in line is a blocker, each phase line continues with a different question (so the run reaches the nudge limit). The titles helper gets a fixed title and the idle check says nothing is needed. A chat asked for one of the flows asks one question or ends on one line; any other message is echoed.",
+  "description": "The question gate and the working mode end to end. One script serves every claude the app starts. The gatekeeper helper's prompt (it carries a <card> block) is answered by the tag in the card's option descriptions: [GATE-DECIDE] takes Rename it, [GATE-ASK] escalates with a brief, [GATE-HANG] never answers. The stop judge's prompt (it carries a <facts> block) answers from the chat's own last line: the finished line is done, the sign-in line is a blocker, each phase line continues with a different question (so the run reaches the nudge limit). The titles helper gets a fixed title and the idle check says nothing is needed. A chat asked for one of the flows asks one question or ends on one line; any other message is echoed.",
   "steps": [
     {
       "repeat": [
@@ -56,60 +56,73 @@
                 {
                   "if": {
                     "saved": "p",
-                    "contains": "package registry"
+                    "contains": "All finished. Done."
                   },
                   "then": [
                     {
-                      "result": "{\"class\": \"blocker\", \"question\": \"Sign in to the package registry?\", \"reason\": \"Only the user can sign in.\", \"confidence\": 0.95}"
+                      "result": "{\"class\": \"done\", \"question\": \"\", \"default\": \"\", \"reason\": \"the work is finished\", \"confidence\": 0.95}"
                     }
                   ],
                   "else": [
                     {
                       "if": {
                         "saved": "p",
-                        "contains": "phase five"
+                        "contains": "package registry"
                       },
                       "then": [
                         {
-                          "result": "{\"class\": \"continue\", \"question\": \"Start phase five?\", \"default\": \"Start phase five\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
+                          "result": "{\"class\": \"blocker\", \"question\": \"Sign in to the package registry?\", \"reason\": \"Only the user can sign in.\", \"confidence\": 0.95}"
                         }
                       ],
                       "else": [
                         {
                           "if": {
                             "saved": "p",
-                            "contains": "phase four"
+                            "contains": "phase five"
                           },
                           "then": [
                             {
-                              "result": "{\"class\": \"continue\", \"question\": \"Start phase four?\", \"default\": \"Start phase four\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
+                              "result": "{\"class\": \"continue\", \"question\": \"Start phase five?\", \"default\": \"Start phase five\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
                             }
                           ],
                           "else": [
                             {
                               "if": {
                                 "saved": "p",
-                                "contains": "phase three"
+                                "contains": "phase four"
                               },
                               "then": [
                                 {
-                                  "result": "{\"class\": \"continue\", \"question\": \"Start phase three?\", \"default\": \"Start phase three\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
+                                  "result": "{\"class\": \"continue\", \"question\": \"Start phase four?\", \"default\": \"Start phase four\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
                                 }
                               ],
                               "else": [
                                 {
                                   "if": {
                                     "saved": "p",
-                                    "contains": "Shall I go ahead"
+                                    "contains": "phase three"
                                   },
                                   "then": [
                                     {
-                                      "result": "{\"class\": \"continue\", \"question\": \"Go ahead with the next step?\", \"default\": \"Take the next step\", \"reason\": \"the next step is easy to undo\", \"confidence\": 0.9}"
+                                      "result": "{\"class\": \"continue\", \"question\": \"Start phase three?\", \"default\": \"Start phase three\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
                                     }
                                   ],
                                   "else": [
                                     {
-                                      "result": "{\"class\": \"continue\", \"question\": \"Start phase two?\", \"default\": \"Start phase two\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
+                                      "if": {
+                                        "saved": "p",
+                                        "contains": "Shall I go ahead"
+                                      },
+                                      "then": [
+                                        {
+                                          "result": "{\"class\": \"continue\", \"question\": \"Go ahead with the next step?\", \"default\": \"Take the next step\", \"reason\": \"the next step is easy to undo\", \"confidence\": 0.9}"
+                                        }
+                                      ],
+                                      "else": [
+                                        {
+                                          "result": "{\"class\": \"continue\", \"question\": \"Start phase two?\", \"default\": \"Start phase two\", \"reason\": \"the plan carries on\", \"confidence\": 0.9}"
+                                        }
+                                      ]
                                     }
                                   ]
                                 }

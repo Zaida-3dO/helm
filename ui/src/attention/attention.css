@@ -81,7 +81,7 @@
   justify-self: start;
 }
 
-/* The note in a chat, above the composer: the idle check's reason in the app's warning colours. */
+/* The note in a chat, above the composer: why it is flagged, in the app's warning colours. */
 .flag-note {
   padding: calc(10 * var(--ui-unit)) calc(12 * var(--ui-unit)) calc(8 * var(--ui-unit)) calc(14 * var(--ui-unit));
   border: 1px solid color-mix(in oklab, var(--warn) 35%, var(--line));
@@ -113,6 +113,11 @@
   -webkit-line-clamp: 3;
   line-clamp: 3;
   overflow: hidden;
+}
+
+/* A filed flag is what the chat is waiting on: it is read in full. */
+.flag-note[data-filed] .flag-note-reason {
+  display: block;
 }
 
 .flag-note-actions {

@@ -552,6 +552,9 @@ pub struct AttentionRow {
     /// The profile the chat belongs to; empty for a chat nobody owns (the home profile's). The
     /// window keeps the rows of the profile it shows; the badge, tray and keep-awake count all.
     pub profile_id: String,
+    /// Listed for a flag its agent or Helm filed: no card asks it, so the chat itself says why.
+    #[serde(default)]
+    pub filed: bool,
 }
 
 /// What a muted chat is holding for the user.

@@ -179,6 +179,7 @@ mod tests {
             kind: k,
             reason: String::new(),
             profile_id: String::new(),
+            filed: false,
         };
         AttentionSummary {
             badge: 0,

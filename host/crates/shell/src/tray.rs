@@ -170,6 +170,7 @@ mod tests {
             kind,
             reason: String::new(),
             profile_id: String::new(),
+            filed: false,
         }
     }
 

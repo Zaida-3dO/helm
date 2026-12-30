@@ -4625,6 +4625,7 @@ fn a_note(chat: &str) -> voice_watch::Note {
         kind: AttentionKind::Approval,
         reason: "Waiting for an approval".into(),
         profile_id: String::new(),
+        filed: false,
     });
     let mut w = voice_watch::Watch::default();
     w.summary(&empty, Some("v"), 0);

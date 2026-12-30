@@ -140,6 +140,37 @@ pub(crate) fn reason_below(title: &str, kind: AttentionKind, more: usize) -> Str
     }
 }
 
+/// A filed flag ([`crate::flags`]) in plain words: what is asked, then why the work waits on it.
+/// Helm's own stops are filed with a one-word class before the reason, and a stand-in question
+/// when nothing was asked.
+fn flag_reason(question: &str, why: &str) -> String {
+    const STOPS: [(&str, &str); 3] = [
+        ("Blocker: ", "Stopped by a blocker: "),
+        ("Limit: ", "Stopped at a limit: "),
+        ("Failure: ", "Stopped by a failure: "),
+    ];
+    let question = question.trim();
+    let (said, why) = STOPS
+        .iter()
+        .find_map(|(word, lead)| {
+            let said = why.strip_prefix(word)?;
+            Some((said, format!("{lead}{said}")))
+        })
+        .unwrap_or_else(|| (why, why.to_owned()));
+    if question.is_empty() || question == "Helm stopped this chat" || question == said {
+        return why;
+    }
+    if why.is_empty() {
+        return question.to_owned();
+    }
+    let stop = if question.ends_with(['.', '?', '!', '\u{2026}']) {
+        ""
+    } else {
+        "."
+    };
+    format!("{question}{stop} {why}")
+}
+
 /// Whether the user set `chat` aside (addressed, or snoozed past `now`) at or after `stamp`.
 fn set_aside_since(
     tx: &Transaction<'_>,
@@ -327,6 +358,7 @@ pub fn compute(
         kind,
         reason: reason(kind, c.marked).to_owned(),
         profile_id: c.profile.clone(),
+        filed: false,
     };
     let mut s = AttentionSummary {
         badge: 0,
@@ -382,10 +414,9 @@ pub fn compute(
             let held = match (live_need, from_below, asked) {
                 (Some(k), _, _) => Some((muted_kind(k), reason(k, false).to_owned())),
                 (None, Some((k, why)), _) => Some((muted_kind(k), why)),
-                (None, None, Some((question, why))) => Some((
-                    MutedKind::Flag,
-                    format!("Asked by the agent: {question} (Why it blocks the work: {why})"),
-                )),
+                (None, None, Some((question, why))) => {
+                    Some((MutedKind::Flag, flag_reason(question, why)))
+                }
                 (None, None, None) => None,
             };
             if let Some((kind, reason)) = held {
@@ -435,8 +466,8 @@ pub fn compute(
             match (live_need, from_below, asked) {
                 (None, Some((_, why)), _) => r.reason = why,
                 (None, None, Some((question, why))) => {
-                    r.reason =
-                        format!("Asked by the agent: {question} (Why it blocks the work: {why})");
+                    r.reason = flag_reason(question, why);
+                    r.filed = true;
                 }
                 _ => {}
             }
@@ -874,10 +905,27 @@ mod tests {
         assert_eq!(held.len(), 2, "{held:?}");
         assert!(held.contains(&("flagged", MutedKind::Flag)));
         assert!(held.contains(&("asks", MutedKind::Approval)));
-        assert!(s
-            .muted
-            .iter()
-            .any(|r| r.reason.contains("Asked by the agent: Ship it?")));
+        assert!(s.muted.iter().any(|r| r.reason == "Ship it? Blocked"));
+        // Helm's own stops read as one sentence, without the stand-in question or a repeat of it.
+        for (question, why, said) in [
+            (
+                "Helm stopped this chat",
+                "Blocker: only you can sign in.",
+                "Stopped by a blocker: only you can sign in.",
+            ),
+            (
+                "Which account?",
+                "Blocker: Which account?",
+                "Stopped by a blocker: Which account?",
+            ),
+            (
+                "Can you sign in",
+                "Limit: the week is used up.",
+                "Can you sign in. Stopped at a limit: the week is used up.",
+            ),
+        ] {
+            assert_eq!(flag_reason(question, why), said);
+        }
         // Unmuting moves the same flag into Needs you, and the badge counts it.
         exec(&db, "DELETE FROM chat_mutes WHERE chat_id = ?1", &[&flag]);
         let s = summary(&db, &needs);

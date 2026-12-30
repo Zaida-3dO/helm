@@ -15,7 +15,8 @@
 // default; switching it to run puts the run text in the next chat's launch, a turn that ends by
 // asking is held with a quiet checking line and answered with an App nudge instead of a finished
 // notice, the nudge shows up under "Decided for you" where Change answer still works, a real
-// blocker ends on a Blocker row that counts in attention, a chat that keeps asking ends on a
+// blocker ends on a Blocker row that counts in attention and says why inside the chat until it is
+// marked complete, a chat that keeps asking ends on a
 // "Stopped to ask" row after three nudges, and a chat on Gather only (the composer switch) is never
 // judged for a stop at all while its turns carry the gather line.
 //
@@ -292,6 +293,18 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
       assert.equal(asked.verdict, "escalated");
       assert.equal(asked.channel, "stop");
       assert.equal(asked.stopClass, "blocker");
+
+      // The open chat says why it is flagged, above the composer, and the flag can be cleared.
+      const note = page2().locator(tid("flag-note", '[data-filed="true"]'));
+      await note.waitFor({ timeout: 20_000 });
+      assert.equal(
+        ((await page2().locator(tid("flag-note-reason")).textContent()) ?? "").trim(),
+        "Sign in to the package registry? Stopped by a blocker: Only the user can sign in.",
+      );
+      await shot(page2(), OUT, "flag-note");
+      await page2().locator(tid("flag-note-complete")).click();
+      await note.waitFor({ state: "detached", timeout: 20_000 });
+      await until("the flag cleared", async () => !(await needsYou2(chat)), 20_000);
     } finally {
       await shot(page2(), OUT, "workmode-blocker");
     }

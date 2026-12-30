@@ -181,11 +181,13 @@ export function groupLabel(g: InboxGroup): string {
   return g === 'needsYou' ? 'Waiting on you' : g === 'flagged' ? 'May still need you' : g === 'stalled' ? 'May be stuck' : 'Ready to read';
 }
 
-/** The idle check's flag on one chat, or null: the row the host lists for it among the quiet chats
- *  that may still need you. `enabled: false` hides it at once when the check was just switched off. */
+/** The flag one chat shows inside itself, or null: the one its agent or Helm filed (no card asks
+ *  it), else the idle check's row among the quiet chats that may still need you. `enabled: false`
+ *  hides the idle check's at once when the check was just switched off. */
 export function flagFor(s: AttentionSummary | null, chatId: string, enabled = true): AttentionRow | null {
-  if (!s || !enabled) return null;
-  return s.flagged.find((r) => r.chatId === chatId) ?? null;
+  if (!s) return null;
+  const filed = s.needsYou.find((r) => r.chatId === chatId && r.filed);
+  return filed ?? (enabled ? (s.flagged.find((r) => r.chatId === chatId) ?? null) : null);
 }
 
 /** What the idle check judged about one listed chat: its priority chip, or null (an older verdict has none). */
