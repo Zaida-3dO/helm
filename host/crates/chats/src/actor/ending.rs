@@ -238,7 +238,11 @@ impl Actor {
                 rows.collect::<rusqlite::Result<_>>()
             })
             .unwrap_or_default();
-        for (i, sid) in ids.iter().enumerate() {
+        let going: Vec<&String> = ids
+            .iter()
+            .filter(|sid| !crate::rollover::holds(&self.sh.db, &chat, sid))
+            .collect();
+        for (i, sid) in going.into_iter().enumerate() {
             // The first opens the turn; the rest are read at its first boundary, in order.
             let mode = if i == 0 { "prompt" } else { "steer" };
             self.write(|t| {

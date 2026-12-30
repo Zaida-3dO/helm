@@ -22,7 +22,7 @@ use serde_json::Value;
 pub const STOP_CAPS: Caps = Caps {
     running: 1,
     waiting: 10,
-    per_hour: 30,
+    per_hour: 60,
 };
 
 /// Nudges a chat gets, until the user writes, before it is let stop.
@@ -45,6 +45,46 @@ const STOP_PHRASES: &[&str] = &[
     "before i proceed",
     "need you to",
 ];
+
+/// What a chat that ends with work still to do tends to say. None of these is proof: the model
+/// reads the conversation and says whether anything is left with nothing set to do it.
+const LEFT_PHRASES: &[&str] = &[
+    "left to do",
+    "what's left",
+    "what\u{2019}s left",
+    "what is left",
+    "still to do",
+    "still needs",
+    "still need to",
+    "still pending",
+    "to be done",
+    "not yet",
+    "remaining",
+    "next steps",
+    "next session",
+    "for whoever",
+    "picks up",
+    "pick it up",
+    "pick this up",
+    "will take over",
+    "takes over",
+    "waiting for",
+    "waiting on",
+    "once it finishes",
+    "when it finishes",
+    "i'll report",
+    "i\u{2019}ll report",
+    "i will report",
+];
+
+/// How much of the end of a message is read for work left: such a note is often a few paragraphs.
+const LEFT_CHARS: usize = 1_500;
+
+/// Whether a chat's last message names work that is still to do, without asking anything.
+pub fn leaves_work(last: &str) -> bool {
+    let lower = tail(last, LEFT_CHARS).to_lowercase();
+    LEFT_PHRASES.iter().any(|p| lower.contains(p))
+}
 
 /// The last `max` characters of `text`.
 pub fn tail(text: &str, max: usize) -> String {
@@ -152,8 +192,6 @@ pub struct Pre<'a> {
     pub gather_only: bool,
     /// The chat's working mode is run to completion.
     pub run_mode: bool,
-    /// The chat runs on a local model: its words never go to Claude.
-    pub local_chat: bool,
     pub side_chat: bool,
     /// The user's latest message came from the phone (Telegram or voice): a live conversation,
     /// where the question is the reply.
@@ -162,6 +200,9 @@ pub struct Pre<'a> {
     pub last: &'a str,
     /// The chat declared a wait on something.
     pub open_wait: bool,
+    /// The chat has sent its hand-over since its latest message came in: what it names as left is
+    /// the business of the chat it reported to.
+    pub handed_over: bool,
 }
 
 /// Why a turn end is not looked at.
@@ -169,7 +210,6 @@ pub struct Pre<'a> {
 pub enum Skip {
     GatherOnly,
     CheckIn,
-    LocalChat,
     SideChat,
     LiveConversation,
     NotAStop,
@@ -184,13 +224,11 @@ pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
         Some(Skip::GatherOnly)
     } else if !p.run_mode {
         Some(Skip::CheckIn)
-    } else if p.local_chat {
-        Some(Skip::LocalChat)
     } else if p.side_chat {
         Some(Skip::SideChat)
     } else if p.live_conversation {
         Some(Skip::LiveConversation)
-    } else if !looks_like_stop(p.last) {
+    } else if !(looks_like_stop(p.last) || (leaves_work(p.last) && !p.handed_over)) {
         Some(Skip::NotAStop)
     } else if is_gathering(p.last) {
         Some(Skip::Gathering)
@@ -206,6 +244,8 @@ pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
 pub enum Class {
     Done,
     Continue,
+    /// It ended without asking, with work left and nothing set to do it.
+    Unfinished,
     Blocker,
     Limit,
     Failure,
@@ -253,6 +293,7 @@ pub fn parse_answer(v: &Value) -> Option<Answer> {
     {
         "done" => Class::Done,
         "continue" => Class::Continue,
+        "unfinished" => Class::Unfinished,
         "blocker" => Class::Blocker,
         "limit" => Class::Limit,
         "failure" => Class::Failure,
@@ -318,6 +359,8 @@ pub enum Nudge {
     UseLocal,
     /// Chats this one started are still working and it declared no wait on them.
     Children { count: i64 },
+    /// The turn ended with work left and nothing set to do it.
+    Unfinished { left: String, next: String },
 }
 
 impl Nudge {
@@ -328,6 +371,7 @@ impl Nudge {
             Self::BelowLimit { .. } => "Is the plan limit reached?".into(),
             Self::UseLocal => "Is the plan limit reached with local work left?".into(),
             Self::Children { .. } => "Are the chats you started finished?".into(),
+            Self::Unfinished { left, .. } => left.clone(),
         }
     }
 
@@ -345,6 +389,7 @@ impl Nudge {
                 "{count} chats you started are still working; declare a wait on them with \
                  app_wait_for and end your turn."
             ),
+            Self::Unfinished { next, .. } => next.clone(),
         }
     }
 }
@@ -430,10 +475,26 @@ pub fn route(a: &Answer, f: &Facts<'_>) -> Route {
                 default: a.default.clone(),
             }
         }
+        Class::Unfinished => {
+            if a.confidence < f.bar || a.default.is_empty() || a.question.is_empty() {
+                return stop(
+                    StopKind::Asked,
+                    why(a, "It stopped with work that may be left."),
+                );
+            }
+            Nudge::Unfinished {
+                left: a.question.clone(),
+                next: a.default.clone(),
+            }
+        }
     };
     // A step that grants authority or signs in is the user's, whatever default the model wrote:
     // a nudge approves nothing.
-    if [a.question.as_str(), a.default.as_str()]
+    // Work left is read for its next step only: the rest of the list, and the end of the message,
+    // may well name a release or a merge that nothing is about to do yet.
+    let unfinished = matches!(carry_on, Nudge::Unfinished { .. });
+    let asked = if unfinished { "" } else { a.question.as_str() };
+    if [asked, a.default.as_str()]
         .iter()
         .any(|t| names_owner_step(t))
     {
@@ -451,8 +512,12 @@ pub fn route(a: &Answer, f: &Facts<'_>) -> Route {
         );
     }
     // Carrying on is checked against what the host can see for itself.
-    let end = tail(f.last, TAIL_CHARS);
-    if [a.question.as_str(), a.default.as_str(), end.as_str()]
+    let end = if unfinished {
+        String::new()
+    } else {
+        tail(f.last, TAIL_CHARS)
+    };
+    if [asked, a.default.as_str(), end.as_str()]
         .iter()
         .any(|t| hard_to_undo(t))
     {
@@ -529,6 +594,13 @@ pub fn nudge_text(n: &Nudge) -> String {
              run locally to local-model chats, wait for them with app_wait_for and end your turn. {STOP_ONLY}"
         ),
         Nudge::Children { .. } => format!("[Helm \u{b7} Run to completion] {} {STOP_ONLY}", n.default()),
+        Nudge::Unfinished { left, next } => format!(
+            "[Helm \u{b7} Run to completion] Your last turn ended with work still to do: \u{ab}{left}\u{bb}. \
+             Nothing is set to do it. Carry on now, starting with: \u{ab}{next}\u{bb}. If another chat is \
+             meant to do it, make sure that chat exists and has been told, and declare a wait on it with \
+             app_wait_for. If it is done, or it is stuck on a blocker only the user can clear, say so and stop.This approves \
+             nothing: a permission, a sign-in or a credential is still the user's to give. {STOP_ONLY}"
+        ),
     }
 }
 
@@ -544,11 +616,11 @@ mod tests {
         Pre {
             gather_only: false,
             run_mode: true,
-            local_chat: false,
             side_chat: false,
             live_conversation: false,
             last: "The report is ready. Shall I go ahead and file it?",
             open_wait: false,
+            handed_over: false,
         }
     }
 
@@ -597,9 +669,19 @@ mod tests {
                 Some(Skip::CheckIn),
             ),
             (
-                "a local chat's words never leave",
-                |p| p.local_chat = true,
-                Some(Skip::LocalChat),
+                "work left without a question goes on",
+                |p| {
+                    p.last = "Phase 3 is in. What\u{2019}s left is the review, for whoever picks up next."
+                },
+                None,
+            ),
+            (
+                "work left in a handed-over chat is its parent's",
+                |p| {
+                    p.last = "Reported. The remaining step is the release chat's.";
+                    p.handed_over = true
+                },
+                Some(Skip::NotAStop),
             ),
             ("a side chat", |p| p.side_chat = true, Some(Skip::SideChat)),
             (
@@ -658,7 +740,7 @@ mod tests {
                 "check in beats the rest",
                 |p| {
                     p.run_mode = false;
-                    p.local_chat = true
+                    p.side_chat = true
                 },
                 Some(Skip::CheckIn),
             ),

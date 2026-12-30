@@ -205,6 +205,23 @@ fn handovers(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<HashMap<String,
 /// its sender and ends in `(<id>)]`. Only the first line counts, so a body cannot pass for it.
 const SENT_BY_K: &str = "substr(substr(s.text, 1, instr(s.text || char(10), char(10)) - 1), -(length(k.id) + 3)) = '(' || k.id || ')]'";
 
+/// Whether `chat` has sent its hand-over since the latest message came in to it.
+pub fn handed_over(tx: &rusqlite::Connection, chat: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM submissions s
+                 JOIN submission_meta m ON m.submission_id = s.id
+                 JOIN chats k ON k.id = ?1
+                 WHERE m.kind = 'completed' AND m.origin = 'other_chat'
+                   AND s.created_at >= COALESCE((SELECT MAX(timestamp) FROM messages
+                                                 WHERE chat_id = ?1 AND role = 'user'), 0)
+                   AND {SENT_BY_K})"
+        ),
+        [chat],
+        |r| r.get(0),
+    )
+}
+
 /// Everything the database says about one chat that handed over at `at`; the live parts of the
 /// decision (`needs`, `background`, `open`) come from the caller. `None` when the chat is gone.
 fn candidate(

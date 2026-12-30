@@ -24,8 +24,10 @@ struct Fake {
 }
 
 impl Host for Fake {
-    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String> {
-        self.jobs.lock().unwrap().push(job.clone());
+    fn run_helper(&self, job: &Value, local: bool) -> Result<(Value, Judge), String> {
+        let mut job = job.clone();
+        job["onLocal"] = json!(local);
+        self.jobs.lock().unwrap().push(job);
         self.answers
             .lock()
             .unwrap()
@@ -316,7 +318,20 @@ fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
         "UPDATE chats SET provider = 'local-x' WHERE id = ?1",
         &[&other],
     );
-    assert!(!t.held(&other, "r9"), "a local chat's words never leave");
+    assert!(t.held(&other, "r9"), "a local chat is judged too");
+    // On a gate of its own: the holds above are never judged, so they keep this one's slots.
+    let l = self::t();
+    l.mode(Some(workmode::Mode::Run));
+    l.sql(
+        "UPDATE chats SET provider = 'local-x' WHERE id = ?1",
+        &[&l.chat],
+    );
+    l.run("local", None);
+    assert_eq!(
+        l.fake.jobs.lock().unwrap().last().unwrap()["onLocal"],
+        true,
+        "and by a local model only"
+    );
     t.sql(
         "UPDATE chats SET provider = NULL, side_source_id = ?2 WHERE id = ?1",
         &[&other, &c],
@@ -519,6 +534,11 @@ fn what_the_judge_does_with_each_answer() {
         .unwrap()
         .contains("1 chats you started are still working"));
     assert_eq!(t.helper_calls(), calls);
+    // One that only says what it waits for is waiting as it should.
+    t.say(&t.chat, "Waiting on the builder's report.");
+    let w = t.run("waits", None);
+    assert_eq!(w.pass_reason.as_deref(), Some("children"));
+    t.say(&t.chat, STOPPING);
     t.sql("UPDATE chats SET status = 'idle' WHERE id = ?1", &[&child]);
     t.end_chain();
 
@@ -573,6 +593,19 @@ fn what_the_judge_does_with_each_answer() {
         .unwrap();
     t.user_says("app", helm_core::now_ms() + 180_000);
     assert_eq!(t.chain(), 1);
+
+    // Work left and nothing set to do it: told to carry on. A merge later in what is left is not
+    // the next step, so it does not make the stop the user's.
+    t.end_chain();
+    t.say(
+        &t.chat,
+        "Built. What is left: the review and the merge, for whoever picks up next.",
+    );
+    let left = json!({"class": "unfinished", "question": "The review and the merge",
+        "default": "Review the branch", "reason": "nothing is set to do it", "confidence": 0.9});
+    let u = t.run("left", Some(Ok(left)));
+    assert_eq!(u.verdict, "decided");
+    assert!(t.sent().last().unwrap().contains("work still to do"));
 
     // Three answers that cannot be used pause the judge, and each lets the turn finish.
     let t2 = self::t();

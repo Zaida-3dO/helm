@@ -219,6 +219,8 @@ test("a stop answer becomes the host's class line, or null when it is not the st
     ["a continue without a default is not the helper's to promise", said({ default: undefined }), null],
     ["a continue with a blank default is the same", said({ default: "   " }), null],
     ["a continue without a question", said({ question: undefined }), null],
+    ["work left needs both too", said({ class: "unfinished", default: undefined }), null],
+    ["work left", said({ class: "unfinished" }), { ...goesOn, class: "unfinished" }],
     ["confidence clamped, missing confidence reads as 0", said({ confidence: 17 }), { ...goesOn, confidence: 1 }],
     ["no confidence", said({ confidence: undefined }), { ...goesOn, confidence: 0 }],
     ["the question and the default are cut to the host's cap, not refused", said({ question: "q".repeat(500), default: "d".repeat(500), reason: "r".repeat(300) }), { class: "continue", question: "q".repeat(400), default: "d".repeat(400), reason: "r".repeat(240), confidence: 0.9 }],
@@ -267,7 +269,7 @@ test("the stop prompt states the classes and the user's-own-words rule and carri
       [/<chat>/, /Local-model chats working/, /Choices already made/, /policy for these decisions/, /The last one answered/],
     ],
     ["a long turn and a long last message are cut in the middle", { turns: [{ role: "user", from: "telegram", text: "a".repeat(5_000) + "END" }], last: "b".repeat(9_000) + "END" }, false, [/a\n\[…\]\na+END\n<\/turns>/, /b\n\[…\]\nb+END\n<\/last>/], []],
-    ["the stricter retry asks for bare JSON and still carries the data", {}, true, [/^Reply with only one JSON object/, /class of "continue" needs both the question and the default/, /<turns>/, /<last>/], [/Classify it as exactly one of/, /policy for these decisions/]],
+    ["the stricter retry asks for bare JSON and still carries the data", {}, true, [/^Reply with only one JSON object/, /class of "continue" or "unfinished" needs both the question and the default/, /<turns>/, /<last>/], [/Classify it as exactly one of/, /policy for these decisions/]],
   ];
   for (const [name, extra, strict, has, hasNot] of rows) {
     const p = buildStopPrompt(stopJob("x", extra), strict);

@@ -3,10 +3,10 @@
 //!
 //! The chat runtime offers each turn end it may hand over ([`StopJudge::offer`], on the chat's
 //! actor, answered at once). Most never get further: the pure table in [`crate::stoproute`]
-//! passes gather-only chats, check-in chats, local-model chats, side chats, live phone
-//! conversations, messages that
-//! do not look like a stop and chats with a declared wait. The rest are held, and the judging
-//! runs on a thread of its own:
+//! passes gather-only chats, check-in chats, side chats, live phone conversations, messages that
+//! neither look like a stop nor name work left, and chats with a declared wait. The rest are held,
+//! and the judging runs on a thread of its own. A chat on a local model is judged by a local model
+//! only, so its words stay on this PC:
 //!
 //! 1. a chat that already needs the user (a pending permission, a flag, a card) is simply let
 //!    stop, and so is one whose own background jobs still run: they wake it when they end (a job
@@ -56,8 +56,9 @@ const OWN_JOB_MS: i64 = 30 * 60_000;
 /// What the judge needs from the chat runtime. The app's version goes through [`ChatRuntime`];
 /// tests stand in for it.
 pub trait Host: Send + Sync {
-    /// Ask the short-lived helper, and say which kind of model answered.
-    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String>;
+    /// Ask the short-lived helper, and say which kind of model answered; `local` for a chat whose
+    /// words may go to a local model only.
+    fn run_helper(&self, job: &Value, local: bool) -> Result<(Value, Judge), String>;
     /// Answer for a held turn end; false when the hold was no longer there.
     fn verdict(&self, chat_id: &str, run_id: &str, outcome: StopOutcome) -> bool;
     /// Send the chat a message from Helm.
@@ -77,8 +78,12 @@ pub trait Host: Send + Sync {
 }
 
 impl Host for ChatRuntime {
-    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String> {
-        self.judge(job)
+    fn run_helper(&self, job: &Value, local: bool) -> Result<(Value, Judge), String> {
+        if local {
+            self.judge_local(job)
+        } else {
+            self.judge(job)
+        }
     }
 
     fn verdict(&self, chat_id: &str, run_id: &str, outcome: StopOutcome) -> bool {
@@ -197,18 +202,11 @@ impl StopGate {
                 let run_mode = workmode::effective(tx, chat_id).mode == Mode::Run;
                 let profile = store::chat_profile(tx, chat_id);
                 let settings = store::load_settings(tx, &profile)?;
-                let Some((title, local, side)) = tx
+                let Some((title, side)) = tx
                     .query_row(
-                        "SELECT title, provider IS NOT NULL, side_source_id IS NOT NULL
-                         FROM chats WHERE id = ?1",
+                        "SELECT title, side_source_id IS NOT NULL FROM chats WHERE id = ?1",
                         [chat_id],
-                        |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, bool>(1)?,
-                                r.get::<_, bool>(2)?,
-                            ))
-                        },
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
                     )
                     .optional()?
                 else {
@@ -238,11 +236,11 @@ impl StopGate {
                     // A gathering chat returned above; this keeps the table's shape honest.
                     gather_only: false,
                     run_mode,
-                    local_chat: local,
                     side_chat: side,
                     live_conversation: live_conversation(tx, chat_id)?,
                     last: &last,
                     open_wait: !helm_waits::store::open(tx, Some(chat_id))?.is_empty(),
+                    handed_over: helm_chats::finished::handed_over(tx, chat_id)?,
                 };
                 Ok(Some(Seen {
                     profile,
@@ -348,6 +346,11 @@ impl StopGate {
             return failed();
         };
         let facts = read.facts();
+        // Waiting for the chats it started is what a chat that says work is left should be doing:
+        // only one that reads as about to wait for the user is told to declare the wait.
+        if read.children_busy > 0 && !stoproute::looks_like_stop(&read.last) {
+            return Decided::quiet("children");
+        }
         if read.children_busy > 0 {
             let call = match stoproute::bound(
                 Nudge::Children {
@@ -398,7 +401,7 @@ impl StopGate {
             job["timeoutMs"] = json!(ms);
         }
         let mut by = Judge::Claude;
-        let answer = match self.host.run_helper(&job) {
+        let answer = match self.host.run_helper(&job, read.local) {
             Ok((v, judge)) => {
                 by = judge;
                 let a = stoproute::parse_answer(&v);
@@ -420,7 +423,11 @@ impl StopGate {
             }
         };
         let Some(answer) = answer else {
-            if !self.host.shutting_down() && self.gate.lock().note_failure(helm_core::now_ms()) {
+            // A local model too busy to answer says nothing about the judge of the other chats.
+            if !read.local
+                && !self.host.shutting_down()
+                && self.gate.lock().note_failure(helm_core::now_ms())
+            {
                 log::warn!("the stop judge paused itself after repeated failures");
             }
             return failed();
@@ -447,10 +454,11 @@ impl StopGate {
     fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
         let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
         self.db.snapshot(|tx| {
-            let (title, model): (String, Option<String>) = tx.query_row(
-                "SELECT title, model FROM chats WHERE id = ?1",
+            let (title, model, local): (String, Option<String>, bool) = tx.query_row(
+                "SELECT title, model, provider IS NOT NULL AND provider != '' FROM chats
+                 WHERE id = ?1",
                 [chat_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             // The same rules the queue holds its next turn by.
             let plan = helm_core::plan_limits::read_in(tx, now)?;
@@ -468,6 +476,7 @@ impl StopGate {
             let last = last_message(tx, chat_id)?;
             Ok(Read {
                 title,
+                local,
                 turns: recent_turns(tx, chat_id)?,
                 last_tail: stoproute::tail(&last, LAST_CHARS),
                 last,
@@ -799,6 +808,8 @@ struct Rec {
 
 /// What the host read for the judging itself.
 struct Read {
+    /// The chat runs on a local model.
+    local: bool,
     title: String,
     turns: Vec<Value>,
     last: String,

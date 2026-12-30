@@ -68,6 +68,11 @@ impl Actor {
         if sub.state != SubmissionState::Saved {
             return;
         }
+        // Sent while the chat rolls over: it waits, and moves to the successor.
+        if crate::rollover::holds(&self.sh.db, &self.chat_id, sid) {
+            self.emit_pending();
+            return;
+        }
         // A message ends any hold on the last turn's finish: that is written and announced first,
         // exactly as it would have been, and the judge's late verdict then finds nothing.
         self.release_stop_hold(true);
@@ -705,18 +710,18 @@ impl Actor {
         self.emit_pending();
     }
 
-    /// How many sends of this chat are saved and not yet handed to Claude.
+    /// How many sends of this chat are saved and not yet handed to Claude, leaving out what its
+    /// roll over holds back.
     pub(super) fn saved_sends(&self) -> usize {
         let chat = self.chat_id.clone();
-        self.sh
-            .db
-            .snapshot(|t| {
-                t.query_row(
-                    "SELECT count(*) FROM submissions WHERE chat_id = ?1 AND state = 'saved'",
-                    [&chat],
-                    |r| r.get::<_, i64>(0),
-                )
-            })
-            .map_or(0, |n| usize::try_from(n).unwrap_or(0))
+        let ids = self.sh.db.snapshot(|t| {
+            t.prepare("SELECT id FROM submissions WHERE chat_id = ?1 AND state = 'saved'")?
+                .query_map([&chat], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        });
+        ids.unwrap_or_default()
+            .iter()
+            .filter(|sid| !crate::rollover::holds(&self.sh.db, &chat, sid))
+            .count()
     }
 }

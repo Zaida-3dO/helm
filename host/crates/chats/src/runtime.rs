@@ -1405,6 +1405,18 @@ impl ChatRuntime {
         Ok((v, Judge::Local))
     }
 
+    /// Blocking. [`Self::judge`] for a chat on a local model: asked of a local model only, so its
+    /// words stay on this PC. The loaded one answers, after what it is already doing.
+    pub fn judge_local(&self, job: &Value) -> Result<(Value, Judge), String> {
+        if crate::submit::gpu_hold_on(self) {
+            return Err("the graphics card is held".into());
+        }
+        let mut job = job.clone();
+        crate::background::on_local(&self.sh, crate::background::Small::Title, &mut job)?;
+        let v = self.sh.spawner.run_gatekeeper(&job)?;
+        Ok((v, Judge::Local))
+    }
+
     /// What a local chat's turn waits for on the graphics card, or `None` once it waits no more.
     pub fn card_wait(&self, chat_id: &str, why: Option<&str>) {
         let _ = self.command(chat_id, Cmd::CardWait(why.map(str::to_owned)));

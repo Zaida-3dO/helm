@@ -109,7 +109,7 @@ interface Rpc {
 const LIST_TOOLS: HostTool = {
   name: "app_list_tools",
   description:
-    "Find Helm tools that are not in your list. No arguments: the groups, one line each. With group: that group's tools with their schemas and guidelines. With query: a search by words, 10 per page. Call what you find with app_mcp_call.",
+    "Find Helm tools that are not in your list. No arguments: the groups, one line each. With group: that group's tools with their schemas and guidelines. With query: a search by words, 10 per page. Call what you find with app_mcp_call. What a button in Helm does has a tool too: look here before you ask the user to click.",
   inputSchema: {
     type: "object",
     properties: {

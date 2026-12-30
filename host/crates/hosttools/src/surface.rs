@@ -29,6 +29,8 @@ pub const CORE: &[&str] = &[
     "app_progress",
     "app_background_result",
     "app_help",
+    // The roll over is a button too: a chat has to see that it can do it itself.
+    "app_roll_over",
     // Offered only where the launch says so (a key is set), and then always listed.
     "app_web_search",
 ];
