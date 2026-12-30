@@ -49,6 +49,11 @@ function SettingsBody({ close }: { close: () => void }) {
   const shown = panes.find((p) => p.id === tab) ?? panes[0];
   const activeGroup = groups.find((g) => shown != null && g.panes.some((p) => p.id === shown.id)) ?? groups[0];
   const current = shown != null && activeGroup?.panes.some((p) => p.id === shown.id) ? shown : activeGroup?.panes[0];
+  // The pane that scrolls stays from one page to the next: each page starts at its top.
+  useLayoutEffect(() => {
+    const scroller = bodyRef.current?.parentElement;
+    if (scroller) scroller.scrollTop = 0;
+  }, [current?.id]);
   // Under 760 the list comes first and the page follows it; picking a page opens it over the list.
   const gridRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);

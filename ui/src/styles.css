@@ -1448,6 +1448,13 @@ dd {
   /* On a short window the toast's corner comes first: the dialog yields before it covers the foot. */
   max-height: calc(100vh - 160px);
 }
+/* The list of pages and the open page each scroll by themselves, so the grid is held to what
+   the dialog shows. */
+.ui-dialog.settings-dialog > .ui-dialog-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .settings-grid {
   flex: 1;
   min-height: 0;
