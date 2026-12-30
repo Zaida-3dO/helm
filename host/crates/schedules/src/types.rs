@@ -124,6 +124,11 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub created_by_chat: Option<String>,
+    /// A chat made this, or changed what it sends, with no person asking: what its runs send is
+    /// nobody's request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub unasked: bool,
     /// The models a new-chat destination opens its chats on, first choice first: a run takes the
     /// first one that can run then. Empty: the models listed for schedules in Settings, then the
     /// new-chat default.

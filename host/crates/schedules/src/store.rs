@@ -307,6 +307,57 @@ fn check_ends(def: &mut Definition, now: i64, new_end: bool) -> Result<(), SErr>
     Ok(())
 }
 
+/// The most chats a request is followed back through.
+const ASK_HOPS: usize = 8;
+
+/// Whether a person's request is behind what `chat` is doing: the newest message put to it, Helm's
+/// own notes and a roll over's words aside, is a person's, or a schedule's that a person asked
+/// for. A chat that a chat wrote to last answers for the chat that made it, and one that has only
+/// Helm's words for the chat it carries on from.
+pub(crate) fn person_asked(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<bool> {
+    use helm_chats::types::SubmissionOrigin as O;
+    let mut chat = chat.to_owned();
+    for _ in 0..ASK_HOPS {
+        let newest: Option<(String, String)> = tx
+            .query_row(
+                "SELECT CASE WHEN m.origin = 'remote' AND COALESCE(m.kind, '') <> ''
+                             THEN 'other_chat' ELSE m.origin END, s.id
+                 FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND m.origin <> 'app'
+                   AND COALESCE(m.kind, '') <> 'roll-over'
+                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
+                [&chat],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let back = match newest {
+            Some((origin, submission)) => match O::parse(&origin) {
+                O::Schedule => {
+                    return tx.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM schedule_runs r
+                             JOIN schedules s ON s.id = r.schedule_id
+                             WHERE r.submission_id = ?1
+                               AND json_extract(s.definition, '$.unasked'))",
+                        [submission],
+                        |r| r.get(0),
+                    )
+                }
+                O::OtherChat => "SELECT created_by_chat FROM chats WHERE id = ?1",
+                o => {
+                    return Ok(o.is_users_own() || matches!(o, O::Telegram | O::Voice | O::Speaker))
+                }
+            },
+            None => "SELECT predecessor_id FROM chat_succession WHERE chat_id = ?1",
+        };
+        let from: Option<Option<String>> = tx.query_row(back, [&chat], |r| r.get(0)).optional()?;
+        match from.flatten() {
+            Some(next) => chat = next,
+            None => break,
+        }
+    }
+    Ok(false)
+}
+
 /// The destination must be an existing chat that is not archived.
 fn check_chat(tx: &Transaction<'_>, chat_id: &str) -> Result<(), SErr> {
     match helm_chats::store::get_chat(tx, chat_id, 0)? {
@@ -505,6 +556,8 @@ pub fn create(
         )
         .optional()?
     {
+        // Whether it was asked for is read at the time, so a retry may find otherwise.
+        def.unasked = existing.def.unasked;
         if existing.def == def {
             return Ok(view(tx, existing));
         }
@@ -563,6 +616,7 @@ pub struct Update {
     /// `Some(None)` goes back to the board over the folder.
     pub board_id: Option<Option<String>>,
     pub created_by_chat: Option<String>,
+    pub unasked: Option<bool>,
     pub paused: Option<bool>,
     /// The whole list; an empty one goes back to the models listed for schedules in Settings.
     pub models: Option<Vec<ModelChoice>>,
@@ -624,6 +678,9 @@ pub fn update(
         let p = Some(p).filter(|p| !p.is_empty());
         moved |= p != r.def.project_id;
         r.def.project_id = p;
+    }
+    if let Some(unasked) = u.unasked {
+        r.def.unasked = unasked;
     }
     if let Some(by) = u.created_by_chat {
         let by = Some(by).filter(|b| !b.is_empty());

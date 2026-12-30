@@ -4,8 +4,8 @@
 //! |---|---|---|
 //! | `schedule_list` | blocking | `{includeInactive?}` to [`ScheduleList`] (schedules newest first, the templates, the host clock) |
 //! | `schedule_runs` | blocking | `{scheduleId}` to [`RunList`] (the newest 20 receipts) |
-//! | `schedule_create` | maintenance | `{requestId, title, message, timing, kind?, destination?, chatId?, projectId?, createdByChat?, template?}` to [`Schedule`]; repeating a request id returns the saved schedule |
-//! | `schedule_update` | maintenance | `{scheduleId, revision, title?, message?, timing?, kind?, destination?, chatId?, projectId?, paused?}` to [`Schedule`] |
+//! | `schedule_create` | maintenance | `{requestId, title, message, timing, kind?, destination?, chatId?, projectId?, createdByChat?, madeInChat?, template?}` to [`Schedule`]; repeating a request id returns the saved schedule |
+//! | `schedule_update` | maintenance | `{scheduleId, revision, title?, message?, timing?, kind?, destination?, chatId?, projectId?, paused?, madeInChat?}` to [`Schedule`] |
 //! | `schedule_cancel` | maintenance | `{scheduleId, revision}` to [`Schedule`] |
 //! | `schedule_end` | maintenance | `{scheduleId, reason?}` to [`Schedule`]; finishes the schedule (the agent's own call) |
 //! | `schedule_reopen` | maintenance | `{scheduleId, revision}` to [`Reopened`]; Undo of an ending |
@@ -60,6 +60,9 @@ struct CreateArgs {
     board_id: Option<String>,
     #[serde(default)]
     created_by_chat: Option<String>,
+    /// The chat whose agent is making the schedule; absent from the window.
+    #[serde(default)]
+    made_in_chat: Option<String>,
     #[serde(default)]
     models: Vec<ModelChoice>,
     #[serde(default)]
@@ -110,6 +113,9 @@ struct UpdateArgs {
     board_id: Option<Option<String>>,
     #[serde(default)]
     created_by_chat: Option<String>,
+    /// The chat whose agent is making the change; absent from the window.
+    #[serde(default)]
+    made_in_chat: Option<String>,
     #[serde(default)]
     paused: Option<bool>,
     #[serde(default)]
@@ -243,6 +249,10 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     refuse_closed_project(&svc, a.project_id.as_deref(), board_id.as_deref(), true)?;
     let now = helm_core::now_ms();
     let s = svc.db.write(|tx| {
+        let unasked = match &a.made_in_chat {
+            Some(chat) => !store::person_asked(tx, chat)?,
+            None => false,
+        };
         store::create(
             tx,
             svc.zone.as_ref(),
@@ -259,6 +269,7 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                     project_id: a.project_id,
                     board_id,
                     created_by_chat: a.created_by_chat,
+                    unasked,
                     models: a.models,
                     muted: a.muted,
                     script: a.script,
@@ -285,7 +296,20 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let board = board_id.clone().unwrap_or(stored);
     refuse_closed_project(&svc, a.project_id.as_deref(), board.as_deref(), chosen)?;
     let now = helm_core::now_ms();
+    // What it sends, where and how often: the things a person asks for.
+    let rewrites = a.message.is_some()
+        || a.timing.is_some()
+        || a.chat_id.is_some()
+        || a.kind.is_some()
+        || a.destination.is_some()
+        || a.project_id.is_some();
     let s = svc.db.write(|tx| {
+        let unasked = match &a.made_in_chat {
+            Some(chat) if rewrites => Some(!store::person_asked(tx, chat)?),
+            Some(_) => None,
+            // A person who saves its words in the window has asked for them.
+            None => a.message.is_some().then_some(false),
+        };
         store::update(
             tx,
             svc.zone.as_ref(),
@@ -302,6 +326,7 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 project_id: a.project_id,
                 board_id,
                 created_by_chat: a.created_by_chat,
+                unasked,
                 paused: a.paused,
                 models: a.models,
                 muted: a.muted,

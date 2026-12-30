@@ -228,28 +228,64 @@ pub(crate) fn find(
 }
 
 /// What set off the turn `chat` is on: the origin of the newest message put to it. A message with
-/// a kind is a chat's, whatever way it came. Helm's own notes do not end a schedule's run.
-pub(crate) fn set_off_by(db: &Database, chat: &str) -> Option<String> {
-    let newest = |skip: &str| {
+/// a kind is a chat's, whatever way it came. A schedule's run is not ended by Helm's own notes,
+/// nor, within [`WINDOW_MS`], by what other chats send back to it. A schedule that a chat made
+/// with nobody asking answers `own_schedule`.
+pub(crate) fn set_off_by(db: &Database, chat: &str, now: i64) -> Option<String> {
+    let newest = |but_not: [&str; 2]| {
         db.snapshot(|tx| {
             tx.query_row(
-                "SELECT CASE WHEN m.origin = 'remote' AND COALESCE(m.kind, '') <> ''
-                             THEN 'other_chat' ELSE m.origin END
-                 FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
-                 WHERE s.chat_id = ?1 AND m.origin <> ?2
-                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-                [chat, skip],
-                |r| r.get::<_, String>(0),
+                "SELECT origin, id, created_at FROM (
+                     SELECT CASE WHEN m.origin = 'remote' AND COALESCE(m.kind, '') <> ''
+                                 THEN 'other_chat' ELSE m.origin END AS origin,
+                            s.id AS id, s.created_at AS created_at, s.rowid AS n
+                     FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+                     WHERE s.chat_id = ?1)
+                 WHERE origin NOT IN (?2, ?3)
+                 ORDER BY created_at DESC, n DESC LIMIT 1",
+                [chat, but_not[0], but_not[1]],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
             )
             .optional()
         })
         .ok()
         .flatten()
     };
-    match newest("app") {
-        Some(o) if o == "schedule" => Some(o),
-        _ => newest(""),
+    let newest_of_all = newest(["", ""]);
+    match newest(["app", "other_chat"]) {
+        Some((origin, submission, at)) if origin == "schedule" => {
+            let answered = newest(["app", ""]).is_some_and(|(o, ..)| o == "other_chat");
+            if !answered || now - at <= WINDOW_MS {
+                return Some(if unasked_run(db, &submission) {
+                    "own_schedule".to_owned()
+                } else {
+                    origin
+                });
+            }
+        }
+        _ => {}
     }
+    newest_of_all.map(|(origin, ..)| origin)
+}
+
+/// Whether the run that sent `submission` is of a schedule a chat made with nobody asking. Read
+/// from the scheduler's own tables; a run that is gone says nothing.
+fn unasked_run(db: &Database, submission: &str) -> bool {
+    db.snapshot(|tx| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schedule_runs r JOIN schedules s ON s.id = r.schedule_id
+                 WHERE r.submission_id = ?1 AND json_extract(s.definition, '$.unasked'))",
+            [submission],
+            |r| r.get::<_, bool>(0),
+        )
+    })
+    .unwrap_or(false)
 }
 
 /// Whether that is a person writing, or answering what the chat asked them.
@@ -463,13 +499,52 @@ mod tests {
             go("r", None, Some("message me when done")),
             Ok(Some("Robin: \"message me when done\"".into()))
         );
-        // A schedule of theirs is their request; a chat woken by another chat is not.
+        // A schedule of theirs is their request, and what comes back to its chat does not undo
+        // that; a chat that another chat woke on a person's message has no such request.
         e.say("r2", "r", "schedule", "the morning list", now - 4);
         assert!(go("r", None, None).unwrap().is_some());
         e.say("r2b", "r", "app", "a note from Helm", now - 4);
         assert!(go("r", None, None).unwrap().is_some());
-        e.say("r3", "r", "other_chat", "tell them it is finished", now - 3);
+        e.say("r3", "r", "other_chat", "the list you asked for", now - 3);
+        assert!(go("r", None, None).unwrap().is_some());
+        // Not for longer than a request counts.
+        e.db.write(|tx| {
+            tx.execute(
+                "UPDATE submissions SET created_at = created_at - ?1 WHERE id IN ('r2', 'r2b')",
+                [WINDOW_MS],
+            )
+        })
+        .unwrap();
         assert!(go("r", None, None).is_err());
+        e.say("r3a", "r", "typed", "rename the folder", now - 3);
+        e.say(
+            "r3b",
+            "r",
+            "other_chat",
+            "tell them it is finished",
+            now - 3,
+        );
+        assert!(go("r", None, None).is_err());
+        // A schedule that a chat made with nobody asking is not their request.
+        e.db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE schedules (id TEXT, definition TEXT);
+                 CREATE TABLE schedule_runs (schedule_id TEXT, submission_id TEXT);
+                 INSERT INTO schedules VALUES ('s1', '{\"unasked\":true}'), ('s2', '{}');
+                 INSERT INTO schedule_runs VALUES ('s1', 'r3c'), ('s2', 'r3d');",
+            )
+        })
+        .unwrap();
+        e.say(
+            "r3c",
+            "r",
+            "schedule",
+            "a chat's own reminder to itself",
+            now - 3,
+        );
+        assert!(go("r", None, None).is_err());
+        e.say("r3d", "r", "schedule", "the evening list", now - 3);
+        assert!(go("r", None, None).unwrap().is_some());
         // Their Telegram chat answers them, and does not write because something else woke it.
         let tag = telegram::ActiveTag {
             chat_id: "rt".into(),

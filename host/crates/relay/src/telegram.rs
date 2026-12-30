@@ -234,13 +234,20 @@ pub fn stands_in(f: &PolicyFile, is_home: bool) -> bool {
     f.take_telegram.is_none() && !is_home
 }
 
-/// The saved settings, or the defaults when none are saved (or the file is unreadable).
+/// The saved settings, or the defaults when none are saved. A file that is there and cannot be
+/// read may have said that only what was asked for is sent, so that stays on until it reads again.
 pub fn load_file(path: &Path) -> PolicyFile {
-    helm_core::privfs::read_capped(path, 4 * 1024)
-        .ok()
+    let read = helm_core::privfs::read_capped(path, 4 * 1024);
+    if matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return PolicyFile::default();
+    }
+    read.ok()
         .and_then(|b| serde_json::from_slice::<PolicyFile>(&b).ok())
         .filter(|f| f.check().is_ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| PolicyFile {
+            asked_only: true,
+            ..PolicyFile::default()
+        })
 }
 
 /// The saved limits.
@@ -1033,6 +1040,13 @@ mod tests {
             assert!(f.check().is_err(), "{at}: {:?}", f.check());
         }
         assert_eq!(old.new_chat(), (None, None));
+        // A file that is there and does not read stays strict; none at all is the default.
+        for broken in ["{ not json", r#"{"maxAgeHours": 0}"#] {
+            std::fs::write(&p, broken).unwrap();
+            assert!(load_file(&p).asked_only, "{broken}");
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(load_file(&p), PolicyFile::default());
         // An unknown model or effort is not refused here: the chats side answers for it, the
         // same as for any chat started in the app.
         assert_eq!(

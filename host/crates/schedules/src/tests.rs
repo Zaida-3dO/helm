@@ -67,6 +67,7 @@ fn new(request: &str, chat: &str, timing: Timing) -> NewSchedule {
             chat_id: chat.into(),
             project_id: None,
             created_by_chat: None,
+            unasked: false,
             models: vec![],
             muted: false,
             board_id: None,
@@ -111,6 +112,66 @@ fn create_trims_the_title_and_sets_the_first_run() {
     assert_eq!(s.state, ScheduleState::Active);
     assert_eq!(s.next_run_at, Some(T0 + 30 * MIN));
     assert_eq!(s.revision, 1);
+}
+
+#[test]
+fn a_schedule_knows_whether_a_person_asked_for_it() {
+    let (_d, db) = temp();
+    let (mine, helper, alone, next) = (chat(&db), chat(&db), chat(&db), chat(&db));
+    let run = make(&db, &mine, interval(1800));
+    let mut at = 0;
+    let mut say = |chat: &str, id: &str, origin: &str, kind: &str| {
+        at += 1;
+        sql(
+            &db,
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES (?1, ?2, 't', 'complete', ?3)",
+            &[&id, &chat, &at],
+        );
+        sql(
+            &db,
+            "INSERT INTO submission_meta(submission_id, origin, kind) VALUES (?1, ?2, NULLIF(?3, ''))",
+            &[&id, &origin, &kind],
+        );
+    };
+    sql(
+        &db,
+        "UPDATE chats SET created_by_chat = ?1 WHERE id = ?2",
+        &[&mine, &helper],
+    );
+    sql(
+        &db,
+        "INSERT INTO chat_succession(chat_id, predecessor_id) VALUES (?1, ?2)",
+        &[&next, &helper],
+    );
+    let asked = |chat: &str| db.snapshot(|tx| store::person_asked(tx, chat)).unwrap();
+    say(&mine, "a", "typed", "");
+    say(&mine, "b", "app", "");
+    say(&helper, "c", "other_chat", "initial-prompt");
+    say(&alone, "d", "other_chat", "steer");
+    say(&next, "e", "action", "roll-over");
+    for (chat, want) in [
+        (&mine, true),
+        (&helper, true),
+        (&next, true),
+        (&alone, false),
+    ] {
+        assert_eq!(asked(chat), want, "{chat}");
+    }
+    // A run's chat is as asked for as its schedule.
+    say(&alone, "f", "schedule", "");
+    sql(
+        &db,
+        "INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id)
+         VALUES (?1, 1, 1, 'started', ?2, 'f')",
+        &[&run.id, &alone],
+    );
+    assert!(asked(&alone));
+    sql(
+        &db,
+        "UPDATE schedules SET definition = json_set(definition, '$.unasked', json('true'))",
+        &[],
+    );
+    assert!(!asked(&alone));
 }
 
 #[test]

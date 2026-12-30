@@ -346,6 +346,7 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
         },
         "title": title, "message": message, "timing": t,
         "kind": kind, "destination": destination, "chatId": chat,
+        "madeInChat": ctx.caller_chat_id,
     });
     if let Some(p) = str_of("projectId") {
         args["projectId"] = json!(p);
@@ -430,6 +431,7 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
             "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, boardId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
+    args.insert("madeInChat".into(), json!(ctx.caller_chat_id));
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
     let mut out = json!({"updated": summary(&s)});
     if !programs.is_empty() {
@@ -669,6 +671,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(last(&fake).1["createdByChat"], "me");
+        assert_eq!(last(&fake).1["madeInChat"], "me");
         call(
             &fake,
             "app_create_schedule",

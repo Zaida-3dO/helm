@@ -33,6 +33,11 @@ boardId?: string,
  */
 createdByChat?: string, 
 /**
+ * A chat made this, or changed what it sends, with no person asking: what its runs send is
+ * nobody's request.
+ */
+unasked?: boolean, 
+/**
  * The models a new-chat destination opens its chats on, first choice first: a run takes the
  * first one that can run then. Empty: the models listed for schedules in Settings, then the
  * new-chat default.

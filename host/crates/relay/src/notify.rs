@@ -492,7 +492,7 @@ fn request(
     }
     if mine {
         // They are talking to it on their phone, or set it to run: that is the request.
-        match asked::set_off_by(db, chat).as_deref() {
+        match asked::set_off_by(db, chat, helm_core::now_ms()).as_deref() {
             Some(o) if r.own_chat && asked::by_person(o) => {
                 return Ok(Some(Asked::Plain("in their own Telegram conversation")));
             }
