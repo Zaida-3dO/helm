@@ -2874,6 +2874,14 @@ fn flag_attention(ctx: &ToolCtx, a: Value, limits: &crate::flags::FlagLimits) ->
     let now = helm_core::now_ms();
     let chat = ctx.caller_chat_id.clone();
     limits.check(&chat, Instant::now()).map_err(refuse)?;
+    // A chat told to run to completion is stopped here once: most questions have a default it can
+    // take itself. A high-priority one goes straight through.
+    if priority == "normal"
+        && rt.runs_to_completion(&chat)
+        && limits.hold_once(&chat, Instant::now())
+    {
+        return Ok(json!({"status": "held", "recorded": false, "note": HELD_FLAG_NOTE}));
+    }
     let (filed, muted) = rt
         .db()
         .write(|tx| {
@@ -2896,6 +2904,8 @@ fn flag_attention(ctx: &ToolCtx, a: Value, limits: &crate::flags::FlagLimits) ->
     }
     Ok(json!({"status": filed.as_str()}))
 }
+
+const HELD_FLAG_NOTE: &str = "Not filed yet: this chat is set to run to completion. If there is a default that is easy to undo, take it, say so in one line and carry on. If only the user can clear this (a sign-in, money, live data, a step that cannot be undone, or a choice they asked to make), file it again and it goes through.";
 
 const MUTED_FLAG_NOTE: &str = "This chat is muted, so the user is not notified; the flag stays in the chat and in the inbox's Muted group.";
 
@@ -5816,5 +5826,28 @@ mod tests {
             .unwrap()
             .iter()
             .all(|r| r["chatId"] != m.as_str()));
+
+        // Run to completion: a normal flag is held once, filed again it goes through; a high one
+        // is never held.
+        struct RunsToCompletion;
+        impl crate::seams::StopJudge for RunsToCompletion {
+            fn offer(&self, _: &str, _: &crate::seams::TurnEnd) -> crate::seams::StopOffer {
+                crate::seams::StopOffer::Pass
+            }
+            fn runs_to_completion(&self, _: &str) -> bool {
+                true
+            }
+        }
+        h.rt.set_stop_judge(std::sync::Arc::new(RunsToCompletion));
+        let b = h.create().await;
+        let r = call(&h, &t, &b, "app_flag_attention", flag("Which label?")).await;
+        assert_eq!(r["result"]["status"], "held", "{r}");
+        let r = call(&h, &t, &b, "app_flag_attention", flag("Which label?")).await;
+        assert_eq!(r["result"]["status"], "filed", "{r}");
+        let c = h.create().await;
+        let mut urgent = flag("Sign in to the bank?");
+        urgent["priority"] = json!("high");
+        let r = call(&h, &t, &c, "app_flag_attention", urgent).await;
+        assert_eq!(r["result"]["status"], "filed", "{r}");
     }
 }

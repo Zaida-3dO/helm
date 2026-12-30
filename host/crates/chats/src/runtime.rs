@@ -1677,6 +1677,14 @@ impl ChatRuntime {
         self.sh.outage_poke.notify_one();
     }
 
+    /// Whether the chat is set to run to completion; without a stop judge, no.
+    pub fn runs_to_completion(&self, chat_id: &str) -> bool {
+        self.sh
+            .stop_judge
+            .get()
+            .is_some_and(|j| j.runs_to_completion(chat_id))
+    }
+
     /// Install the stop judge (once). Without it no turn end is ever held.
     pub fn set_stop_judge(&self, j: Arc<dyn crate::seams::StopJudge>) {
         if self.sh.stop_judge.set(j).is_err() {

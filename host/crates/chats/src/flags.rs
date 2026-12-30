@@ -16,6 +16,8 @@ use tokio::time::Instant;
 
 pub const PER_HOUR: usize = 6;
 const WINDOW: Duration = Duration::from_secs(3600);
+/// How long a held flag may be filed again and go through.
+const HOLD: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
@@ -99,6 +101,7 @@ pub fn clear(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
 #[derive(Default)]
 pub struct FlagLimits {
     seen: Mutex<HashMap<String, VecDeque<Instant>>>,
+    held: Mutex<HashMap<String, Instant>>,
 }
 
 impl FlagLimits {
@@ -115,6 +118,17 @@ impl FlagLimits {
             ));
         }
         Ok(())
+    }
+
+    /// Hold a chat's flag once: true the first time, false for one filed again soon after.
+    pub fn hold_once(&self, chat_id: &str, now: Instant) -> bool {
+        let mut m = self.held.lock().unwrap();
+        m.retain(|_, at| now.duration_since(*at) < HOLD);
+        if m.remove(chat_id).is_some() {
+            return false;
+        }
+        m.insert(chat_id.to_owned(), now);
+        true
     }
 
     /// Count one filing.

@@ -733,6 +733,12 @@ impl StopGate {
 }
 
 impl StopJudge for StopGate {
+    fn runs_to_completion(&self, chat_id: &str) -> bool {
+        self.db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(workmode::effective(tx, chat_id).mode))
+            .is_ok_and(|mode| mode == Mode::Run)
+    }
+
     fn offer(&self, chat_id: &str, end: &TurnEnd) -> StopOffer {
         match self.begin(chat_id, end) {
             Offered::Pass => StopOffer::Pass,

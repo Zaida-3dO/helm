@@ -318,6 +318,12 @@ pub trait StopJudge: Send + Sync {
     /// Hold the judge later calls [`crate::ChatRuntime::stop_verdict`] for this run.
     fn offer(&self, chat_id: &str, end: &TurnEnd) -> StopOffer;
 
+    /// Whether this chat is set to run to completion, so a question it could answer itself with
+    /// a default should not stop it.
+    fn runs_to_completion(&self, _chat_id: &str) -> bool {
+        false
+    }
+
     /// One line every new turn of this chat carries while the judge has something to say about
     /// how the chat is meant to work (a changed mode, say); `None` adds nothing.
     fn turn_line(&self, _chat_id: &str) -> Option<String> {
