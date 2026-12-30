@@ -143,6 +143,9 @@ impl DeviceSink for HubLink {
 /// table only, so its Telegram and voice claims are the defaults (the home profile's on, the
 /// others' off); this answers `people` from each profile's own policy files, which is what the
 /// switches in Settings → Hub actually set. Everything else goes straight through.
+///
+/// A method left out here still compiles when the trait has a default for it, and the PC then
+/// answers other PCs with that default: the test below keeps the list whole.
 struct ChannelPort {
     port: Arc<HostPort>,
     db: Arc<helm_core::db::Database>,
@@ -219,6 +222,31 @@ impl ChatPort for ChannelPort {
     ) -> BoxFut<'_, PortResult<Value>> {
         self.port.page(chat_id, before, limit)
     }
+    fn page_stack(
+        &self,
+        chat_id: String,
+        before: Option<i64>,
+        after: Option<i64>,
+        around: Option<i64>,
+        stack: bool,
+        limit: usize,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port
+            .page_stack(chat_id, before, after, around, stack, limit)
+    }
+    fn chat_stack(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.port.chat_stack(chat_id)
+    }
+    fn stack_find(
+        &self,
+        chat_id: String,
+        query: String,
+        include_activity: Option<bool>,
+        limit: Option<i64>,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port
+            .stack_find(chat_id, query, include_activity, limit)
+    }
     fn claim_send(&self, client_id: &str, chat_id: &str) -> PortResult<bool> {
         self.port.claim_send(client_id, chat_id)
     }
@@ -287,6 +315,24 @@ impl ChatPort for ChannelPort {
     }
     fn roll_over(&self, a: RollOverArgs) -> BoxFut<'_, PortResult<Value>> {
         self.port.roll_over(a)
+    }
+    fn edit_open(&self, a: helm_devices::wire::EditOpenArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.port.edit_open(a)
+    }
+    fn resend(&self, a: helm_devices::wire::ResendArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.port.resend(a)
+    }
+    fn delete(&self, chat_id: String) -> BoxFut<'_, PortResult<()>> {
+        self.port.delete(chat_id)
+    }
+    fn side_resolve(
+        &self,
+        a: helm_devices::wire::SideResolveArgs,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port.side_resolve(a)
+    }
+    fn skills(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.port.skills(chat_id)
     }
     fn cost(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.port.cost(chat_id)
@@ -571,5 +617,34 @@ pub fn attach(dispatcher: &Arc<helm_ipc::Dispatcher>) {
     // A line that came up before this ran has already passed its announcement.
     if line.state() == LineState::Online {
         service.announce();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The names of the methods written at the first level of the block that starts at `head`.
+    fn methods(source: &str, head: &str) -> Vec<String> {
+        let source = source.replace("\r\n", "\n");
+        let body = source.split_once(head).expect("the block is there").1;
+        let body = body.split_once("\n}\n").expect("the block ends").0;
+        body.lines()
+            .filter_map(|l| l.strip_prefix("    fn "))
+            .map(|l| l.split(['(', '<']).next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_channel_port_passes_every_call_on() {
+        let asked = methods(
+            include_str!("../../devices/src/serve.rs"),
+            "pub trait ChatPort",
+        );
+        let passed = methods(
+            include_str!("devlink.rs"),
+            "impl ChatPort for ChannelPort {",
+        );
+        let missing: Vec<_> = asked.iter().filter(|m| !passed.contains(m)).collect();
+        assert!(asked.len() > 50, "the trait was read: {}", asked.len());
+        assert!(missing.is_empty(), "not passed on: {missing:?}");
     }
 }
