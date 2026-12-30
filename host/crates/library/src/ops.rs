@@ -1107,11 +1107,9 @@ fn gate_add_path(
     helm_platform::fs::refuse_links_along(&path)
         .map_err(|_| refused("that path goes through a link."))?;
     if let Some(profile) = profile {
-        let own = profile
-            .dir
-            .canonicalize()
-            .unwrap_or_else(|_| profile.dir.clone());
-        if path.starts_with(&own) && !path.starts_with(own.join("attachments")) {
+        let within =
+            |dir: PathBuf| helm_platform::private::PrivateRoots::new(&[dir]).contains(&path);
+        if within(profile.dir.clone()) && !within(profile.dir.join("attachments")) {
             return Err(refused("that path is inside Helm's own folders."));
         }
     }
@@ -1119,4 +1117,34 @@ fn gate_add_path(
         return Err(refused("that file does not exist."));
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_of_helms_own_is_not_added_however_its_path_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // The long form: a short 8.3 name would be another spelling of the same folder.
+        let root = dir.path().canonicalize().unwrap();
+        let root = PathBuf::from(root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let own = root.join("Profile");
+        std::fs::create_dir_all(own.join("attachments")).unwrap();
+        let profile = helm_core::profile::Profile::open(&own).unwrap();
+        let kept = [
+            (own.join("servers.json"), false),
+            (own.join("attachments").join("photo.jpg"), true),
+            (root.join("plan.txt"), true),
+        ];
+        for (path, added) in kept {
+            std::fs::write(&path, "x").unwrap();
+            let raw = path.to_string_lossy().into_owned();
+            let spellings = [raw.clone(), raw.replace("Profile", "PROFILE")];
+            for raw in &spellings[..if cfg!(windows) { 2 } else { 1 }] {
+                let got = gate_add_path(raw, Some(&profile));
+                assert_eq!(got.is_ok(), added, "{raw}: {got:?}");
+            }
+        }
+    }
 }
