@@ -157,6 +157,18 @@ impl Subs {
         out
     }
 
+    /// Something beside the chat records changed: every list subscription hears which.
+    pub fn list_news(&mut self, kind: &str) -> Vec<Out> {
+        let event = json!({ "kind": kind });
+        let mut out = Vec::new();
+        for (uid, w) in &mut self.watchers {
+            if let Some(s) = &mut w.chats {
+                out.extend(s.emit(uid, CHATS_SUB, event.clone()));
+            }
+        }
+        out
+    }
+
     /// A chat is gone: list subscriptions hear it, and its chat subscriptions end.
     pub fn chat_removed(&mut self, chat_id: &str) -> Vec<Out> {
         let event = json!({ "kind": "chat_removed", "chatId": chat_id });

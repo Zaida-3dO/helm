@@ -219,6 +219,9 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const remoteIds = useMemo(() => [...other.chats.keys()], [other.chats]);
   const remoteKey = remoteIds.join(',');
   const [remoteRefs, setRemoteRefs] = useState<ReadonlyMap<string, ItemRef>>(() => new Map());
+  // The PC that runs a chat says when a flag or a wait of its own changed.
+  const [farNews, setFarNews] = useState(0);
+  useEffect(() => bus.on('devices_attention', () => setFarNews((n) => n + 1)), [bus]);
   const [remoteAttn, setRemoteAttn] = useState<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks: AskRow[] }>({ needsYou: [], flagged: [], asks: [] });
   useEffect(() => {
     if (!remoteIds.length) {
@@ -239,7 +242,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devOps, remoteKey]);
+  }, [devOps, remoteKey, farNews]);
   const remoteNeedsYouIds = useMemo(() => {
     // A chat whose card shows in the chat it works under does not wait on the person itself.
     const above = new Set(remoteAttn.asks.filter((a) => a.shownIn !== a.chatId).map((a) => a.chatId));

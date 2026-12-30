@@ -2803,6 +2803,22 @@ async fn stop_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     if id == ctx.caller_chat_id {
         return Err(refuse("A chat cannot stop itself with this tool."));
     }
+    if let Some(remote) = remote_for(&ctx, &id) {
+        remote
+            .stop(id.clone())
+            .await
+            .map_err(|e| ToolError::refused(e.message))?;
+        let end = Instant::now() + Duration::from_secs(10);
+        // The copy here hears that the turn ended a moment after the other PC does.
+        let mut stopped = false;
+        while !stopped && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stopped = mirrored(&ctx, &id)?.is_none_or(|m| {
+                !ChatStatus::parse(m["status"].as_str().unwrap_or("idle")).is_busy()
+            });
+        }
+        return Ok(json!({ "stopped": stopped }));
+    }
     meta(&ctx, &id)?;
     ctx.op("chat_stop", json!({"chatId": id})).await?;
     let stopped = wait_idle(&ctx, &id, Duration::from_secs(10)).await?;

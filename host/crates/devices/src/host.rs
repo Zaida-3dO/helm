@@ -1222,7 +1222,10 @@ impl ChatPort for HostPort {
             // agent is told which PC the person is at. A page's words are the page's own: the
             // page marker is already inside the text, no PC line goes in front, and the card
             // words travel with it.
+            // A chat on the other PC writing is neither: its words already say who sent them.
+            let peer = kind.is_some() && text.starts_with("[Message from another chat: ");
             let (text, origin, page_meta) = match from {
+                _ if peer => (text, SubmissionOrigin::OtherChat, None),
                 None => match page {
                     Some(p) => {
                         let title = p.title.unwrap_or_default();

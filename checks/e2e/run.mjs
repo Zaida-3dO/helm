@@ -70,6 +70,7 @@ const NEEDS = {
   "w7-relay": [HUB, [env.HELM_E2E_LAUNCHER_EXE, "`cargo build -p helm-launcher`"]],
   "w7-telegram-seam": [HUB],
   "w8-screens": [HUB],
+  "w10-two-pcs": [HUB],
 };
 
 const rank = (f) => (SERIAL_FIRST.indexOf(f) + 1 || SERIAL_FIRST.length + 1);

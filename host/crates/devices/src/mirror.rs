@@ -1173,6 +1173,16 @@ impl Inner {
                             self.remove_chat(device, id);
                         }
                     }
+                    "attention" => self.emit(AppEvent::new("devices_attention")),
+                    "hello" => {
+                        let i = self.clone();
+                        let device = device.to_owned();
+                        self.handle.spawn(async move {
+                            if let Err(e) = i.refresh_hello(&device).await {
+                                log::info!("devices: reading {device} again failed: {e}");
+                            }
+                        });
+                    }
                     _ => {}
                 }
                 false
@@ -1529,6 +1539,20 @@ impl Inner {
             // The chat's Gather only switch moved where it runs: the window reads it again.
             "gather_mode" => {
                 self.emit(AppEvent::new("gather_mode").with("chatId", chat_id));
+                false
+            }
+            // A chat shown here showed its person a file or a page. The path is the other PC's,
+            // and both are read through it as a file of that chat.
+            "panel_open" => {
+                let mut shown = AppEvent::new("panel_open")
+                    .with("chatId", chat_id)
+                    .with("doc", "file");
+                for key in ["path", "line"] {
+                    if let Some(v) = ev.get(key) {
+                        shown = shown.with(key, v.clone());
+                    }
+                }
+                self.emit(shown);
                 false
             }
             "refresh" => {

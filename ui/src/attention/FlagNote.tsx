@@ -38,6 +38,10 @@ function useSummary(ops: ChatOps): AttentionSummary | null {
  */
 export function FlagNote({ chatId, ops, devOps }: { chatId: string; ops: ChatOps; devOps?: RemoteChatOps }) {
   const summary = useSummary(ops);
+  const shell = useShell();
+  // The PC that runs the chat says when its flags changed.
+  const [farNews, setFarNews] = useState(0);
+  useEffect(() => shell.bus.on('devices_attention', () => setFarNews((n) => n + 1)), [shell]);
   const [remoteFlag, setRemoteFlag] = useState<{ chatId: string; kind: string; reason: string; filed?: boolean } | null>(null);
   useEffect(() => {
     if (!devOps) return;
@@ -49,7 +53,7 @@ export function FlagNote({ chatId, ops, devOps }: { chatId: string; ops: ChatOps
     return () => {
       live = false;
     };
-  }, [devOps, chatId]);
+  }, [devOps, chatId, farNews]);
   const row = devOps ? remoteFlag : flagFor(summary, chatId);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);

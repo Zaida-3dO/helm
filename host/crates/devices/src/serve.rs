@@ -613,8 +613,13 @@ impl Service {
         match ev.kind.as_str() {
             // The last two: a chat changed the switches that say whether this PC takes a person's
             // Telegram or voice.
-            "device_changed" | "profiles_changed" | "relay_telegram" | "relay_voice" => {
-                self.announce()
+            "device_changed" | "relay_telegram" | "relay_voice" => self.announce(),
+            // The hello other PCs hold lists the profiles here: they are told to read it again.
+            "profiles_changed" => {
+                self.announce();
+                if !lock(&self.inner.subs).watchers().is_empty() {
+                    let _ = self.inner.events.send(ev.clone());
+                }
             }
             "preferences" => {
                 let changed = ev
@@ -631,7 +636,7 @@ impl Service {
                 }
             }
             "chat" | "chat_removed" | "thread" | "pending" | "refresh" | "message" | "consent"
-            | "sidebar" | "gather_mode"
+            | "sidebar" | "gather_mode" | "attention" | "panel_open"
                 if !lock(&self.inner.subs).watchers().is_empty() =>
             {
                 let _ = self.inner.events.send(ev.clone());
@@ -835,6 +840,13 @@ impl Inner {
                 lock(&self.subs).chat_changed(remote.to_value())
             }
             "chat_removed" => lock(&self.subs).chat_removed(&chat_id),
+            // A flag, a wait or a card changed here, or the profiles did: a PC showing these
+            // chats reads them again.
+            "attention" => lock(&self.subs).list_news("attention"),
+            "profiles_changed" => lock(&self.subs).list_news("hello"),
+            // A chat showed the person a file or a page: the PCs that have the chat open show
+            // it too.
+            "panel_open" => lock(&self.subs).chat_event(&chat_id, ev.to_value()),
             "thread" | "pending" | "refresh" | "gather_mode" => {
                 lock(&self.subs).chat_event(&chat_id, ev.to_value())
             }
