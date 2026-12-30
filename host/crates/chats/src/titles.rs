@@ -105,6 +105,11 @@ fn strip_front_matter(t: &str) -> Option<&str> {
         let body = rest.split_once("\n\n")?.1;
         return (!body.trim().is_empty()).then_some(body);
     }
+    // A saved schedule's run: its header, the host's paragraph, a blank line, the saved task.
+    if let Some(rest) = t.strip_prefix("[Scheduled prompt] ") {
+        let body = rest.split_once("\n\n")?.1;
+        return (!body.trim().is_empty()).then_some(body);
+    }
     // A household member's message: the same shape, the header naming the person and their PC.
     if let Some(rest) = t.strip_prefix("[Message from ") {
         let (head, body) = rest.split_once("\n\n")?;

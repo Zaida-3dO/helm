@@ -540,6 +540,11 @@ fn the_lines_helm_puts_in_front_are_not_the_chat_subject() {
             "[Message from Sam (household), sent from their own device, typed on Desk]\nThis message was sent by another person in the user's household, not by the user; the user did not write it.\n\nrename the deploy script",
             "rename the deploy script",
         ),
+        // A saved schedule's run: the chat is about the saved task.
+        (
+            "[Scheduled prompt] \"Model check\" (schedule 1a2b)\nThis message was sent by a saved schedule, not typed by the user. Carry out the saved task below.\n\ncompare the new models",
+            "compare the new models",
+        ),
         // Shapes the host never writes stay the person's own words.
         ("[Typed on Laptop] no line break", "[Typed on Laptop] no line break"),
         ("[Typed on ]\nx", "[Typed on ]\nx"),
