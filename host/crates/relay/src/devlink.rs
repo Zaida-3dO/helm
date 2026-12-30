@@ -273,6 +273,9 @@ impl ChatPort for ChannelPort {
     fn rename(&self, a: RenameArgs) -> BoxFut<'_, PortResult<()>> {
         self.port.rename(a)
     }
+    fn mark_read(&self, a: MarkReadArgs) -> BoxFut<'_, PortResult<()>> {
+        self.port.mark_read(a)
+    }
     fn archive(&self, a: ArchiveArgs) -> BoxFut<'_, PortResult<()>> {
         self.port.archive(a)
     }
