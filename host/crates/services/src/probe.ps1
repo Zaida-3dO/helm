@@ -3,7 +3,9 @@
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$list = @($env:HELM_SERVICES | ConvertFrom-Json)
+# Windows PowerShell pipes a JSON array on as one object: assigning it first unrolls it.
+$parsed = ConvertFrom-Json -InputObject $env:HELM_SERVICES
+$list = @($parsed)
 
 $procs = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name)
 $listen = @(Get-NetTCPConnection -State Listen)
