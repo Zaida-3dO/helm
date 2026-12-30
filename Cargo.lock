@@ -1872,6 +1872,7 @@ dependencies = [
  "helm-platform",
  "helm-skills",
  "helm-workers",
+ "helm-worktrees",
  "image",
  "log",
  "rusqlite",

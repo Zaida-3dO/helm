@@ -106,6 +106,7 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("doubleShift", DIRECT),
     // Whether Helm archives a chat that has sent its completed report and gone quiet.
     ("archiveFinishedChats", DIRECT),
+    ("clearBuildFilesOnArchive", DIRECT),
     // Settings > Data: the nightly copy and the folder it goes to (empty for the default).
     ("backupNightly", DIRECT),
     ("backupFolder", DIRECT),

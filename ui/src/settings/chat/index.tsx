@@ -30,6 +30,7 @@ function ChatPane() {
   const [ide, setIde] = useState(false);
   // Whether Helm archives a chat that has sent its completed report and gone quiet (on by default).
   const [archiveFinished, setArchiveFinished] = useState(true);
+  const [clearBuild, setClearBuild] = useState(true);
   // Read live (and updated through the preference event this page dispatches on a change).
   const scrollOnSend = useScrollOnSend();
   const doubleShift = useDoubleShift();
@@ -64,6 +65,10 @@ function ChatPane() {
     void shell
       .api<unknown>('preference_get', { key: 'archiveFinishedChats' })
       .then((v) => setArchiveFinished(v !== false))
+      .catch(() => undefined);
+    void shell
+      .api<unknown>('preference_get', { key: 'clearBuildFilesOnArchive' })
+      .then((v) => setClearBuild(v !== false))
       .catch(() => undefined);
     void shell
       .api<unknown>('preference_get', { key: 'ideContext' })
@@ -281,6 +286,24 @@ function ChatPane() {
           }}
           label="Archive finished chats"
           testId="settings-archive-finished"
+        />
+      </SettingRow>
+      <SettingRow
+        title={<>Clear build files of archived chats <Tooltip text="Work that is not pushed, main checkouts and folders another chat uses are left alone."><IconInfo size={13} /></Tooltip></>}
+        description="A few minutes after a chat is archived, the build output it made is removed, with a note in the chat."
+        testId="setting-clear-build-files"
+      >
+        <Switch
+          checked={clearBuild}
+          onChange={(on) => {
+            setClearBuild(on);
+            void shell.api('preference', { key: 'clearBuildFilesOnArchive', value: on }).catch((err: unknown) => {
+              setClearBuild(!on);
+              saveError(err);
+            });
+          }}
+          label="Clear build files of archived chats"
+          testId="settings-clear-build-files"
         />
       </SettingRow>
       {ELEMENTS.map((e) => (

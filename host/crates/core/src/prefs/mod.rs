@@ -59,6 +59,9 @@ pub const DOUBLE_SHIFT: PrefKey = PrefKey::classified("doubleShift");
 /// Settings > Chat: whether a chat that has sent its completed report and gone quiet is archived
 /// by Helm (on when missing).
 pub const ARCHIVE_FINISHED_CHATS: PrefKey = PrefKey::classified("archiveFinishedChats");
+/// Settings > Chat: whether the build output a chat made is removed once it is archived (on when
+/// missing).
+pub const CLEAR_BUILD_FILES: PrefKey = PrefKey::classified("clearBuildFilesOnArchive");
 /// Settings > Data: whether Helm backs itself up every night (on when missing).
 pub const BACKUP_NIGHTLY: PrefKey = PrefKey::classified("backupNightly");
 /// Settings > Data: the folder backups go to; empty for the default under Documents.
@@ -139,6 +142,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
     ARCHIVE_FINISHED_CHATS,
+    CLEAR_BUILD_FILES,
     BACKUP_NIGHTLY,
     BACKUP_FOLDER,
     SEND_BEHAVIOR,
@@ -325,7 +329,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "scrollOnSend"
-        | "doubleShift" | "archiveFinishedChats" | "backupNightly" | "pauseAnimationsOnScroll"
+        | "doubleShift" | "archiveFinishedChats" | "clearBuildFilesOnArchive" | "backupNightly" | "pauseAnimationsOnScroll"
         | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
         | "showPermissionMenu" => {
             if value.is_boolean() {
@@ -1021,6 +1025,7 @@ mod tests {
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),
             ("archiveFinishedChats", json!(false), json!("no")),
+            ("clearBuildFilesOnArchive", json!(false), json!("no")),
             ("backupNightly", json!(false), json!("no")),
             ("backupFolder", json!(""), json!("relative/folder")),
             ("rolloverTokens", json!(180_000), json!("soon")),

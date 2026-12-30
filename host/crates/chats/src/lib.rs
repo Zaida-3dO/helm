@@ -30,6 +30,7 @@
 //! | [`attention`] | the attention summary behind the badge, tray and row marks |
 //! | [`delete`] | hard delete and its batched, retried file cleanup |
 //! | [`autoroll`] | the checks behind the automatic roll over at a context size |
+//! | `buildfiles` | the build output an archived chat made is removed |
 //! | [`finished`] | finished chats (a completed report sent, then quiet) archive themselves |
 //! | [`triage`] | the idle-chat check: a quiet helper says whether a chat needs you |
 //! | [`edit`] | two-phase, crash-safe edit and resend |
@@ -66,6 +67,7 @@ pub mod autocomplete;
 pub mod autoroll;
 mod background;
 pub mod bindings;
+mod buildfiles;
 pub mod buildqueue;
 pub mod catalogue;
 pub mod catchup;

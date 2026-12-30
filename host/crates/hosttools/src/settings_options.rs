@@ -396,6 +396,12 @@ fn table() -> Vec<Entry> {
             about: "Helm archives a chat that has sent its completed report and been quiet for ten minutes. Chats waiting on anything, pinned chats and the open chat are left alone.",
         },
         Entry {
+            key: "clearBuildFilesOnArchive",
+            kind: Kind::Bool,
+            default: || json!(true),
+            about: "A few minutes after a chat is archived, Helm removes the build output it made: ignored build folders in its finished worktrees and Cargo target folders it set. Work that is not pushed, main checkouts and anything another chat uses are left.",
+        },
+        Entry {
             key: "backupNightly",
             kind: Kind::Bool,
             default: || json!(true),
