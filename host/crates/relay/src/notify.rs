@@ -1040,40 +1040,25 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
             "app_telegram_send",
             format!(
                 "Send the user, or the person `to` names, a short message on Telegram through \
-                 Helm's bot. It arrives as a new message on their phone (headed by this chat's title when it goes straight \
-                 there rather than through their Telegram chat); their reply goes to Helm's \
-                 Telegram chat, not here. Send one only when it is worth their attention: \
+                 Helm's bot. It arrives as a new message on their phone; their reply goes to \
+                 Helm's Telegram chat, not here. Send one only when it is worth their attention: \
                  something they must act on or decide, finished work they asked to hear about, or \
                  a real problem. Never routine progress. Lead with the bottom line. For finished \
                  work: one or two sentences with the outcome, and attach the thing they will want \
                  next (the image, the report) when there is one. Write a few short lines of plain \
-                 English in the user's terms, a high-level summary with no ids, hashes, PR \
-                 numbers, paths or jargon unless they need one to act; when you need an answer, \
-                 number the choices. text: at most {MAX_TEXT} characters. to: \
-                 another person in the household, by name; leave it out for the person this chat \
-                 belongs to. It then goes by that person's own queue and says whose chat it came \
-                 from. asked: needed with `to`, and for a person who gets only what was asked \
-                 for: the words a person used to ask for this message, copied from what they \
-                 wrote in the last day (\"send this to Sam\", or Sam asking on their own \
-                 Telegram). Helm checks that they wrote it and refuses otherwise; your own \
-                 progress, questions and finished work are never a reason to write to someone \
-                 else. attachment: an \
-                 optional file to hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
-                 .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, \
-                 everything else — bigger images included — as a document; files at most 50 MiB. \
-                 The title and text together, up to 1024 characters, go as the file's caption \
-                 in one message; longer text arrives as a second message after the file. Files \
-                 where sign-in keys or other credentials live (sign-in stores, ssh and key \
-                 folders, .env files, browsers' saved passwords) are never handed over. A send \
-                 with an \
-                 attachment never waits in the queue: it goes straight to the hub, which uploads \
-                 it and reports back; delivered is true only once Telegram accepted it, and a \
-                 refusal, timeout or drop says so plainly. A person's own Telegram chat hands \
-                 them a file this way too; its text is simply its answer. Refused, with nothing \
-                 sent, when Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were \
-                 sent to that person in the last hour, or the attachment path is relative, not a plain local path (a \
-                 network share, device path or alternate stream), missing, unreadable or over \
-                 the cap."
+                 English in the user's terms, with no ids, hashes, PR numbers, paths or jargon \
+                 unless they need one to act; when you need an answer, number the choices. text: \
+                 at most {MAX_TEXT} characters. to: another person in the household, by name; \
+                 leave it out for the person this chat belongs to. asked: needed with `to`, and \
+                 for a person who gets only what was asked for: the words a person used to ask \
+                 for this message, copied from what they wrote in the last day (\"send this to \
+                 Sam\", or Sam asking on their own Telegram). Helm checks that they wrote it. \
+                 Your own progress, questions and finished work are never a reason to write to \
+                 someone else. attachment: path, the absolute path of a file on this PC (pictures \
+                 up to 10 MiB, anything else up to 50 MiB; never a file where sign-in keys or \
+                 credentials live). delivered is true only once Telegram accepted it. Refused, \
+                 with nothing sent, when Helm's line to the hub is not connected, {MAX_PER_HOUR} \
+                 messages were sent to that person in the last hour, or the file cannot be used."
             ),
             json!({
                 "type": "object",
@@ -1094,7 +1079,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "additionalProperties": false
             }),
         )
-        .guidelines(telegram_markup!())
+        .guidelines(concat!(
+            telegram_markup!(),
+            "\nA message is headed by this chat's title when it goes straight to the phone rather than through the person's Telegram chat. One for another person goes by that person's own queue and says whose chat it came from.\nAttachments: images (.jpg .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, everything else, bigger images included, as a document. The title and text together, up to 1024 characters, go as the file's caption in one message; longer text arrives as a second message after the file. Never handed over: files in sign-in stores, ssh and key folders, .env files and browsers' saved passwords. A send with an attachment never waits in the queue: it goes straight to the hub, which uploads it and reports back, and a refusal, timeout or drop says so plainly. A person's own Telegram chat hands them a file this way too; its text is simply its answer. The path is refused when it is relative, not a plain local path (a network share, device path or alternate stream), missing, unreadable or over the cap."
+        ))
         .self_locking()
         .timeout_ms(135_000),
         send,

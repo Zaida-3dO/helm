@@ -1105,8 +1105,9 @@ mod surface_tests {
             // tools a group's own chat may call. One more for app_telegram_standing: never core,
             // found on demand under telegram. app_library is the same shape as app_saved — never
             // core, found on demand under library, its eight members aliases.
-            ("default", LaunchKeys::default(), 12_000, 57),
-            ("everything on", everything_on(), 13_000, 69),
+            // 500 characters more for app_roll_over, listed so that a chat sees it can do it itself.
+            ("default", LaunchKeys::default(), 12_500, 57),
+            ("everything on", everything_on(), 13_500, 69),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

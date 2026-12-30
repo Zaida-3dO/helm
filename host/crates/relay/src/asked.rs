@@ -24,6 +24,8 @@ pub(crate) const PER_REQUEST: usize = 5;
 /// Messages a person wrote on a PC, and ones they sent from their phone or said aloud.
 const TYPED: &[&str] = &["typed", "remote"];
 const SPOKEN: &[&str] = &["telegram", "voice", "speaker"];
+/// What a transcribed recording starts with; the rest of the line is what the person said.
+const VOICE_NOTE: &str = "[Voice note]";
 
 /// Who is sending and who receives, by profile.
 pub(crate) struct Parties<'a> {
@@ -87,6 +89,22 @@ fn own_words(text: &str) -> String {
     out + rest
 }
 
+/// `text` as it came from a phone or a speaker, without the lines Helm and the hub put around it:
+/// the bracketed notes, what waited for the person, and the message they replied to. Those hold
+/// what chats wrote.
+fn without_notes(text: &str) -> String {
+    text.lines()
+        .filter_map(|line| match line.trim_start().strip_prefix(VOICE_NOTE) {
+            Some(said) => Some(said),
+            None => (!["[", "Held for you: from ", "Replying to: \""]
+                .iter()
+                .any(|note| line.trim_start().starts_with(note)))
+            .then_some(line),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Whether `said` mentions `name`: the name itself, or a close hearing of it (dictation writes
 /// "Annie" for "Anni"). A short name has to be exact, or every other word would match it.
 fn names(said: &[String], name: &str) -> bool {
@@ -128,6 +146,8 @@ pub(crate) fn find(
             "`asked` is too short to tell which message it is from. {how}"
         ));
     }
+    // A chat's message to a chat on another PC arrives there as `remote`, like a person's own, but
+    // it always names its kind and a person's never does.
     let rows: Vec<(String, String, String, String, String)> = db
         .snapshot(|tx| {
             let mut st = tx.prepare(
@@ -138,6 +158,7 @@ pub(crate) fn find(
                  JOIN profiles p ON p.id =
                      COALESCE(NULLIF(c.profile_id, ''), (SELECT id FROM profiles WHERE is_home = 1))
                  WHERE s.created_at BETWEEN ?1 AND ?2 AND p.id IN (?3, ?4)
+                   AND COALESCE(m.kind, '') = ''
                  ORDER BY s.created_at DESC",
             )?;
             let rows = st
@@ -157,7 +178,11 @@ pub(crate) fn find(
         if !counts {
             continue;
         }
-        let said = words(&own_words(&text));
+        let said = words(&own_words(&if spoken {
+            without_notes(&text)
+        } else {
+            text
+        }));
         if !said.windows(wanted.len()).any(|w| w == wanted) {
             continue;
         }
@@ -202,19 +227,29 @@ pub(crate) fn find(
     })
 }
 
-/// What set off the turn `chat` is on: the origin of the newest message put to it.
+/// What set off the turn `chat` is on: the origin of the newest message put to it. A message with
+/// a kind is a chat's, whatever way it came. Helm's own notes do not end a schedule's run.
 pub(crate) fn set_off_by(db: &Database, chat: &str) -> Option<String> {
-    db.snapshot(|tx| {
-        tx.query_row(
-            "SELECT m.origin FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
-             WHERE s.chat_id = ?1 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-            [chat],
-            |r| r.get(0),
-        )
-        .optional()
-    })
-    .ok()
-    .flatten()
+    let newest = |skip: &str| {
+        db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT CASE WHEN m.origin = 'remote' AND COALESCE(m.kind, '') <> ''
+                             THEN 'other_chat' ELSE m.origin END
+                 FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND m.origin <> ?2
+                 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
+                [chat, skip],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+    };
+    match newest("app") {
+        Some(o) if o == "schedule" => Some(o),
+        _ => newest(""),
+    }
 }
 
 /// Whether that is a person writing, or answering what the chat asked them.
@@ -290,6 +325,17 @@ mod tests {
                 .unwrap();
         }
 
+        fn kind(&self, id: &str, kind: &str) {
+            self.db
+                .write(|tx| {
+                    tx.execute(
+                        "UPDATE submission_meta SET kind = ?2 WHERE submission_id = ?1",
+                        [id, kind],
+                    )
+                })
+                .unwrap();
+        }
+
         /// Alex's chat writing to Robin on the strength of `quote`.
         fn to_robin(&self, quote: &str) -> Result<Request, String> {
             let p = Parties {
@@ -321,9 +367,27 @@ mod tests {
             ),
             ("t8", "r", "telegram", "send me the photos when they are done", NOW - 8),
             ("t9", "r", "typed", "rename the photos folder", NOW - 9),
+            ("t10", "a", "remote", "tell Robin the tests are green", NOW - 10),
+            ("t11", "a", "remote", "tell Robin dinner is at eight", NOW - 11),
+            (
+                "t12",
+                "a",
+                "telegram",
+                "[Sent to the user on Telegram by other chats since their last message: Build: \"shall Robin know of the outage\"]\nReplying to: \"Shall I tell Robin it is ready?\"\nno, not yet\nHeld for you: from Build: tell Robin the report is out",
+                NOW - 12,
+            ),
+            (
+                "t13",
+                "a",
+                "telegram",
+                "[Sent from Telegram: a note]\n[Voice note] let Robin know I am late",
+                NOW - 13,
+            ),
         ] {
             e.say(id, chat, origin, text, at);
         }
+        // What another chat sent across from a paired PC names its kind.
+        e.kind("t10", "update");
         // (the quote, the message it is found in, or what the refusal says)
         for (quote, want) in [
             ("send this to Robin", Ok("t1")),
@@ -336,6 +400,12 @@ mod tests {
             ("tell Robin about the parcel", Err("Nobody wrote")),
             ("please message Robin at once", Err("Nobody wrote")),
             ("rename the photos folder", Err("Nobody wrote")),
+            ("tell Robin the tests are green", Err("Nobody wrote")),
+            ("tell Robin dinner is at eight", Ok("t11")),
+            ("shall Robin know of the outage", Err("Nobody wrote")),
+            ("tell Robin it is ready", Err("Nobody wrote")),
+            ("tell Robin the report is out", Err("Nobody wrote")),
+            ("let Robin know I am late", Ok("t13")),
             ("end this to Rob", Err("Nobody wrote")),
             ("Robin", Err("too short")),
             ("", Err("only when a person asked")),
@@ -396,6 +466,8 @@ mod tests {
         // A schedule of theirs is their request; a chat woken by another chat is not.
         e.say("r2", "r", "schedule", "the morning list", now - 4);
         assert!(go("r", None, None).unwrap().is_some());
+        e.say("r2b", "r", "app", "a note from Helm", now - 4);
+        assert!(go("r", None, None).unwrap().is_some());
         e.say("r3", "r", "other_chat", "tell them it is finished", now - 3);
         assert!(go("r", None, None).is_err());
         // Their Telegram chat answers them, and does not write because something else woke it.
@@ -409,6 +481,10 @@ mod tests {
         e.say("r4", "rt", "telegram", "send me the picture", now - 2);
         assert!(go("rt", None, None).unwrap().is_some());
         e.say("r5", "rt", "app", "a batch to decide", now - 1);
+        assert!(go("rt", None, None).is_err());
+        e.say("r6", "rt", "remote", "the build is out", now);
+        assert!(go("rt", None, None).unwrap().is_some());
+        e.kind("r6", "update");
         assert!(go("rt", None, None).is_err());
         // Nobody on the hub to send to.
         e.db.write(|tx| {
