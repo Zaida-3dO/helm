@@ -238,18 +238,34 @@ fn a_change_the_user_approves_is_saved_as_the_card_showed_it() {
     assert!(outcome.starts_with("Applied."), "{outcome}");
     assert_eq!(e.server("bk").transport.args[0], "broker-tool.js");
 
-    // A change made after the card was filed: approving saves nothing and says so.
+    // Another server changed after the card was filed: the card is not about it, so it applies.
     let id = e.ask(
         admin::EDIT,
         json!({"revision": e.revision(), "serverId": "bk", "name": "Renamed"}),
     );
     e.put(stdio("later", "Later", vec![]));
     let outcome = e.decide(&id, Decision::Allow);
+    assert!(outcome.starts_with("Applied."), "{outcome}");
+    assert_eq!(e.server("bk").name, "Renamed");
+    assert_eq!(e.server("later").name, "Later");
+
+    // The same server changed after the card was filed: approving saves nothing and says so.
+    let id = e.ask(
+        admin::EDIT,
+        json!({"revision": e.revision(), "serverId": "bk", "name": "Browser copy"}),
+    );
+    e.store
+        .mutate(None, |l| {
+            l.iter_mut().find(|s| s.id == "bk").unwrap().transport.args[0] = "other.js".into();
+            Ok(())
+        })
+        .unwrap();
+    let outcome = e.decide(&id, Decision::Allow);
     assert!(
         outcome.starts_with("Not applied:") && outcome.contains("changed since"),
         "{outcome}"
     );
-    assert_eq!(e.server("bk").name, "Browser copy");
+    assert_eq!(e.server("bk").name, "Renamed");
 
     // Deny leaves the server as it is.
     let id = e.ask(

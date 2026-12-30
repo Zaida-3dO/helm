@@ -21,11 +21,12 @@
 //! - **No secret value travels on a card.** A card's target is stored as plain text, so a literal
 //!   value is refused when staging. A value comes from a file, read once when applying (and the
 //!   file deleted unless the agent asked to keep it), or is typed in Settings.
-//! - **The card and the change cannot drift.** Each target holds the revision of the MCP settings
-//!   it was checked against. Applying checks again that nothing changed since, runs the same list
-//!   change staging ran, and compares the result with the server as the card showed it; any
-//!   difference saves nothing. One site is the exception: adding it says the same whatever else
-//!   changed, so two sites asked for together can both be approved.
+//! - **The card and the change cannot drift.** Each target holds the server as it was when the
+//!   card was filed and as the change leaves it. Applying checks that this server still is as the
+//!   card found it, runs the same list change staging ran, and compares the result with the server
+//!   as the card showed it; any difference saves nothing. Other servers may change in between:
+//!   they are not what the card is about. Adding one site says the same whatever else changed, so
+//!   two sites asked for together can both be approved.
 
 use crate::admin::{self, Change, Who};
 use crate::config::{McpStore, StoreError};
@@ -218,7 +219,8 @@ struct SiteChange {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
     op: String,
-    /// The MCP settings revision the change was checked against.
+    /// The MCP settings revision the change was checked against, for the record: applying
+    /// compares the server itself (`before` and `after`), as another server's change is no matter.
     revision: String,
     /// The admin tool's arguments, without `askUser`, `reason` and `revision`; null for the
     /// tools that file a card of their own.
@@ -538,7 +540,7 @@ fn file_request(ctx: &ToolCtx, t: &Target, reason: &str) -> ToolResult {
     Ok(json!({
         "requestId": r.id,
         "state": "pending",
-        "note": "The user now sees an Approve card in this chat showing exactly this change. Helm makes it only if they approve, and sends you the outcome as a note. Carry on with other work; do not call again or poll.",
+        "note": format!("The user now sees an Approve card {} showing exactly this change. Helm makes it only if they approve, and sends you the outcome as a note. Carry on with other work; do not call again or poll.", helm_core::db::chain::card_place(&db, &ctx.caller_chat_id)),
     }))
 }
 
@@ -1244,43 +1246,73 @@ impl Applier for ServerChangeApplier {
     }
 }
 
-/// The outcome for a store refusal: a changed list is the common one and has its own words.
+/// The outcome for a store refusal: a server changed since is the common one and has its own words.
 fn not_applied(e: &StoreError) -> String {
     match e {
         StoreError::Conflict(_) => {
-            "Not applied: MCP settings changed since this was asked. Ask again.".into()
+            "Not applied: this server's settings changed since this was asked. Ask again.".into()
         }
         other => format!("Not applied: {other}"),
     }
 }
 
-/// Run `f` as the card showed it: preview it, compare the server it leaves with the card's
-/// `after`, and only then save it. The revision pins both runs to the same list.
+/// How often applying looks again when the settings are saved by something else between its check
+/// and its save.
+const APPLY_TRIES: usize = 3;
+
+/// The settings as they are now, once the server the card is about is still as the card found it
+/// (absent, for one the card adds).
+fn unchanged(store: &McpStore, t: &Target, id: &str) -> Result<String, StoreError> {
+    let now = store.snapshot()?;
+    if now.servers.iter().find(|s| s.id == id).map(shown) != t.before {
+        return Err(StoreError::Conflict(String::new()));
+    }
+    Ok(now.revision)
+}
+
+/// Run `f` as the card showed it: check that the server is still as the card found it, preview the
+/// change, compare the server it leaves with the card's `after`, and only then save it. The
+/// revision pins the check and both runs to the same list.
 fn apply_checked(
     store: &McpStore,
     t: &Target,
     id: &str,
-    f: impl Fn(&mut Vec<McpServer>) -> Result<(), StoreError>,
+    f: impl Fn(&mut Vec<McpServer>, &str) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    let (_, after) = store.preview(Some(&t.revision), &f)?;
-    if after.iter().find(|s| s.id == id).map(shown) != t.after {
-        return Err(StoreError::Invalid(
-            "what would be saved is not what the card showed.".into(),
-        ));
+    let once = || {
+        let revision = unchanged(store, t, id)?;
+        let (_, after) = store.preview(Some(&revision), |l| f(l, &revision))?;
+        if after.iter().find(|s| s.id == id).map(shown) != t.after {
+            return Err(StoreError::Invalid(
+                "what would be saved is not what the card showed.".into(),
+            ));
+        }
+        store
+            .mutate(Some(&revision), |l| f(l, &revision))
+            .map(|_| ())
+    };
+    let mut done = once();
+    for _ in 1..APPLY_TRIES {
+        if !matches!(done, Err(StoreError::Conflict(_))) {
+            break;
+        }
+        done = once();
     }
-    store.mutate(Some(&t.revision), f).map(|_| ())
+    done
 }
 
 fn apply_admin(store: &McpStore, t: &Target) -> String {
     let Some(tool) = tool_of(&t.op) else {
         return "Not applied: the staged change could not be read. Ask again.".into();
     };
-    let mut args = t.args.clone();
-    if let Some(o) = args.as_object_mut() {
-        o.insert("revision".into(), json!(t.revision));
-    }
-    let parse = || Change::parse(tool, args.clone());
-    let Ok(Some(first)) = parse() else {
+    let parse = |revision: &str| {
+        let mut args = t.args.clone();
+        if let Some(o) = args.as_object_mut() {
+            o.insert("revision".into(), json!(revision));
+        }
+        Change::parse(tool, args)
+    };
+    let Ok(Some(first)) = parse(&t.revision) else {
         return "Not applied: the staged change could not be read. Ask again.".into();
     };
     let id = first.server_id().to_owned();
@@ -1291,7 +1323,7 @@ fn apply_admin(store: &McpStore, t: &Target) -> String {
         .or(t.before.as_ref())
         .map(|s| s.name.clone())
         .unwrap_or_default();
-    let done = apply_checked(store, t, &id, |list| match parse() {
+    let done = apply_checked(store, t, &id, |list, revision| match parse(revision) {
         Ok(Some(c)) => c.apply_to(list, Who::Approved),
         _ => Err(StoreError::Invalid(
             "the staged change could not be read.".into(),
@@ -1312,7 +1344,7 @@ fn apply_admin(store: &McpStore, t: &Target) -> String {
 }
 
 fn apply_level(store: &McpStore, t: &Target, lv: &LevelChange) -> String {
-    match apply_checked(store, t, &lv.server, |list| set_level_in(list, lv)) {
+    match apply_checked(store, t, &lv.server, |list, _| set_level_in(list, lv)) {
         Ok(()) => {
             let mut out = format!(
                 "Applied. {}'s {} level is now {} (every account on this server).",
@@ -1352,17 +1384,15 @@ fn apply_site(store: &McpStore, sc: &SiteChange) -> String {
 }
 
 fn apply_secret(store: &McpStore, t: &Target, sc: &SecretChange) -> String {
-    // Cheap checks first, so a changed list or a swapped-out file never gets as far as a read.
-    match store.snapshot() {
-        Ok(s) if s.revision == t.revision => {}
-        Ok(_) => return not_applied(&StoreError::Conflict(String::new())),
-        Err(e) => return not_applied(&e),
+    // Cheap checks first, so a changed server or a swapped-out file never gets as far as a read.
+    if let Err(e) = unchanged(store, t, &sc.server) {
+        return not_applied(&e);
     }
     let value = match read_value(&sc.file) {
         Ok(v) => v,
         Err(m) => return format!("Not applied: {m}"),
     };
-    let saved = apply_checked(store, t, &sc.server, |list| {
+    let saved = apply_checked(store, t, &sc.server, |list, _| {
         set_profile_value(list, sc, &value)
     });
     drop(value);

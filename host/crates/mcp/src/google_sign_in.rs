@@ -272,7 +272,7 @@ fn stage(ctx: &ToolCtx, args: Value) -> ToolResult {
     Ok(json!({
         "requestId": r.id,
         "state": "pending",
-        "note": "The user now sees an Approve card in this chat. If they approve, Google's sign-in opens in the browser on the PC Helm runs on and they only have to pick the account and allow it there; if they are away from that PC it waits for them there. You get the outcome as a note. Do not call again or poll; check the accounts afterwards.",
+        "note": format!("The user now sees an Approve card {}. If they approve, Google's sign-in opens in the browser on the PC Helm runs on and they only have to pick the account and allow it there; if they are away from that PC it waits for them there. You get the outcome as a note. Do not call again or poll; check the accounts afterwards.", helm_core::db::chain::card_place(&db, &ctx.caller_chat_id)),
     }))
 }
 
