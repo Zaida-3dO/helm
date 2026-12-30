@@ -2338,7 +2338,30 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     };
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
-        return Err(refuse("That chat is archived."));
+        // Where it is filed, its name and who has it can change while it stays put away.
+        let works = a
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .find(|k| {
+                ![
+                    "chatId",
+                    "reason",
+                    "projectId",
+                    "title",
+                    "muted",
+                    "profileId",
+                    "shareWith",
+                    "unshareFrom",
+                ]
+                .contains(k)
+            });
+        if let Some(k) = works {
+            return Err(refuse(format!(
+                "That chat is archived, so {k} cannot change: restore it first (app_chat archive, archived false). Its project, title, mute, owner and sharing can change as it is."
+            )));
+        }
     }
     // Mute, roll-over size, profile and sharing have no Undo of their own: the user is shown a
     // notice with Undo.
@@ -5093,6 +5116,36 @@ mod tests {
             h.col(&format!("SELECT title FROM chats WHERE id = '{a}'")),
             ["Renamed"]
         );
+        // Put away, it can still be filed somewhere else or renamed, and stays put away; what
+        // needs it to work again is refused, saying how to bring it back.
+        h.db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&a]))
+            .unwrap();
+        for (extra, err) in [
+            (json!({"projectId": "p1", "title": "Renamed"}), ""),
+            (json!({"model": "opus"}), "restore it first"),
+            (
+                json!({"projectId": "p1", "pinned": true}),
+                "restore it first",
+            ),
+        ] {
+            let mut args = json!({"chatId": a});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let res = call(&h, &t, &b, "app_update_chat", args).await;
+            assert_eq!(res["ok"], err.is_empty(), "{extra}: {res}");
+            assert!(res["error"].as_str().unwrap_or("").contains(err), "{res}");
+        }
+        assert_eq!(
+            stub.seen.lock().unwrap().last().unwrap(),
+            &json!({"chatId": a, "groupProjectId": "p1"})
+        );
+        assert_eq!(
+            h.col(&format!("SELECT archived FROM chats WHERE id = '{a}'")),
+            ["1"]
+        );
+        h.db.write(|tx| tx.execute("UPDATE chats SET archived = 0 WHERE id = ?1", [&a]))
+            .unwrap();
         // Its own roll-over size: held within what the chat can have, 0 for never, null for the
         // usual one again. (asked, stored, rolls over at)
         for (asked, own, at) in [
