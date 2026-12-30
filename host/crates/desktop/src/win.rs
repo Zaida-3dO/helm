@@ -43,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
-    VK_LCONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
+    VK_LCONTROL, VK_MENU, VK_RETURN, VK_RMENU, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
@@ -614,6 +614,10 @@ impl Layout for Keyboard {
     }
 }
 
+/// Between one key going down or up and the next. At 10 ms Windows 11's Notepad still lost a key
+/// now and then.
+const KEY_GAP_MS: u64 = 15;
+
 pub fn type_text(text: &str) -> bool {
     let keyboard = Keyboard::in_front();
     let press = |vk: u16, up: bool| {
@@ -626,11 +630,18 @@ pub fn type_text(text: &str) -> bool {
         }
         key(vk, keyboard.scan_code(vk), flags)
     };
+    // Typing takes long enough for the user to turn to something else: what is left stays unsent.
+    let program = || pid_of(unsafe { GetForegroundWindow() });
+    let into = program();
+    let mut moved_on = false;
     typing::plan(text, &keyboard).into_iter().all(|stroke| {
-        // Some programs drop keys that arrive faster than any keyboard sends them, and one that
-        // reads a packet late needs longer still.
-        let (inputs, gap): (Vec<INPUT>, u64) = match stroke {
+        if !moved_on && program() != into {
+            return false;
+        }
+        let (inputs, rest): (Vec<INPUT>, u64) = match stroke {
             Stroke::Key { vk, mods } => {
+                // Enter and Tab may rightly lead into another program.
+                moved_on |= matches!(u16::from(vk), v if v == VK_RETURN.0 || v == VK_TAB.0);
                 let mut held = Vec::new();
                 if mods & typing::SHIFT != 0 {
                     held.push(VK_SHIFT.0);
@@ -644,7 +655,7 @@ pub fn type_text(text: &str) -> bool {
                     .map(|vk| press(vk, false))
                     .chain(up.map(|vk| press(vk, true)))
                     .collect();
-                (inputs, 8)
+                (inputs, 0)
             }
             Stroke::Packet(units) => {
                 let inputs = units
@@ -656,11 +667,18 @@ pub fn type_text(text: &str) -> bool {
                         ]
                     })
                     .collect();
+                // A program that reads a packet late needs longer still.
                 (inputs, 30)
             }
         };
-        let sent = send(&inputs);
-        std::thread::sleep(std::time::Duration::from_millis(gap));
+        // Some programs read what is held as they get to a key, not as it was when the key was
+        // sent, and drop keys that arrive together: each event goes on its own, a moment apart.
+        let sent = inputs.iter().all(|one| {
+            let sent = send(std::slice::from_ref(one));
+            std::thread::sleep(std::time::Duration::from_millis(KEY_GAP_MS));
+            sent
+        });
+        std::thread::sleep(std::time::Duration::from_millis(rest));
         sent
     })
 }

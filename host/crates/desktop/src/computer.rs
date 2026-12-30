@@ -36,7 +36,9 @@ const PICTURE_SIDE: u32 = 1_568;
 const PICTURE_BYTES: usize = 420 * 1024;
 /// Controls listed with a look.
 const MAX_CONTROLS: usize = 150;
-const MAX_TEXT: usize = 4_000;
+/// Typed a key at a time, this much takes about twenty seconds, and a call for another PC is
+/// given up after thirty.
+const MAX_TEXT: usize = 500;
 /// The person counts as away from the mouse and keyboard after this long, and Helm waits this
 /// long for that.
 const QUIET_MS: u32 = 1_500;
@@ -419,7 +421,9 @@ fn act(pc: &dyn Pc, looks: &Looks, chat: &str, a: &Args, wait: Duration) -> Resu
     // Checked before the mouse moves, so a call that cannot work changes nothing.
     let text = a.text.as_deref().unwrap_or("");
     if a.action == "type" && (text.is_empty() || text.chars().count() > MAX_TEXT) {
-        return Err(format!("text is required, at most {MAX_TEXT} characters."));
+        return Err(format!(
+            "text is required, at most {MAX_TEXT} characters: type a longer one in parts."
+        ));
     }
     let combo = match a.action.as_str() {
         "press" => Some(keys(a.keys.as_deref().unwrap_or(""))?),
@@ -474,6 +478,9 @@ fn act(pc: &dyn Pc, looks: &Looks, chat: &str, a: &Args, wait: Duration) -> Resu
         }
     };
     if !done {
+        if a.action == "type" && !pc.in_front(w.id) {
+            return Err("Another program came to the front while typing, so the rest was not typed. Look at the window before going on.".into());
+        }
         return Err("Windows did not take the input. The window may be running as administrator, or the screen is locked.".into());
     }
     std::thread::sleep(SETTLE);
@@ -602,7 +609,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "y": {"type": "integer", "minimum": 0},
                     "button": {"type": "string", "enum": ["left", "right"]},
                     "double": {"type": "boolean"},
-                    "text": {"type": "string", "maxLength": MAX_TEXT, "description": "type: the text. With control, that field is clicked first."},
+                    "text": {"type": "string", "maxLength": MAX_TEXT, "description": "type: the text; type a longer one in parts. With control, that field is clicked first."},
                     "keys": {"type": "string", "description": "press: Enter, Ctrl+S, Alt+F4."},
                     "lines": {"type": "integer", "description": "scroll: down when positive, up when negative (default 3)."},
                     "pc": {"type": "string", "description": "Another PC of the household by name, or here for the one this chat runs on. Left out: the PC the user last wrote to you from."}
@@ -611,7 +618,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "additionalProperties": false
             }),
         )
-        // Room for the longest text typed a key at a time.
+        // Room to wait for the user to let go, and then to type.
         .timeout_ms(150_000),
         computer,
     );
