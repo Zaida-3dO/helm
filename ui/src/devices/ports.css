@@ -1,0 +1,90 @@
+/* The top bar's ports button and its popup. */
+.ports {
+  display: inline-flex;
+}
+.ports > .ui-btn {
+  position: relative;
+}
+.ports-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ports-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ports-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--type-sm);
+}
+.ports-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ports-use {
+  display: block;
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.ports-note {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.ports-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ports-heading {
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+.ports-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--secondary);
+  font-size: var(--type-sm);
+}
+.ports-field > span {
+  flex: none;
+  width: 56px;
+}
+.ports-field .ui-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ports-field > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+.ports-go {
+  display: flex;
+  gap: 8px;
+}
+.ports-port {
+  flex: 1;
+  min-width: 0;
+}
+.ports-field > button {
+  justify-content: flex-start;
+}

@@ -1,6 +1,6 @@
 // The top bar: one row. Left: the chat title (double-click to rename), then the project pill
 // (the board the chat is shown under, with its folder moves) and the PC the chat runs on. Right, in order: the usage meter,
-// [update-pill slot] [Swarm slot], the action row, Toggle inspector, [Chat view slot], and at the
+// [update-pill slot] [Swarm slot], the action row, the ports button (with another PC), Toggle inspector, [Chat view slot], and at the
 // far right the Windows caption buttons (Helm draws its own caption).
 //
 // What left the bar: the folder breadcrumb and the Project/Folder tags strip (the project pill
@@ -27,6 +27,7 @@ import { LOCAL_WORKING_LABEL, isLocalModelId, localWaitLabel } from '../state/lo
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { useDevices, useRemoteChat } from '../devices/hooks.ts';
 import { PcPicker } from '../devices/PcPicker.tsx';
+import { PortsButton } from '../devices/PortsButton.tsx';
 import { CaptionButtons, dragHandlers } from './caption.tsx';
 import { ProjectPill } from './ProjectPill.tsx';
 import { crumbsFixedWidth, MIN_TITLE_ROOM, optionalWidth, shedTier, shouldFold, titleRoom, topBarTier, type TopBarTier } from './fold.ts';
@@ -207,6 +208,7 @@ ${renameHint}` : undefined}
         {updatePill ?? <UpdatePill />}
         {swarm}
         {actionRow}
+        <PortsButton />
         {chat && (
           <Button variant="icon" label={panelHint} pressed={panel} data-testid="panel-toggle" onClick={togglePanel}>
             <IconPanelRight size={16} />

@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { Button, SettingRow, TextInput, Switch} from '../../ui/index.ts';
-import { openForward, useForwards, useHostedForwards } from '../../devices/RemoteChatBar.tsx';
+import { openForward, useForwards, useHostedForwards } from '../../devices/forwards.ts';
 import { useDevices } from '../../devices/hooks.ts';
 import { newChatDevice } from '../../devices/model.ts';
 import { PcPicker } from '../../devices/PcPicker.tsx';
@@ -177,7 +177,7 @@ export function DevicesPane() {
       <h3 className="hub-heading">Ports forwarded to this PC</h3>
       {forwards.length === 0 ? (
         <div className="setting-desc" data-testid="forwards-empty">
-          None. An agent can offer one, or use "Forward a port…" on a chat whose home PC is another PC. A forward ends when
+          None. An agent can offer one, or use the top bar's ports button. A forward ends when
           either PC closes Helm, or after 30 minutes unused.
         </div>
       ) : (

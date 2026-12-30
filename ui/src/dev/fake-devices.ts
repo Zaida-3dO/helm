@@ -15,8 +15,7 @@
 // by the fake host on first use from `remoteFakeChat`; changes to a device that cannot take them
 // are refused with the words the real host uses (`remoteFakeRefusal`).
 //
-// Port forwards are kept in memory (no socket is opened): "Forward a port…" on a remote chat's
-// bar, an agent's offer, and Settings → Devices all read and stop the same list; the ports this
+// Port forwards are kept in memory (no socket is opened): the top bar's ports popup, an agent's offer, and Settings → Devices all read and stop the same list; the ports this
 // PC shares with another are seeded (one to the fake Laptop) and stopped from Settings. Port 3389
 // and ports under 1024 are refused, as the real host does. "Save to this PC" answers a made-up
 // path.

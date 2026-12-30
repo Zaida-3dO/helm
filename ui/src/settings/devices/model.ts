@@ -1,5 +1,5 @@
 // Settings → Devices, without React: the plain-words status of a device, the name rule, and the
-// words for a port forwarded either way (also used by a remote chat's bar and its toast).
+// words for a port forwarded either way (also used by the top bar's ports popup and a forward's toast).
 
 import type { Forward } from '../../devices/api.ts';
 import type { DeviceRow } from './api.ts';

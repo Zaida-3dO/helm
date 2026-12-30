@@ -578,7 +578,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
           {chat.localAhead != null ? localWaitLabel(chat.localAhead) : LOCAL_WORKING_LABEL}
         </span>
       )}
-      {remote && <RemoteChatBar state={remote.state} chatId={chatId} />}
+      {remote && <RemoteChatBar state={remote.state} />}
       {mcpNotice && (
         <div className="notice" role="status" data-testid="chat-mcp-notice">
           {mcpNotice.text}

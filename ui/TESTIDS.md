@@ -251,8 +251,10 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `nav-pages` / `nav-pages-count` | The sidebar's Pages tile (one of the top-row tiles, so it moves into More when the sidebar is narrow) and its pinned-page count | |
 | `composer-hold` / `composer-hold-cancel` | The note above the composer while a send is held for a chat's PC that is away (it goes when the PC is back), and its Cancel | |
 | `tool-open-panel` / `tool-forward-port` | The buttons on a tool card: Open (shows the file or page the agent pointed at in the side panel) and Forward (opens another PC's port on this PC) | |
-| `remote-forward` / `remote-forward-open` / `remote-forward-stop` | One forwarded port in the strip of a chat that runs on another PC, and its Open and Stop buttons | `remote-forward`: `data-port` |
-| `remote-forward-add` / `remote-forward-port` / `remote-forward-go` | The strip's Forward a port button, its port field and its Forward button | |
+| `ports-button` / `ports-count` / `ports-dialog` / `ports-empty` | The top bar's ports button (only with another PC), the number forwarded either way, its popup and the popup's empty note | |
+| `remote-forward` / `remote-forward-open` / `remote-forward-stop` | In the popup, one port of another PC forwarded to this one, and its Open and Stop | `remote-forward`: `data-port` |
+| `hosted-forward` / `hosted-forward-open` / `hosted-forward-stop` | In the popup, one port of this PC another PC has open, and its Open and Stop | `hosted-forward`: `data-port` |
+| `ports-pc` / `ports-chat` / `remote-forward-port` / `remote-forward-go` / `ports-unreachable` | The popup's form: the PC (only with more than one reachable), the chat there, the port field, Forward; the note when no PC can be reached | |
 | `forwards-empty` / `forward-row-<id>` / `forward-open-<id>` / `forward-stop-<id>` | Settings → Devices' forwarded ports: the empty note, one forward's row (id = the forward id) and its Open and Stop | |
 | `forward-hosted-empty` / `forward-hosted-row-<id>` / `forward-hosted-stop-<id>` | Settings → Devices' ports this PC shares with other PCs: the empty note, one share's row (id = the forward id) and its Stop | |
 | `file-save-here` | The file viewer's Save here button on a file of another PC (saves a copy on this PC) | |
@@ -377,7 +379,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 
 | Hook | Element | Attributes |
 |---|---|---|
-| `remote-chat-bar` / `remote-chat-state` | The strip at the top of a chat that runs on another device (its forwarded ports), and the sentence for a device that cannot take a change (not drawn while live) | bar: `data-state` (`live` `readonly` `offline` `reconnecting`), `data-tone` (`neutral` `amber` `grey`) |
+| `remote-chat-bar` / `remote-chat-state` | The strip at the top of a chat that runs on a device that cannot take a change, and its sentence (no strip while live) | bar: `data-state` (`readonly` `offline` `reconnecting`), `data-tone` (`neutral` `amber` `grey`) |
 | `move-chat` / `move-chat-pc` / `move-chat-lands` / `move-chat-left` / `move-chat-go` / `move-chat-state` / `move-chat-open` | "Move to another PC…": the dialog, one PC to pick, where the chat will open there (or why it cannot go), one line for each thing that stays behind, the Move button, how far the move is, and Open chat once it is there | `move-chat-pc`: `data-uid`, `data-off`; `move-chat-state`: `data-phase` (`copying` `waiting` `opening` `done` `failed`) |
 | `composer-remote-blocked` / `composer-unconfirmed` | The composer's off-reason (hidden text; the same words are the placeholder, and the box is read-only) and the note after a send the device never confirmed | |
 | `interaction-locked` | The line on an answer card that cannot be answered while the chat's device is away (its choices are disabled) | the card has `data-locked="true"` |
