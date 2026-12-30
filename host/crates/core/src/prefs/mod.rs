@@ -766,9 +766,27 @@ fn validate_model_efforts(value: &Value) -> Result<(), PrefError> {
     Ok(())
 }
 
-/// `desktopPet`: `enabled` and `bubble` are true or false, `kind` is puffin, crab or lantern, `size`
-/// is s, m or l, and `position` is null or the window's top-left corner in screen pixels. Each
-/// field is optional; a missing one reads as its default.
+/// The pet's drawn creatures.
+pub const PET_CREATURES: &[&str] = &["puffin", "crab", "lantern", "retriever"];
+
+/// A custom pet's folder name: 1 to 40 letters, digits, `-`, `_` and inner spaces, so it can
+/// never be a path.
+pub fn custom_pet_name(name: &str) -> bool {
+    (1..=40).contains(&name.chars().count())
+        && name.trim() == name
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+}
+
+/// A companion: a drawn creature, or `custom:<folder name>`.
+pub fn pet_kind(kind: &str) -> bool {
+    PET_CREATURES.contains(&kind) || kind.strip_prefix("custom:").is_some_and(custom_pet_name)
+}
+
+/// `desktopPet`: `enabled`, `bubble` and `roams` are true or false, `kind` is a companion and
+/// `second` is one or null, `size` is s, m or l, and `position` is null or the window's top-left
+/// corner in screen pixels. Each field is optional; a missing one reads as its default.
 fn validate_desktop_pet(value: &Value) -> Result<(), PrefError> {
     let bad = |why: &'static str| PrefError::Invalid {
         key: "desktopPet",
@@ -783,8 +801,9 @@ fn validate_desktop_pet(value: &Value) -> Result<(), PrefError> {
     };
     for (name, v) in map {
         let ok = match name.as_str() {
-            "enabled" | "bubble" => v.is_boolean(),
-            "kind" => matches!(v.as_str(), Some("puffin" | "crab" | "lantern")),
+            "enabled" | "bubble" | "roams" => v.is_boolean(),
+            "kind" => v.as_str().is_some_and(pet_kind),
+            "second" => v.is_null() || v.as_str().is_some_and(pet_kind),
             "size" => matches!(v.as_str(), Some("s" | "m" | "l")),
             "position" => {
                 v.is_null()
@@ -796,7 +815,7 @@ fn validate_desktop_pet(value: &Value) -> Result<(), PrefError> {
         };
         if !ok {
             return Err(bad(
-                "takes enabled and bubble (true/false), kind (puffin, crab or lantern), size (s, m or l) and position ({x, y} or null)",
+                "takes enabled, bubble and roams (true/false), kind (puffin, crab, lantern, retriever or custom:<folder>), second (the same, or null), size (s, m or l) and position ({x, y} or null)",
             ));
         }
     }
@@ -1100,7 +1119,17 @@ mod tests {
                 json!({"position": {"x": 1}}),
             ),
             ("desktopPet", json!({}), json!({"enabled": "yes"})),
-            ("desktopPet", json!({"size": "s"}), json!({"roams": true})),
+            ("desktopPet", json!({"size": "s"}), json!({"flies": true})),
+            (
+                "desktopPet",
+                json!({"kind": "retriever", "second": "custom:My dog_2", "roams": true}),
+                json!({"kind": "custom:../up"}),
+            ),
+            (
+                "desktopPet",
+                json!({"second": null}),
+                json!({"second": "custom:"}),
+            ),
         ] {
             assert!(db.write(|tx| set_generic(tx, key, &ok)).is_ok(), "{key}");
             let r = db.write(|tx| set_generic(tx, key, &bad));

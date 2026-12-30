@@ -1,31 +1,37 @@
 //! The desktop pet's window: a small transparent always-on-top window that shows the same page as
 //! the main window with `?window=pet`, so the renderer draws a creature instead of the app.
 //!
-//! The `desktopPet` preference decides everything: `sync_pet` makes the window when it is enabled
-//! and destroys it when it is not, on every change and once at start-up. The window may call only
+//! The `desktopPet` preference decides everything: `sync_pet` shows nothing, this window, or (on
+//! Windows, when the pet is set to walk around) the `petworld` one instead, on every change and
+//! once at start-up. A second companion makes the window twice as wide. The pet may also be the
+//! user's own pictures, read from `pets/<name>` in the profile folder. The window may call only
 //! the few ops listed in `allow_ops`, and it gets only the events its page draws from (the
 //! attention summary, finished replies, chat records and preferences). Its position is the user's:
 //! the page reports where the window was dragged and the host stores it, clamped to a visible
 //! monitor whenever the window is made again.
 
+use crate::petworld;
 use crate::shell::{
     guard_permissions, show_without_activating, watch_process_failures, BROWSER_ARGS,
 };
+use base64::Engine;
 use helm_core::db::Database;
 use helm_core::lifecycle::Shell;
 use helm_core::prefs;
+use helm_core::profile::Profile;
 use helm_ipc::authority::main_window_may_navigate;
 use helm_ipc::{
     ApiError, AppEvent, Dispatcher, EventSink, OpClass, OpCtx, OpRegistry, EVENT_CHANNEL,
 };
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const PET_WINDOW: &str = "pet";
 
 /// The window's size in logical pixels: room for the largest creature and its speech bubble.
+/// The width is for one companion.
 const WIDTH: f64 = 168.0;
 const HEIGHT: f64 = 196.0;
 /// The gap to the screen edges when the pet has no saved place.
@@ -54,6 +60,33 @@ type Area = (i32, i32, i32, i32);
 /// Whether the preference asks for the pet.
 pub fn wants_pet(pet: &Value) -> bool {
     pet.get("enabled").and_then(Value::as_bool) == Some(true)
+}
+
+/// What the preference puts on the desktop.
+#[derive(Debug, PartialEq, Eq)]
+enum Show {
+    Nothing,
+    Window,
+    Walking,
+}
+
+fn shows(pet: &Value, can_walk: bool) -> Show {
+    if !wants_pet(pet) {
+        Show::Nothing
+    } else if can_walk && pet.get("roams").and_then(Value::as_bool) == Some(true) {
+        Show::Walking
+    } else {
+        Show::Window
+    }
+}
+
+/// How many companions sit in the window: one, or two.
+fn companions(pet: &Value) -> u32 {
+    1 + u32::from(pet.get("second").is_some_and(Value::is_string))
+}
+
+fn width(companions: u32) -> f64 {
+    WIDTH * f64::from(companions)
 }
 
 /// The window's saved top-left corner.
@@ -108,6 +141,125 @@ fn changed_pref(stored: Option<Value>, change: impl FnOnce(&mut Map<String, Valu
     };
     change(&mut fields);
     Value::Object(fields)
+}
+
+// --- the user's own pets ------------------------------------------------------------------------
+
+/// Bounds on what is read from the profile's `pets` folder.
+const PICTURE_MAX: u64 = 2 * 1024 * 1024;
+const SIDE_MAX: u32 = 1024;
+const PETS_MAX: usize = 40;
+const POSES: [&str; 6] = [
+    "idle",
+    "working",
+    "waiting",
+    "celebrate",
+    "failed",
+    "sleeping",
+];
+
+/// The type and pixel size a picture's first bytes claim: PNG, GIF or WebP, else nothing.
+fn sniff(b: &[u8]) -> Option<(&'static str, u32, u32)> {
+    let le = |at: usize, n: usize| {
+        b.get(at..at + n)
+            .map(|s| s.iter().rev().fold(0u32, |v, &x| (v << 8) | u32::from(x)))
+    };
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(12..16)? == b"IHDR" {
+        let be = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+        return Some(("image/png", be(16)?, be(20)?));
+    }
+    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        return Some(("image/gif", le(6, 2)?, le(8, 2)?));
+    }
+    if !(b.starts_with(b"RIFF") && b.get(8..12)? == b"WEBP") {
+        return None;
+    }
+    let (w, h) = match b.get(12..16)? {
+        b"VP8X" => (le(24, 3)? + 1, le(27, 3)? + 1),
+        b"VP8L" => {
+            let bits = le(21, 4)?;
+            ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+        }
+        b"VP8 " => (le(26, 2)? & 0x3fff, le(28, 2)? & 0x3fff),
+        _ => return None,
+    };
+    Some(("image/webp", w, h))
+}
+
+/// One picture as a data address, when it is an ordinary file (no link) of a bounded size that
+/// really is a picture.
+fn picture(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > PICTURE_MAX {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let (mime, w, h) = sniff(&bytes)?;
+    if bytes.len() as u64 > PICTURE_MAX || !(1..=SIDE_MAX).contains(&w.max(h)) {
+        return None;
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{data}"))
+}
+
+/// The pictures of the pet in `root/<name>`, or nothing when the name is not a plain folder name
+/// or there is no usable `idle.png`.
+fn custom_pictures(root: &Path, name: &str) -> Option<Map<String, Value>> {
+    if !prefs::custom_pet_name(name) {
+        return None;
+    }
+    let dir = root.join(name);
+    if !std::fs::symlink_metadata(&dir).ok()?.is_dir() {
+        return None;
+    }
+    let idle = picture(&dir.join("idle.png")).filter(|p| p.starts_with("data:image/png"))?;
+    let mut all = Map::new();
+    all.insert("idle".into(), idle.into());
+    for pose in &POSES[1..] {
+        let found = ["png", "gif", "webp"]
+            .iter()
+            .find_map(|ext| picture(&dir.join(format!("{pose}.{ext}"))));
+        if let Some(found) = found {
+            all.insert((*pose).into(), found.into());
+        }
+    }
+    Some(all)
+}
+
+/// The usable pets under `root`, by name; a folder that is not one is left out.
+fn custom_names(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| prefs::custom_pet_name(n))
+        .filter(|n| {
+            let dir = root.join(n);
+            std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+                && picture(&dir.join("idle.png")).is_some_and(|p| p.starts_with("data:image/png"))
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.truncate(PETS_MAX);
+    names
+}
+
+fn pets_dir(ctx: &OpCtx) -> Result<PathBuf, ApiError> {
+    Ok(ctx.services.need::<Profile>()?.path("pets"))
+}
+
+fn pet_custom_list(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
+    Ok(json!({ "names": custom_names(&pets_dir(ctx)?) }))
+}
+
+/// `{name}`: the pet's pictures by pose, or null when there is no such pet.
+fn pet_custom(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_args("name must be a pet's folder name"))?;
+    Ok(custom_pictures(&pets_dir(ctx)?, name).map_or(Value::Null, Value::Object))
 }
 
 // --- the window ---------------------------------------------------------------------------------
@@ -165,12 +317,16 @@ fn on_failed(app: &AppHandle, kind: i32) {
             }
             Recovery::Rebuild | Recovery::Offer => {
                 let at = window.outer_position().ok().map(|p| (p.x, p.y));
+                let wide = match (window.inner_size(), window.scale_factor()) {
+                    (Ok(s), Ok(f)) if f64::from(s.width) / f > WIDTH * 1.5 => 2,
+                    _ => 1,
+                };
                 let _one_at_a_time = SYNC.lock().unwrap_or_else(|p| p.into_inner());
                 let _ = window.destroy();
                 if recovery == Recovery::Rebuild {
                     // The old window's label is free a moment after it is destroyed.
                     std::thread::sleep(std::time::Duration::from_millis(300));
-                    if let Err(e) = build(&app, at) {
+                    if let Err(e) = build(&app, at, wide) {
                         log::warn!("the desktop pet window could not be made again: {e}");
                     }
                 }
@@ -179,7 +335,7 @@ fn on_failed(app: &AppHandle, kind: i32) {
     });
 }
 
-fn build(app: &AppHandle, saved: Option<(i32, i32)>) -> tauri::Result<()> {
+fn build(app: &AppHandle, saved: Option<(i32, i32)>, companions: u32) -> tauri::Result<()> {
     let Some(config) = CONFIG.get() else {
         return Ok(());
     };
@@ -191,7 +347,7 @@ fn build(app: &AppHandle, saved: Option<(i32, i32)>) -> tauri::Result<()> {
         WebviewUrl::App("index.html?window=pet".into()),
     )
     .title("Helm pet")
-    .inner_size(WIDTH, HEIGHT)
+    .inner_size(width(companions), HEIGHT)
     .transparent(true)
     .decorations(false)
     .always_on_top(true)
@@ -213,7 +369,7 @@ fn build(app: &AppHandle, saved: Option<(i32, i32)>) -> tauri::Result<()> {
     let scale = window.scale_factor().unwrap_or(1.0);
     let (areas, primary) = desktop(app);
     let size = (
-        (WIDTH * scale).round() as i32,
+        (width(companions) * scale).round() as i32,
         (HEIGHT * scale).round() as i32,
     );
     let (x, y) = place(
@@ -227,8 +383,47 @@ fn build(app: &AppHandle, saved: Option<(i32, i32)>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Make the window match the preference: made when enabled, destroyed when not, left alone when it
-/// already matches (a position-only change never moves it).
+/// Close a window and wait for its label to be free again. Never call it on the main thread.
+pub(crate) fn close(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let _ = window.destroy();
+    for _ in 0..100 {
+        if app.get_webview_window(label).is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Widen or narrow the window for the number of companions. The right edge stays put, so the
+/// first companion does not move.
+fn fit(app: &AppHandle, window: &tauri::WebviewWindow, companions: u32) {
+    let (Ok(now), Ok(scale), Ok(at)) = (
+        window.inner_size(),
+        window.scale_factor(),
+        window.outer_position(),
+    ) else {
+        return;
+    };
+    let size = (
+        (width(companions) * scale).round() as i32,
+        (HEIGHT * scale).round() as i32,
+    );
+    let grown = size.0 - now.width as i32;
+    if grown.abs() <= 2 {
+        return;
+    }
+    let (areas, primary) = desktop(app);
+    let margin = (MARGIN * scale).round() as i32;
+    let (x, y) = place(Some((at.x - grown, at.y)), size, margin, &areas, primary);
+    let _ = window.set_size(tauri::LogicalSize::new(width(companions), HEIGHT));
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+/// Make the desktop match the preference: nothing, the pet's window, or the walking pet. What
+/// already matches is left alone (a position-only change never moves the window).
 pub fn sync_pet(app: &AppHandle, pet: &Value) {
     let Some(config) = CONFIG.get() else { return };
     // A test run in the background window never opens a second, visible window.
@@ -236,21 +431,30 @@ pub fn sync_pet(app: &AppHandle, pet: &Value) {
         return;
     }
     let _one_at_a_time = SYNC.lock().unwrap_or_else(|p| p.into_inner());
-    let window = app.get_webview_window(PET_WINDOW);
-    match (wants_pet(pet), window) {
-        (false, Some(w)) => {
-            let _ = w.destroy();
+    match shows(pet, cfg!(windows)) {
+        Show::Nothing => {
+            petworld::stop(app);
+            close(app, PET_WINDOW);
         }
-        (true, None) => {
-            if let Err(e) = build(app, saved_position(pet)) {
-                log::warn!("the desktop pet window could not be made: {e}");
+        Show::Walking => {
+            close(app, PET_WINDOW);
+            petworld::start(app, config.data_dir.clone(), config.debug);
+        }
+        Show::Window => {
+            petworld::stop(app);
+            match app.get_webview_window(PET_WINDOW) {
+                Some(window) => fit(app, &window, companions(pet)),
+                None => {
+                    if let Err(e) = build(app, saved_position(pet), companions(pet)) {
+                        log::warn!("the desktop pet window could not be made: {e}");
+                    }
+                }
             }
         }
-        _ => {}
     }
 }
 
-/// Read the preference once and make the window if it is on. Called from setup.
+/// Read the preference once and show the pet if it is on. Called from setup.
 pub fn start(app: &AppHandle, db: &Database, data_dir: PathBuf, debug: bool) {
     let _ = CONFIG.set(Config { data_dir, debug });
     let _ = APP.set(app.clone());
@@ -266,7 +470,7 @@ pub fn start(app: &AppHandle, db: &Database, data_dir: PathBuf, debug: bool) {
 }
 
 /// Every event on its way out also reaches the pet's page when it has one, and a change to the
-/// `desktopPet` preference makes or closes the window.
+/// `desktopPet` preference shows or closes the pet.
 pub struct PetEvents {
     inner: Arc<dyn EventSink>,
     app: AppHandle,
@@ -280,12 +484,12 @@ impl PetEvents {
 
 impl EventSink for PetEvents {
     fn emit(&self, event: AppEvent) {
-        if FORWARDED.contains(&event.kind.as_str())
-            && self.app.get_webview_window(PET_WINDOW).is_some()
-        {
-            let _ = self
-                .app
-                .emit_to(PET_WINDOW, EVENT_CHANNEL, event.to_value());
+        if FORWARDED.contains(&event.kind.as_str()) {
+            for label in [PET_WINDOW, petworld::LABEL] {
+                if self.app.get_webview_window(label).is_some() {
+                    let _ = self.app.emit_to(label, EVENT_CHANNEL, event.to_value());
+                }
+            }
         }
         if event.kind == "preferences" {
             let pet = event
@@ -304,13 +508,14 @@ impl EventSink for PetEvents {
 // --- ops the pet's page may call ------------------------------------------------------------------
 
 /// The only ops the pet's window may call: the attention summary and preference reads its page
-/// draws from, and its own four.
+/// draws from, the user's own pictures, and its own four.
 pub fn allow_ops(dispatcher: &mut Dispatcher) {
     dispatcher.allow_window_ops(
         PET_WINDOW,
         &[
             "attention_get",
             "preference_get",
+            "pet_custom",
             "pet_ready",
             "pet_moved",
             "pet_open",
@@ -324,6 +529,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("pet_moved", OpClass::Blocking, pet_moved)
         .blocking("pet_open", OpClass::Blocking, pet_open)
         .blocking("pet_hide", OpClass::Blocking, pet_hide)
+        .blocking("pet_custom", OpClass::Blocking, pet_custom)
+        .blocking("pet_custom_list", OpClass::Blocking, pet_custom_list)
         .blocking("intro_allowed", OpClass::Blocking, intro_allowed);
 }
 
@@ -418,6 +625,37 @@ mod tests {
         ] {
             assert_eq!(wants_pet(&pet), want, "{pet}");
         }
+        for (pet, can_walk, want, count) in [
+            (json!({"roams": true}), true, Show::Nothing, 1),
+            (json!({"enabled": true}), true, Show::Window, 1),
+            (
+                json!({"enabled": true, "roams": true}),
+                true,
+                Show::Walking,
+                1,
+            ),
+            (
+                json!({"enabled": true, "roams": true}),
+                false,
+                Show::Window,
+                1,
+            ),
+            (
+                json!({"enabled": true, "second": "crab"}),
+                true,
+                Show::Window,
+                2,
+            ),
+            (
+                json!({"enabled": true, "second": null}),
+                true,
+                Show::Window,
+                1,
+            ),
+        ] {
+            assert_eq!(shows(&pet, can_walk), want, "{pet}");
+            assert_eq!(companions(&pet), count, "{pet}");
+        }
         assert_eq!(
             saved_position(&json!({"position": {"x": -40, "y": 90}})),
             Some((-40, 90))
@@ -457,6 +695,55 @@ mod tests {
         assert_eq!(place(None, size, 24, &[], 0), (0, 0));
         // A screen smaller than the window never makes the clamp panic.
         assert_eq!(place(None, size, 24, &[(0, 0, 100, 100)], 0), (0, 0));
+    }
+
+    #[test]
+    fn only_bounded_pictures_in_a_plain_folder_make_a_pet() {
+        // The smallest headers that say what they are and how big.
+        let png = |w: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend(w.to_be_bytes());
+            b.extend(32u32.to_be_bytes());
+            b
+        };
+        let gif = b"GIF89a\x20\0\x20\0".to_vec();
+        let root = std::env::temp_dir().join(format!("helm-pets-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (file, bytes) in [
+            ("Rex/idle.png", png(64)),
+            ("Rex/working.gif", gif.clone()),
+            ("Rex/failed.png", b"not a picture".to_vec()),
+            ("Huge/idle.png", png(SIDE_MAX + 1)),
+            ("Heavy/idle.png", {
+                let mut b = png(64);
+                b.resize(PICTURE_MAX as usize + 1, 0);
+                b
+            }),
+            ("Wrong/idle.png", gif.clone()),
+            ("No idle/working.png", png(64)),
+            ("loose.png", png(64)),
+            ("idle.png", png(64)),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        assert_eq!(custom_names(&root), ["Rex"]);
+        let rex = custom_pictures(&root, "Rex").unwrap();
+        assert_eq!(rex.keys().collect::<Vec<_>>(), ["idle", "working"]);
+        assert!(rex["working"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/gif;base64,"));
+        // Names that are paths reach nothing, even where a picture waits.
+        for name in [
+            "", ".", "..", "Rex/..", "../Rex", "Rex\\..", "Huge", "Nobody",
+        ] {
+            assert!(custom_pictures(&root.join("Rex"), name).is_none(), "{name}");
+            assert!(custom_pictures(&root, name).is_none(), "{name}");
+        }
+        assert_eq!(custom_names(&root.join("missing")), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1726,6 +1726,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     },
     // The desktop pet's page (open the dev server with ?window=pet) and the first-run intro.
     pet_ready: () => null,
+    pet_custom_list: () => ({ names: [] }),
+    pet_custom: () => null,
     pet_moved: (a) => {
       prefs.set('desktopPet', { ...(prefs.get('desktopPet') as object | undefined), position: { x: a.x, y: a.y } });
       return null;

@@ -1,9 +1,10 @@
-// The roaming pet's page (a prototype; the host opens it only in debug builds with its switch set).
+// The roaming pet's page: the host opens it when the pet is set to walk around the screen.
 // main.tsx picks it when the address says `window=petworld`. The window is exactly the sprite and
 // the host moves it: this page only draws the creature, in the mood's pose and the body's state
 // (walking, held, falling, landing), and reports the mood and presses. A press that moves more
 // than a few pixels grabs the pet, and the host follows the cursor until it is let go; a press
-// that does not is a click, which opens the chat that needs the user.
+// that does not is a click, which opens the chat that needs the user. A right click opens the
+// pet's settings.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Api } from '../api/client.ts';
@@ -96,7 +97,10 @@ export function PetWorldApp({ api, bus }: { api: Api; bus: EventBus }) {
   };
 
   return (
-    <div className="pet-preview petworld-stage" data-pet-motion={moving ? 'on' : 'off'} data-body={body.state} data-facing={body.facing} onContextMenu={(e) => e.preventDefault()}>
+    <div className="pet-preview petworld-stage" data-pet-motion={moving ? 'on' : 'off'} data-body={body.state} data-facing={body.facing} onContextMenu={(e) => {
+      e.preventDefault();
+      void api('pet_open', { settings: true }).catch(() => undefined);
+    }}>
       <button
         type="button"
         className="petworld-creature"
@@ -109,7 +113,7 @@ export function PetWorldApp({ api, bus }: { api: Api; bus: EventBus }) {
         onLostPointerCapture={() => void letGo()}
       >
         <span className="petworld-body">
-          <Creature kind={kind} pose={view.pose} blink={blink} />
+          <Creature api={api} kind={kind} pose={view.pose} blink={blink} />
         </span>
       </button>
     </div>

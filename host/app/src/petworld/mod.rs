@@ -1,6 +1,5 @@
-//! A pet that roams the whole screen: a prototype that runs only in debug builds on Windows, and
-//! only when `HELM_PET_PHYSICS=1` is set. It lives beside the ordinary desktop pet and shares
-//! nothing with it but the creature drawings.
+//! The pet that walks around the whole screen (Windows only): shown instead of the desktop pet's
+//! window when the `desktopPet` preference says it walks. `pet::sync_pet` starts and stops it.
 //!
 //! The window is the sprite (96 logical px square) and the host moves it. A loop thread runs the
 //! physics in `physics`, reads the cursor and the monitors itself and moves the window straight
@@ -12,36 +11,22 @@
 
 pub mod physics;
 
-use helm_ipc::{
-    ApiError, AppEvent, Dispatcher, EventSink, OpClass, OpCtx, OpRegistry, EVENT_CHANNEL,
-};
+use helm_ipc::{ApiError, Dispatcher, OpClass, OpCtx, OpRegistry};
 use physics::{Mood, SPRITE};
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use std::sync::{Condvar, Mutex};
+use tauri::AppHandle;
 
 pub const LABEL: &str = "petworld";
 
-/// The events the page draws from, as for the ordinary pet.
-const FORWARDED: &[&str] = &["attention", "completion", "chat", "preferences"];
-
-/// Whether the switch asks for the roaming pet. Release builds never open it.
-fn wanted(debug: bool, value: Option<&str>) -> bool {
-    debug && value == Some("1")
-}
-
-/// Whether the roaming pet runs in this process.
-pub fn enabled() -> bool {
-    cfg!(windows)
-        && wanted(
-            cfg!(debug_assertions),
-            std::env::var("HELM_PET_PHYSICS").ok().as_deref(),
-        )
-}
-
-/// What the page has said since the loop last looked.
+/// What the page has said since the loop last looked, and which loop may hear it.
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Control {
+    /// Counts the starts and stops: a loop runs only while its own number is the current one.
+    run: u64,
+    running: bool,
     ready: bool,
     /// Grabbed this many logical px from the sprite's corner.
     grab: Option<(f64, f64)>,
@@ -49,7 +34,50 @@ struct Control {
     mood: Option<(Mood, bool)>,
 }
 
+/// What one look of the loop takes from [`Control`].
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Input {
+    grab: Option<(f64, f64)>,
+    release: bool,
+    mood: Option<(Mood, bool)>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Control {
+    /// Number a new loop, or nothing when one is running.
+    fn begin(&mut self) -> Option<u64> {
+        if self.running {
+            return None;
+        }
+        *self = Control {
+            run: self.run + 1,
+            running: true,
+            ..Control::default()
+        };
+        Some(self.run)
+    }
+
+    /// Retire the loop that is running, or `run` alone when given.
+    fn end(&mut self, run: Option<u64>) {
+        if run.is_none_or(|r| r == self.run) {
+            self.run += 1;
+            self.running = false;
+        }
+    }
+
+    /// Hand loop `run` what the page said; a retired loop gets nothing and takes nothing.
+    fn take(&mut self, run: u64) -> Option<Input> {
+        (run == self.run).then(|| Input {
+            grab: self.grab.take(),
+            release: std::mem::take(&mut self.release),
+            mood: self.mood.take(),
+        })
+    }
+}
+
 static CONTROL: Mutex<Control> = Mutex::new(Control {
+    run: 0,
+    running: false,
     ready: false,
     grab: None,
     release: false,
@@ -58,59 +86,56 @@ static CONTROL: Mutex<Control> = Mutex::new(Control {
 /// Wakes the loop when the page says something, so a grab at rest is not left waiting a tick.
 static WAKE: Condvar = Condvar::new();
 
-fn control(change: impl FnOnce(&mut Control)) {
-    change(&mut CONTROL.lock().unwrap_or_else(|p| p.into_inner()));
+fn control<T>(change: impl FnOnce(&mut Control) -> T) -> T {
+    let out = change(&mut CONTROL.lock().unwrap_or_else(|p| p.into_inner()));
     WAKE.notify_all();
+    out
 }
 
-/// Make the window and start its loop, when the switch is set. Called from setup.
+/// Make the window and start its loop, unless it is already out. Not for the main thread.
 pub fn start(app: &AppHandle, data_dir: PathBuf, debug: bool) {
-    if !enabled() {
-        return;
-    }
     #[cfg(windows)]
     {
-        let app = app.clone();
-        // Making a window waits on the event loop, which setup is still inside.
-        std::thread::spawn(move || win::run(app, data_dir, debug));
+        let Some(run) = control(Control::begin) else {
+            return;
+        };
+        // A window left from a loop that ended on its own.
+        crate::pet::close(app, LABEL);
+        match win::build(app, data_dir, debug) {
+            Ok(window) => {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    win::run(app, window, run);
+                    control(|c| c.end(Some(run)));
+                });
+            }
+            Err(e) => {
+                log::warn!("the walking pet's window could not be made: {e}");
+                control(|c| c.end(Some(run)));
+            }
+        }
     }
     #[cfg(not(windows))]
     let _ = (app, data_dir, debug);
 }
 
-/// Every event on its way out also reaches the roaming pet's page, when the switch is set.
-pub fn wrap(inner: Arc<dyn EventSink>, app: AppHandle) -> Arc<dyn EventSink> {
-    if !enabled() {
-        return inner;
-    }
-    Arc::new(Forward { inner, app })
-}
-
-struct Forward {
-    inner: Arc<dyn EventSink>,
-    app: AppHandle,
-}
-
-impl EventSink for Forward {
-    fn emit(&self, event: AppEvent) {
-        if FORWARDED.contains(&event.kind.as_str()) && self.app.get_webview_window(LABEL).is_some()
-        {
-            let _ = self.app.emit_to(LABEL, EVENT_CHANNEL, event.to_value());
-        }
-        self.inner.emit(event);
-    }
+/// Stop the loop and destroy the window. Not for the main thread.
+pub fn stop(app: &AppHandle) {
+    control(|c| c.end(None));
+    crate::pet::close(app, LABEL);
 }
 
 // --- ops the page may call ------------------------------------------------------------------------
 
-/// The reads the page draws from, the ordinary pet's open (a click opens the chat that needs
-/// the user), and its own four.
+/// The reads the page draws from, the user's own pictures, the ordinary pet's open (a click opens
+/// the chat that needs the user), and its own four.
 pub fn allow_ops(dispatcher: &mut Dispatcher) {
     dispatcher.allow_window_ops(
         LABEL,
         &[
             "attention_get",
             "preference_get",
+            "pet_custom",
             "pet_open",
             "petworld_ready",
             "petworld_grab",
@@ -171,12 +196,12 @@ fn mood(_ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 #[cfg(windows)]
 mod win {
     use super::physics::{Body, Desktop, Monitor, Pet, Rect, State, SPRITE};
-    use super::{Control, CONTROL, EVENT_CHANNEL, LABEL, WAKE};
+    use super::{Input, CONTROL, LABEL, WAKE};
     use crate::shell::{
         guard_permissions, show_without_activating, watch_process_failures, BROWSER_ARGS,
     };
     use helm_ipc::authority::main_window_may_navigate;
-    use helm_ipc::AppEvent;
+    use helm_ipc::{AppEvent, EVENT_CHANNEL};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -259,10 +284,7 @@ mod win {
     const RESCAN: Duration = Duration::from_secs(1);
     const TOPMOST_EVERY: Duration = Duration::from_secs(5);
 
-    fn build(app: &AppHandle, data_dir: PathBuf, debug: bool) -> tauri::Result<WebviewWindow> {
-        // The window's capability is granted only here, so a build without the switch never has
-        // it.
-        app.add_capability(include_str!("../../capabilities/petworld.json"))?;
+    pub fn build(app: &AppHandle, data_dir: PathBuf, debug: bool) -> tauri::Result<WebviewWindow> {
         // Hidden until the page has drawn its first frame. Not focusable: Windows never activates
         // it, so a press on the pet leaves the keyboard where it was.
         let window = WebviewWindowBuilder::new(
@@ -292,7 +314,7 @@ mod win {
         .build()?;
         guard_permissions(&window, debug, false);
         watch_process_failures(&window, |app, kind| {
-            log::warn!("the roaming pet's page failed ({kind}); it stays closed until restart");
+            log::warn!("the roaming pet's page failed ({kind}); it stays closed until the pet's settings change");
             let app = app.clone();
             // Off the web view's own event: closing waits on its thread.
             std::thread::spawn(move || {
@@ -429,28 +451,20 @@ mod win {
         Some(Desktop::new(list.into_iter().map(|(_, m)| m).collect()))
     }
 
-    /// Wait up to `period`, or until the page says something; then take what it said.
-    fn wait(period: Duration) -> Control {
+    /// Wait up to `period`, or until the page says something; then take what it said. Nothing
+    /// once loop `run` is retired.
+    fn wait(period: Duration, run: u64) -> Option<Input> {
         let mut c = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
-        if c.grab.is_none() && !c.release && c.mood.is_none() {
+        if c.run == run && c.grab.is_none() && !c.release && c.mood.is_none() {
             c = WAKE
                 .wait_timeout(c, period)
                 .unwrap_or_else(|p| p.into_inner())
                 .0;
         }
-        Control {
-            ready: c.ready,
-            grab: c.grab.take(),
-            release: std::mem::take(&mut c.release),
-            mood: c.mood.take(),
-        }
+        c.take(run)
     }
 
-    pub fn run(app: AppHandle, data_dir: PathBuf, debug: bool) {
-        let window = match build(&app, data_dir, debug) {
-            Ok(w) => w,
-            Err(e) => return log::warn!("the roaming pet's window could not be made: {e}"),
-        };
+    pub fn run(app: AppHandle, window: WebviewWindow, run: u64) {
         let Ok(hwnd) = window.hwnd() else { return };
         let hwnd = hwnd.0 as isize;
         assert_style(hwnd);
@@ -460,6 +474,9 @@ mod win {
         {
             let mut c = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
             while !c.ready {
+                if c.run != run {
+                    return;
+                }
                 c = WAKE
                     .wait_timeout(c, HIDDEN)
                     .unwrap_or_else(|p| p.into_inner())
@@ -499,9 +516,11 @@ mod win {
             } else {
                 REST
             };
-            let input = wait(period);
+            let Some(input) = wait(period, run) else {
+                return log::info!("the walking pet was put away");
+            };
             if app.get_webview_window(LABEL).is_none() {
-                return log::info!("the roaming pet's window closed");
+                return log::info!("the walking pet's window closed");
             }
             let now = Instant::now();
             let elapsed = now.duration_since(last).as_secs_f64();
@@ -568,15 +587,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_debug_build_with_the_switch_opens_it() {
-        for (debug, value, want) in [
-            (true, Some("1"), true),
-            (true, Some("0"), false),
-            (true, Some("yes"), false),
-            (true, None, false),
-            (false, Some("1"), false),
-        ] {
-            assert_eq!(wanted(debug, value), want, "{debug} {value:?}");
-        }
+    fn a_retired_loop_hears_nothing_and_only_one_runs() {
+        let mut c = Control::default();
+        let first = c.begin().unwrap();
+        assert_eq!(c.begin(), None, "one at a time");
+        c.release = true;
+        assert!(c.take(first).is_some_and(|i| i.release));
+        // Off and on again: the old loop takes nothing from the new one.
+        c.end(None);
+        let second = c.begin().unwrap();
+        c.mood = Some((Mood::parse("idle").unwrap(), true));
+        assert!(c.take(first).is_none());
+        c.end(Some(first));
+        assert!(c.running, "a late end of the old loop changes nothing");
+        assert!(c.take(second).is_some_and(|i| i.mood.is_some()));
+        c.end(Some(second));
+        assert!(!c.running && c.take(second).is_none());
     }
 }

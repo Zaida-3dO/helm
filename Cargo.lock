@@ -1790,6 +1790,7 @@ dependencies = [
 name = "helm-app"
 version = "3.1.4"
 dependencies = [
+ "base64 0.22.1",
  "env_logger",
  "helm-actions",
  "helm-afk",

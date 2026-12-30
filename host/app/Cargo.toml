@@ -64,6 +64,7 @@ rusqlite.workspace = true
 tokio.workspace = true
 log.workspace = true
 env_logger = "0.11"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

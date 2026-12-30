@@ -38,7 +38,8 @@
       "freezePrototype": false,
       "capabilities": [
         "main",
-        "pet"
+        "pet",
+        "petworld"
       ]
     }
   },

@@ -10,6 +10,7 @@ import {
   initialState,
   nextPoseChange,
   parsePet,
+  pictureFor,
   poseOf,
   throttled,
   withCompletion,
@@ -107,16 +108,30 @@ test('a failure is a working chat that ends interrupted, and a click goes where 
 });
 
 test('the stored preference reads leniently, and a drag reports the spot it stopped at', () => {
-  assert.deepEqual(parsePet(undefined), { enabled: false, kind: 'puffin', size: 'm', bubble: true, position: null });
+  assert.deepEqual(parsePet(undefined), { enabled: false, kind: 'puffin', size: 'm', bubble: true, second: null, roams: false, position: null });
   assert.deepEqual(parsePet({ enabled: true, kind: 'crab', size: 'l', bubble: false, position: { x: -3, y: 40 } }), {
     enabled: true,
     kind: 'crab',
     size: 'l',
     bubble: false,
+    second: null,
+    roams: false,
     position: { x: -3, y: 40 },
   });
   const odd = parsePet({ enabled: 'yes', kind: 'gull', size: 'xl', bubble: 1, position: { x: 1.5, y: 2 } });
-  assert.deepEqual(odd, { enabled: false, kind: 'puffin', size: 'm', bubble: true, position: null });
+  assert.deepEqual(odd, { enabled: false, kind: 'puffin', size: 'm', bubble: true, second: null, roams: false, position: null });
+  const two = parsePet({ kind: 'custom:My dog_2', second: 'retriever', roams: true });
+  assert.deepEqual([two.kind, two.second, two.roams], ['custom:My dog_2', 'retriever', true]);
+  for (const bad of ['custom:', 'custom:..', 'custom:a/b', 'custom:a\\b', 'custom: a', `custom:${'x'.repeat(41)}`]) {
+    assert.equal(parsePet({ kind: bad, second: bad }).kind, 'puffin', bad);
+    assert.equal(parsePet({ second: bad }).second, null, bad);
+  }
+  // A custom pet's missing pose is its idle picture, and with motion off only a PNG is shown.
+  const own = { idle: 'data:image/png;base64,i', working: 'data:image/gif;base64,w', waiting: 'data:image/png;base64,q' };
+  assert.equal(pictureFor(own, 'working', true), own.working);
+  assert.equal(pictureFor(own, 'working', false), own.idle);
+  assert.equal(pictureFor(own, 'waiting', false), own.waiting);
+  assert.equal(pictureFor(own, 'sleeping', true), own.idle);
 
   let now = 0;
   const hold: { timer: (() => void) | null } = { timer: null };

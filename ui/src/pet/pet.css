@@ -35,6 +35,11 @@ html[data-theme='dark'] .pet-preview {
   --pet-light: #efeadc;
 }
 
+.pet-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
 .pet-creature {
   width: var(--pet-size);
   height: var(--pet-size);
@@ -56,6 +61,10 @@ html[data-theme='dark'] .pet-preview {
   display: block;
   overflow: visible;
   pointer-events: none;
+}
+.pet-custom {
+  object-fit: contain;
+  object-position: bottom;
 }
 
 /* --- the bubble and the menu --- */
@@ -139,6 +148,36 @@ html[data-theme='dark'] .pet-preview {
 }
 .pet-lantern .pet-eyes {
   transform-origin: 32px 38.2px;
+}
+.pet-retriever .pet-eyes {
+  transform-origin: 32px 20.5px;
+}
+
+/* The retriever: a low head when down or asleep, a tilted head and a lifted paw while it waits,
+   ears flying when it celebrates, a tucked tail after a failure. */
+.pet-retriever.pet-pose-failed .pet-head,
+.pet-retriever.pet-pose-sleeping .pet-head {
+  transform: translateY(2px);
+}
+.pet-retriever.pet-pose-waiting .pet-head {
+  transform: rotate(-8deg);
+  transform-origin: 32px 34px;
+}
+.pet-retriever.pet-pose-waiting .pet-paw-r {
+  transform: rotate(-32deg);
+  transform-origin: 36px 47px;
+}
+.pet-retriever.pet-pose-celebrate .pet-ear-l {
+  transform: rotate(20deg);
+  transform-origin: 22px 14px;
+}
+.pet-retriever.pet-pose-celebrate .pet-ear-r {
+  transform: rotate(-20deg);
+  transform-origin: 42px 14px;
+}
+.pet-retriever.pet-pose-failed .pet-tail {
+  transform: translate(-3px, 3px) rotate(22deg);
+  transform-origin: 44px 53px;
 }
 
 .pet-puffin.pet-pose-failed .pet-head {
@@ -414,6 +453,24 @@ html[data-theme='dark'] .pet-preview {
   animation: pet-flicker 1.3s ease-in-out infinite;
 }
 
+/* the retriever's tail: a slow sweep at rest, a quick wag when busy or pleased */
+[data-pet-motion='on'] .pet-retriever.pet-pose-idle .pet-tail,
+[data-pet-motion='on'] .pet-retriever.pet-pose-working .pet-tail,
+[data-pet-motion='on'] .pet-retriever.pet-pose-waiting .pet-tail,
+[data-pet-motion='on'] .pet-retriever.pet-pose-celebrate .pet-tail {
+  transform-origin: 44px 53px;
+  animation: pet-sway 1.8s ease-in-out infinite alternate;
+}
+[data-pet-motion='on'] .pet-retriever.pet-pose-working .pet-tail {
+  animation-duration: 0.45s;
+}
+[data-pet-motion='on'] .pet-retriever.pet-pose-celebrate .pet-tail {
+  animation-duration: 0.22s;
+}
+[data-pet-motion='on'] .pet-retriever.pet-pose-working .pet-all {
+  animation: pet-bob 0.8s ease-in-out infinite alternate;
+}
+
 /* celebrate */
 [data-pet-motion='on'] .pet-pose-celebrate .pet-all {
   animation: pet-jump 0.9s ease-in-out infinite;
@@ -444,6 +501,7 @@ html[data-theme='dark'] .pet-preview {
 .pet-cards {
   display: flex;
   flex-wrap: wrap;
+  max-width: 440px;
   justify-content: flex-end;
   gap: 8px;
 }
@@ -455,4 +513,5 @@ html[data-theme='dark'] .pet-preview {
   display: block;
   width: 56px;
   height: 56px;
+  margin: 0 auto;
 }

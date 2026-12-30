@@ -94,6 +94,10 @@ export function PetApp({ api, bus }: { api: Api; bus: EventBus }) {
     };
   }, [menu]);
 
+  const companions = [
+    ...(pref.second ? [{ kind: pref.second, testId: 'pet-creature-second' }] : []),
+    { kind: pref.kind, testId: 'pet-creature' },
+  ];
   const open = (args: { chatId?: string | null; settings?: boolean }) => {
     setMenu(false);
     void api('pet_open', args).catch(() => undefined);
@@ -136,26 +140,32 @@ export function PetApp({ api, bus }: { api: Api; bus: EventBus }) {
           {view.bubble}
         </div>
       )}
-      <button
-        type="button"
-        className="pet-creature"
-        data-testid="pet-creature"
-        data-pose={view.pose}
-        data-kind={pref.kind}
-        aria-label={view.bubble ? `Helm pet: ${view.bubble}` : 'Helm pet'}
-        onPointerDown={down}
-        onPointerMove={move}
-        onPointerUp={up}
-        onPointerCancel={() => (press.current = null)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            click();
-          }
-        }}
-      >
-        <Creature kind={pref.kind} pose={view.pose} blink={blink} />
-      </button>
+      <div className="pet-row">
+        {/* The second companion sits on the left, so the first stays where it was. */}
+        {companions.map(({ kind, testId }) => (
+          <button
+            key={testId}
+            type="button"
+            className="pet-creature"
+            data-testid={testId}
+            data-pose={view.pose}
+            data-kind={kind}
+            aria-label={view.bubble ? `Helm pet: ${view.bubble}` : 'Helm pet'}
+            onPointerDown={down}
+            onPointerMove={move}
+            onPointerUp={up}
+            onPointerCancel={() => (press.current = null)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                click();
+              }
+            }}
+          >
+            <Creature api={api} kind={kind} pose={view.pose} blink={blink} />
+          </button>
+        ))}
+      </div>
       {menu && (
         <div className="pet-menu" data-testid="pet-menu" role="menu">
           <button type="button" role="menuitem" onClick={() => open({})}>

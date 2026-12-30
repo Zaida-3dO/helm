@@ -110,7 +110,7 @@ A small always-on service for a home server:
 
 ### Comfort
 - Themes, your own colours with contrast checked for you, motion and sounds you can turn down.
-- Native notifications with Reply and Continue, a tray icon, an optional desktop pet, and small
+- Native notifications with Reply and Continue, a tray icon, an optional desktop pet (or two, or your own pictures, and on Windows one can walk around the screen), and small
   celebrations when work finishes.
 - A backup every night, to a folder you can put on another drive or share; staged restore and export
   of your whole profile, and updates installed from a folder.

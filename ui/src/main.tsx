@@ -42,7 +42,7 @@ void boot().then(async ({ api, bus }) => {
     if (petRoot) createRoot(petRoot).render(<PetApp api={api} bus={bus} />);
     return;
   }
-  // The roaming pet (debug builds only) likewise.
+  // The pet that walks around the screen likewise.
   if (new URLSearchParams(location.search).get('window') === 'petworld') {
     const { PetWorldApp } = await import('./petworld/PetWorldApp.tsx');
     const worldRoot = document.getElementById('root');

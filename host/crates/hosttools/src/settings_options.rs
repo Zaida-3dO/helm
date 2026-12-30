@@ -13,6 +13,10 @@ enum Kind {
     Bool,
     /// One of these strings.
     Choice(&'static [&'static str]),
+    /// A desktop pet companion: a drawn creature or `custom:<folder name>`, perhaps null.
+    Pet {
+        or_null: bool,
+    },
     /// A whole number in `min..=max`, a multiple of `step` counted from `min`.
     Int {
         min: i64,
@@ -124,7 +128,8 @@ const COLOUR_CONTRASTS: Kind = Kind::Choice(&["standard", "more"]);
 const SHOWN_OR_HIDDEN: Kind = Kind::Choice(&["shown", "hidden"]);
 const CHORD: Kind = Kind::TextOrNull { max: 100 };
 const LEVELS: Kind = Kind::Choice(&["zen", "standard", "brainrot"]);
-const PET_KINDS: Kind = Kind::Choice(&["puffin", "crab", "lantern"]);
+const PET_KIND: Kind = Kind::Pet { or_null: false };
+const PET_SECOND: Kind = Kind::Pet { or_null: true };
 const PET_SIZES: Kind = Kind::Choice(&["s", "m", "l"]);
 const ANY_OBJECT: Kind = Kind::AnyObject;
 const ID_512: Kind = Kind::Text { max: 512 };
@@ -314,12 +319,14 @@ fn table() -> Vec<Entry> {
             key: "desktopPet",
             kind: Kind::Fields(&[
                 ("enabled", &BOOL),
-                ("kind", &PET_KINDS),
+                ("kind", &PET_KIND),
+                ("second", &PET_SECOND),
+                ("roams", &BOOL),
                 ("size", &PET_SIZES),
                 ("bubble", &BOOL),
             ]),
             default: null,
-            about: "The desktop pet, a small companion on the desktop that reacts to the user's chats: enabled shows it (off by default), kind is puffin, crab or lantern, size is s, m or l, bubble turns its speech bubble on or off. Send only the fields to change: the others keep their values. Where the pet sits is not stored as a setting: it is wherever the user drags it. The pet rests under the quiet motion level and when motion is reduced.",
+            about: "The desktop pet, a small companion on the desktop that reacts to the user's chats: enabled shows it (off by default), kind is puffin, crab, lantern, retriever or custom:<name> (pictures the user put in pets/<name> in the profile folder), second is another companion beside it or null, size is s, m or l, bubble turns its speech bubble on or off, roams makes the first companion walk around the screen (Windows). Send only the fields to change: the others keep their values. Where the pet sits is not stored as a setting: it is wherever the user drags it. The pet rests under the quiet motion level and when motion is reduced.",
         },
         Entry {
             key: "projectsMode",
@@ -602,6 +609,11 @@ impl Kind {
         match self {
             Kind::Bool => json!({"type": "boolean"}),
             Kind::Choice(c) => json!({"type": "enum", "allowed": c}),
+            Kind::Pet { or_null } => json!({
+                "type": if *or_null { "string or null" } else { "string" },
+                "allowed": helm_core::prefs::PET_CREATURES,
+                "also": "custom:<folder name>",
+            }),
             Kind::Int { min, max, step } => {
                 let mut o = json!({"type": "integer", "min": min, "max": max});
                 if *step > 1 {
@@ -648,6 +660,11 @@ impl Kind {
         match self {
             Kind::Bool => "true or false".into(),
             Kind::Choice(c) => format!("one of {}", quoted(c)),
+            Kind::Pet { or_null } => format!(
+                "one of {} or custom:<folder name>{}",
+                quoted(helm_core::prefs::PET_CREATURES),
+                if *or_null { ", or null" } else { "" }
+            ),
             Kind::Int { min, max, step } if *step > 1 => {
                 format!("a whole number from {min} to {max} in steps of {step}")
             }
@@ -685,6 +702,11 @@ impl Kind {
             Kind::Bool => bad(self),
             Kind::Choice(c) => match v.as_str() {
                 Some(s) if c.contains(&s) => Ok(()),
+                _ => bad(self),
+            },
+            Kind::Pet { or_null } => match v {
+                Value::Null if *or_null => Ok(()),
+                _ if v.as_str().is_some_and(helm_core::prefs::pet_kind) => Ok(()),
                 _ => bad(self),
             },
             Kind::Int { min, max, step } => match v.as_i64() {
@@ -959,6 +981,10 @@ mod tests {
         let look = json!({"enabled": true, "kind": "crab", "size": "l"});
         assert!(check("desktopPet", &look).is_ok());
         assert!(check("desktopPet", &json!({"kind": "gull"})).is_err());
+        let two = json!({"kind": "custom:Rex", "second": "retriever", "roams": true});
+        assert!(check("desktopPet", &two).is_ok());
+        assert!(check("desktopPet", &json!({"second": null})).is_ok());
+        assert!(check("desktopPet", &json!({"kind": null})).is_err());
         assert!(check("desktopPet", &json!({"position": {"x": 1, "y": 2}}))
             .unwrap_err()
             .contains("no field"));

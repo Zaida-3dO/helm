@@ -4,7 +4,9 @@
 // the summary and the completion events, and a muted chat's records are ignored here).
 
 export type Pose = 'idle' | 'working' | 'waiting' | 'celebrate' | 'failed' | 'sleeping';
-export type PetKind = 'puffin' | 'crab' | 'lantern';
+export type BuiltinPet = 'puffin' | 'crab' | 'lantern' | 'retriever';
+/** A drawn creature, or the user's own pictures: `custom:<folder name>`. */
+export type PetKind = BuiltinPet | `custom:${string}`;
 export type PetSize = 's' | 'm' | 'l';
 
 export interface PetPref {
@@ -12,15 +14,44 @@ export interface PetPref {
   kind: PetKind;
   size: PetSize;
   bubble: boolean;
+  /** A second companion beside the first, or null. */
+  second: PetKind | null;
+  /** The first companion walks around the screen instead of sitting in its window. */
+  roams: boolean;
   /** Where the user left the window (screen pixels); the host owns it, the settings pane only keeps it. */
   position: { x: number; y: number } | null;
 }
 
-export const PET_DEFAULT: PetPref = { enabled: false, kind: 'puffin', size: 'm', bubble: true, position: null };
-export const PET_KINDS: readonly PetKind[] = ['puffin', 'crab', 'lantern'];
+export const PET_DEFAULT: PetPref = { enabled: false, kind: 'puffin', size: 'm', bubble: true, second: null, roams: false, position: null };
+export const PET_KINDS: readonly BuiltinPet[] = ['puffin', 'crab', 'lantern', 'retriever'];
 export const PET_SIZES: readonly PetSize[] = ['s', 'm', 'l'];
 /** The creature's height and width in px for each size. */
 export const PET_PX: Record<PetSize, number> = { s: 96, m: 128, l: 160 };
+
+const CUSTOM = 'custom:';
+/** A custom pet's folder name: letters, digits, `-`, `_` and inner spaces, so never a path. */
+const CUSTOM_NAME = /^(?! )[\p{Alphabetic}\p{N} _-]{1,40}(?<! )$/u;
+
+/** The folder name of a custom pet's kind, or null. */
+export function customName(kind: PetKind): string | null {
+  return kind.startsWith(CUSTOM) ? kind.slice(CUSTOM.length) : null;
+}
+
+function parseKind(v: unknown): PetKind | null {
+  if (typeof v !== 'string') return null;
+  if (v.startsWith(CUSTOM)) return CUSTOM_NAME.test(v.slice(CUSTOM.length)) ? (v as PetKind) : null;
+  return PET_KINDS.find((k) => k === v) ?? null;
+}
+
+/** A custom pet's pictures as data addresses; only `idle` is certain. */
+export type PetPictures = { idle: string } & Partial<Record<Pose, string>>;
+
+/** The picture for a pose; a missing one is the idle picture. With motion off only still pictures
+ *  (PNG) are shown, so nothing moves. */
+export function pictureFor(pictures: PetPictures, pose: Pose, moving: boolean): string {
+  const picture = pictures[pose] ?? pictures.idle;
+  return moving || picture.startsWith('data:image/png') ? picture : pictures.idle;
+}
 
 /** A stored `desktopPet`; each field is kept only when it is the right shape. */
 export function parsePet(v: unknown): PetPref {
@@ -28,9 +59,11 @@ export function parsePet(v: unknown): PetPref {
   const p = o.position && typeof o.position === 'object' ? (o.position as Record<string, unknown>) : null;
   return {
     enabled: o.enabled === true,
-    kind: PET_KINDS.find((k) => k === o.kind) ?? PET_DEFAULT.kind,
+    kind: parseKind(o.kind) ?? PET_DEFAULT.kind,
     size: PET_SIZES.find((s) => s === o.size) ?? PET_DEFAULT.size,
     bubble: typeof o.bubble === 'boolean' ? o.bubble : PET_DEFAULT.bubble,
+    second: parseKind(o.second),
+    roams: o.roams === true,
     position: p && Number.isInteger(p.x) && Number.isInteger(p.y) ? { x: p.x as number, y: p.y as number } : null,
   };
 }

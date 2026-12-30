@@ -1,17 +1,40 @@
-// One creature by kind, and the two small hooks that bring it to life: whether it may move, and
+// One creature by kind (drawn, or the user's own pictures), and the two small hooks that bring it to life: whether it may move, and
 // when its eyes blink. Shared by the pet window and the settings previews.
 
 import { useEffect, useState } from 'react';
+import type { Api } from '../api/client.ts';
 import { mayMove, onMotionChange } from '../shell/motion.ts';
 import { Crab } from './creatures/Crab.tsx';
 import { Lantern } from './creatures/Lantern.tsx';
 import { Puffin } from './creatures/Puffin.tsx';
-import type { PetKind, Pose } from './model.ts';
+import { Retriever } from './creatures/Retriever.tsx';
+import { customName, pictureFor, type PetKind, type PetPictures, type Pose } from './model.ts';
 
-export function Creature({ kind, pose, blink }: { kind: PetKind; pose: Pose; blink: boolean }) {
+export function Creature({ api, kind, pose, blink }: { api: Api; kind: PetKind; pose: Pose; blink: boolean }) {
+  const name = customName(kind);
+  if (name !== null) return <Custom api={api} name={name} pose={pose} />;
+  if (kind === 'retriever') return <Retriever pose={pose} blink={blink} />;
   if (kind === 'crab') return <Crab pose={pose} blink={blink} />;
   if (kind === 'lantern') return <Lantern pose={pose} blink={blink} />;
   return <Puffin pose={pose} blink={blink} />;
+}
+
+/** The user's own pictures, read by the host. A folder that is gone shows the puffin. */
+function Custom({ api, name, pose }: { api: Api; name: string; pose: Pose }) {
+  const moving = useMayMove();
+  const [read, setRead] = useState<{ name: string; pictures: PetPictures | null } | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<PetPictures | null>('pet_custom', { name })
+      .then((pictures) => live && setRead({ name, pictures: pictures?.idle ? pictures : null }))
+      .catch(() => live && setRead({ name, pictures: null }));
+    return () => {
+      live = false;
+    };
+  }, [api, name]);
+  if (read?.name !== name) return null;
+  if (!read.pictures) return <Puffin pose={pose} blink={false} />;
+  return <img className={`pet-svg pet-custom pet-pose-${pose}`} src={pictureFor(read.pictures, pose, moving)} alt="" draggable={false} />;
 }
 
 /** True while decoration may move; follows the quiet level, reduced motion and the slow-display mode. */

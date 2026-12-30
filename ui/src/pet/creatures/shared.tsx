@@ -1,4 +1,4 @@
-// What the three creatures share: their props, how open the eyes are in a pose, and the small
+// What the creatures share: their props, how open the eyes are in a pose, and the small
 // marks a pose adds (a sleeper's "z"s, the "!" of a waiting pet).
 
 import type { Pose } from '../model.ts';
