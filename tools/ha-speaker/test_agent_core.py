@@ -949,6 +949,22 @@ class VagueLightTest(unittest.TestCase):
         self.assertIn("never say you cannot", prompt)
 
 
+class TodoListTest(unittest.TestCase):
+    def test_to_do_list_goes_to_helm_without_asking_the_model(self):
+        for text in ("What's on my to-do list for today?",
+                     "what's on my to do list this week",
+                     "Add milk to my todo list."):
+            r, tr, tools = run_case([], text=text)
+            self.assertEqual(r.kind, agent_core.KIND_ESCALATE, text)
+            self.assertEqual(r.escalate_text, text)
+            self.assertEqual(r.tool_calls, [])
+
+    def test_ordinary_to_do_wording_still_reaches_the_model(self):
+        for text in ("What am I supposed to do about the heating?",
+                     "What chores are due?"):
+            self.assertIsNone(agent_core._TODO_RE.search(text), text)
+
+
 class PromptSizeTest(unittest.TestCase):
     def test_system_prompt_under_330_tokens(self):
         self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 330)
