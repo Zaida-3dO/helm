@@ -8,19 +8,19 @@
 use crate::identity;
 use crate::link::BoxFut;
 use crate::sends;
-use crate::serve::PanelRead;
 use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile, TypedOn};
+use crate::serve::{PanelRead, SendExtra};
 use crate::typed;
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
-    BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
-    MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
-    PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
-    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
-    RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
-    MAX_BLOB_BYTES,
+    BoardReadArgs, ChatCallArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs,
+    DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello,
+    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin,
+    PagesReadArgs, PanelStageArgs, PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo,
+    ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
+    ResendArgs, RollOverArgs, RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs,
+    SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs,
+    WireError, MAX_BLOB_BYTES,
 };
 use base64::Engine as _;
 use helm_chats::submit::{self, HostFile, HostImage, HostSend};
@@ -1246,10 +1246,13 @@ impl ChatPort for HostPort {
         files: Vec<SentFile>,
         page: Option<PageOrigin>,
         kind: Option<String>,
+        extra: SendExtra,
     ) -> BoxFut<'_, PortResult<()>> {
         Box::pin(async move {
+            let SendExtra { context, now } = extra;
             self.here(&chat_id)?;
             let rt = self.rt()?;
+            let builder = self.services().get::<helm_chats::seams::SendContext>();
             // The sender's id is already a UUID (checked when the request arrived, and claimed so
             // it is never sent twice); the worker takes nothing else as a submission id.
             let submission_id = client_id;
@@ -1307,7 +1310,7 @@ impl ChatPort for HostPort {
                         bytes: &f.bytes,
                     })
                     .collect();
-                submit::host_send_with_attachments(
+                submit::host_send_from_device(
                     &rt,
                     HostSend {
                         chat_id: &chat_id,
@@ -1323,6 +1326,8 @@ impl ChatPort for HostPort {
                     },
                     &images,
                     &attached,
+                    context.as_ref().zip(builder.as_deref()),
+                    now,
                 )
             })
             .await
@@ -1537,6 +1542,9 @@ impl ChatPort for HostPort {
             }
             if let Some(e) = &a.effort {
                 args["effort"] = json!(e);
+            }
+            if let Some(r) = &a.reason {
+                args["reason"] = json!(r);
             }
             self.op("chat_set_model", args).await?;
             Ok(())
@@ -1803,6 +1811,19 @@ impl ChatPort for HostPort {
             )
             .await?;
             Ok(())
+        })
+    }
+
+    fn chat_call(&self, a: ChatCallArgs) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            // The chat named above is the only one the call may touch.
+            let mut args = match a.args {
+                Value::Object(m) => m,
+                _ => Default::default(),
+            };
+            args.insert("chatId".to_owned(), json!(a.chat_id));
+            self.op(&a.op, Value::Object(args)).await
         })
     }
 

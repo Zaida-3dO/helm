@@ -128,7 +128,7 @@ export class NewChatController {
    */
   private made: { chat: ChatRecord; key: string; uploads: Map<string, string> } | null = null;
   /** The same for a chat made on another device: the next try sends to it instead of making another. */
-  private madeRemote: { chatId: string; key: string; uploads: Map<string, string> } | null = null;
+  private madeRemote: { chatId: string; key: string; uploads: Map<string, string>; moded?: boolean } | null = null;
 
   open = false;
   dialog: NewChatDialog | null = null;
@@ -828,6 +828,13 @@ export class NewChatController {
       made = { chatId: r.chatId, key, uploads: new Map() };
       this.madeRemote = made;
     }
+    // A chat starts in the permission mode last picked on this PC, wherever it runs. Set before
+    // the first send; when it cannot be set the send waits for the next try.
+    if (!made.moded) {
+      const picked = await env.api<{ permissionMode?: string | null } | null>('runtime_settings_get', {}).catch(() => null);
+      if (picked?.permissionMode) await env.api('chat_set_permission_mode', { chatId: made.chatId, mode: picked.permissionMode });
+      made.moded = true;
+    }
     const attachments = await this.uploadRemote(env, made, extras.attachments ?? []);
     const result = await env.ops.send(made.chatId, submissionId, text, action, 0, { ...extras, attachments });
     try {
@@ -835,6 +842,9 @@ export class NewChatController {
     } catch {
       // As above.
     }
+    // Linked on the PC that runs the chat, as a chat made here is.
+    const item = this.draft?.item;
+    if (item) await env.api('item_link_add', { itemId: item.id, chatId: made.chatId, ...(item.title ? { title: item.title } : {}) }).catch(() => undefined);
     this.draft = null;
     this.madeRemote = null;
     this.open = false;

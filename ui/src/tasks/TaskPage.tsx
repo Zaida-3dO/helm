@@ -4,6 +4,7 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { ArtifactEntry, HistoryEntry } from '../api/board.ts';
+import { remoteChatOps } from '../api/devices.ts';
 import { itemLinkOps } from '../api/itemlinks.ts';
 import type { ChatRecord } from '../api/types.ts';
 import { Markdown } from '../markdown/index.ts';
@@ -43,17 +44,28 @@ function useLinkedChats(itemId: string): ChatRecord[] | null {
   useEffect(() => {
     let live = true;
     const read = async () => {
-      const links = await itemLinkOps(api)
-        .forItem(itemId)
-        .catch(() => []);
+      const [here, far] = await Promise.all([
+        itemLinkOps(api)
+          .forItem(itemId)
+          .catch(() => []),
+        // Chats on other PCs are linked there; without a hub there are none to ask about.
+        remoteChatOps(api)
+          .itemLinksForItem(itemId)
+          .then((r) => r.links ?? [])
+          .catch(() => []),
+      ]);
+      const links = [...here, ...far.filter((f) => !here.some((h) => h.chatId === f.chatId))];
       const got = await Promise.allSettled([...links].sort((a, b) => Number(b.isMain) - Number(a.isMain)).map((l) => ops.get(l.chatId)));
       if (live) setChats(got.flatMap((r) => (r.status === 'fulfilled' ? [r.value.chat] : [])));
     };
     void read();
     const off = bus.on('item_links', () => void read());
+    // Another PC says its flags and links changed with one notice.
+    const offFar = bus.on('devices_attention', () => void read());
     return () => {
       live = false;
       off();
+      offFar();
     };
   }, [api, bus, ops, itemId]);
   return chats;

@@ -20,16 +20,16 @@ use crate::subs::{self, Out, Subs, CHATS_SUB, PUSH_ROW_BUDGET};
 use crate::tunnel::{self, LocalLoopback, TunnelOut, Tunnels};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachPutArgs, AttachmentGetArgs, AttachmentRef, BlobReadArgs,
-    BoardCancelArgs, BoardReadArgs, Caller, ChatIdArgs, CheckpointArgs, ConsentDecideArgs,
-    CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs,
-    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
-    MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs,
-    PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs,
-    ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
-    RolloverSizeArgs, SendArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
-    MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS, MAX_SEND_BYTES, MAX_UPLOAD_BYTES,
-    SUB_ROWS,
+    BoardCancelArgs, BoardReadArgs, Caller, ChatCallArgs, ChatIdArgs, CheckpointArgs,
+    ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson,
+    EditOpenArgs, FastModeArgs, ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs,
+    Hello, MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageIdArgs,
+    PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs,
+    ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs,
+    RollOverArgs, RolloverSizeArgs, SendArgs, SendMode, SetModelArgs, SetPermissionArgs, ShareArgs,
+    SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs,
+    WireError, CHAT_READS, CHAT_WRITES, MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS,
+    MAX_SEND_BYTES, MAX_UPLOAD_BYTES, SUB_ROWS,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -45,6 +45,15 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 pub type PortResult<T> = Result<T, WireError>;
+
+/// What a message from another device carries beside its words and files.
+#[derive(Clone, Debug, Default)]
+pub struct SendExtra {
+    /// What the sender's side panel attached, for the chat's PC to write into the message.
+    pub context: Option<Value>,
+    /// The sender's Send now: a working turn is interrupted.
+    pub now: bool,
+}
 
 /// One side-panel read of the chat's project folder: the app op it answers with, and its
 /// arguments (which name the chat and, for the path reads, one path or a list of them).
@@ -228,7 +237,11 @@ pub trait ChatPort: Send + Sync {
         files: Vec<SentFile>,
         page: Option<PageOrigin>,
         kind: Option<String>,
+        extra: SendExtra,
     ) -> BoxFut<'_, PortResult<()>>;
+    /// One of the chat ops another PC may run here ([`crate::wire::CHAT_READS`] and
+    /// [`crate::wire::CHAT_WRITES`]).
+    fn chat_call(&self, a: ChatCallArgs) -> BoxFut<'_, PortResult<Value>>;
     /// Stop the chat's turn; with `no_resend`, what the agent had not read is not sent again.
     fn stop(&self, chat_id: String, no_resend: bool) -> BoxFut<'_, PortResult<()>>;
     fn answer(&self, a: AnswerArgs) -> BoxFut<'_, PortResult<()>>;
@@ -635,8 +648,21 @@ impl Service {
                     }
                 }
             }
-            "chat" | "chat_removed" | "thread" | "pending" | "refresh" | "message" | "consent"
-            | "sidebar" | "gather_mode" | "attention"
+            "chat"
+            | "chat_removed"
+            | "thread"
+            | "pending"
+            | "refresh"
+            | "message"
+            | "consent"
+            | "sidebar"
+            | "gather_mode"
+            | "attention"
+            | "panel_open"
+            | "item_links"
+            | "shell_open_chat"
+            | "chat_roll_over_failed"
+            | "picturePreview"
                 if !lock(&self.inner.subs).watchers().is_empty() =>
             {
                 let _ = self.inner.events.send(ev.clone());
@@ -823,8 +849,25 @@ impl Inner {
             "chat_removed" => lock(&self.subs).chat_removed(&chat_id),
             // A flag, a wait or a card changed here, or the profiles did: a PC showing these
             // chats reads them again.
-            "attention" => lock(&self.subs).list_news("attention"),
+            // A board item's chats too: the other PC reads the links with the flags.
+            "attention" | "item_links" => lock(&self.subs).list_news("attention"),
             "profiles_changed" => lock(&self.subs).list_news("hello"),
+            // A roll over (or a chat opening another) moves whoever is looking at the old one.
+            // Without the chat it came from, it is this PC's own notification and stays here.
+            "shell_open_chat" => match ev.fields.get("ifViewing").and_then(Value::as_str) {
+                Some(from) => lock(&self.subs).chat_event(from, ev.to_value()),
+                None => return,
+            },
+            "chat_roll_over_failed" => lock(&self.subs).chat_event(&chat_id, ev.to_value()),
+            // A rough frame of a picture being made: passed on as it comes, dropped when too big
+            // for one push.
+            "picturePreview" => {
+                let event = ev.to_value();
+                if event.to_string().len() > PUSH_ROW_BUDGET {
+                    return;
+                }
+                lock(&self.subs).chat_event(&chat_id, event)
+            }
             "thread" | "pending" | "refresh" | "gather_mode" => {
                 lock(&self.subs).chat_event(&chat_id, ev.to_value())
             }
@@ -1172,6 +1215,8 @@ impl Inner {
                 self.port.set_permission(a).await?;
                 done(json!({}))
             }
+            Op::ChatRead(a) => done(self.chat_call(a, CHAT_READS).await?),
+            Op::ChatWrite(a) => done(self.chat_call(a, CHAT_WRITES).await?),
             Op::VerbosityGet(a) => done(self.port.verbosity_get(a.chat_id).await?),
             Op::VerbositySet(a) => done(self.port.verbosity_set(a).await?),
             Op::GatherGet(a) => done(self.port.gather_get(a.chat_id).await?),
@@ -1644,6 +1689,15 @@ impl Inner {
         Ok(json!({ "forwardId": id }))
     }
 
+    async fn chat_call(&self, a: ChatCallArgs, allowed: &[&str]) -> Result<Value, WireError> {
+        if !allowed.contains(&a.op.as_str()) {
+            return Err(WireError::bad_args(
+                "This PC does not run that for another one.",
+            ));
+        }
+        self.port.chat_call(a).await
+    }
+
     async fn send(
         &self,
         sender: &Caller,
@@ -1699,6 +1753,10 @@ impl Inner {
                 files,
                 a.page,
                 a.kind,
+                SendExtra {
+                    context: a.context,
+                    now: a.mode == SendMode::Now,
+                },
             )
             .await;
         match sent {

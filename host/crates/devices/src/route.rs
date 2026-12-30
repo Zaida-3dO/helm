@@ -18,7 +18,8 @@ use crate::joined::JoinedProjects;
 use crate::mirror::{chat_value, local_page, staged_dir, Mirror, PAGE_ROWS, UNCONFIRMED};
 use crate::serve::confirm_options;
 use crate::wire::{
-    code, WireError, MAX_BLOB_BYTES, MAX_CHUNK_BYTES, MAX_SEND_ATTACHMENTS, MAX_UPLOAD_BYTES,
+    code, WireError, CHAT_READS, CHAT_WRITES, MAX_BLOB_BYTES, MAX_CHUNK_BYTES,
+    MAX_SEND_ATTACHMENTS, MAX_UPLOAD_BYTES,
 };
 use base64::Engine as _;
 use helm_chats::remote::{Fut, RemoteBlob, RemoteChats, Res};
@@ -118,6 +119,18 @@ impl Mirror {
             .snapshot(|tx| chat_value(tx, chat_id))
             .map_err(db_err)?
             .ok_or_else(not_found)
+    }
+
+    /// Whether a plain Send on this PC interrupts a working chat.
+    fn sends_now(&self) -> bool {
+        self.inner
+            .db
+            .snapshot(|t| {
+                Ok::<_, rusqlite::Error>(helm_chats::send_behavior::resolve(
+                    helm_core::prefs::read(t, "sendBehavior").as_ref(),
+                ))
+            })
+            .is_ok_and(|b| b.mode == helm_chats::types::SendMode::Interrupt)
     }
 
     fn device_of(&self, chat_id: &str) -> Result<String, ApiError> {
@@ -678,6 +691,25 @@ impl Mirror {
             }
         }
         Ok(json!({ "links": links, "unreachable": unreachable }))
+    }
+
+    /// The links of one board item to chats that run on other PCs: every mirrored chat is asked
+    /// about where it runs, and only that item's links are answered.
+    pub async fn item_links_for_item(&self, item_id: &str) -> Result<Value, ApiError> {
+        let ids = self
+            .inner
+            .db
+            .snapshot(|tx| {
+                let mut q = tx.prepare("SELECT chat_id FROM mirror_chats")?;
+                let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let mut got = self.item_links(&ids).await?;
+        if let Some(links) = got.get_mut("links").and_then(Value::as_array_mut) {
+            links.retain(|l| l.get("itemId").and_then(Value::as_str) == Some(item_id));
+        }
+        Ok(got)
     }
 
     /// The needs-you and flag rows of mirrored chats, read from the PCs that run them.
@@ -1878,6 +1910,9 @@ impl RemoteChats for Mirror {
                 ));
             }
             let steer = a.action != SendAction::Default;
+            // Send now, asked for or as this PC's Send does while a chat works.
+            let now =
+                a.action == SendAction::Now || (a.action == SendAction::Default && m.sends_now());
             // Never sent a second time from here: an unconfirmed send is the person's call.
             let act = [m.acting_as(&a.chat_id, person.as_deref())?];
             // The files cross to that PC first, chunk by chunk; the send names the ids they
@@ -1903,7 +1938,7 @@ impl RemoteChats for Mirror {
                 "chatId": a.chat_id,
                 "clientId": a.submission_id,
                 "text": text,
-                "mode": if steer { "steer" } else { "queue" },
+                "mode": if now { "now" } else if steer { "steer" } else { "queue" },
             });
             if !uploads.is_empty() {
                 args["attachments"] = json!(uploads);
@@ -1925,6 +1960,11 @@ impl RemoteChats for Mirror {
             // message with the kind it was sent as and its card shows it.
             if let Some(k) = a.kind {
                 args["kind"] = json!(k.as_str());
+            }
+            // What the side panel attached goes with the person's message, as it does at home.
+            let typed = a.origin.unwrap_or_default() == SendOrigin::Composer;
+            if let Some(c) = a.context.as_ref().filter(|c| typed && !c.is_null()) {
+                args["context"] = c.clone();
             }
             m.ask_as(&device, "send", args, "this message", &act)
                 .await?;
@@ -2050,6 +2090,9 @@ impl RemoteChats for Mirror {
             if let Some(e) = &a.effort {
                 args["effort"] = json!(e);
             }
+            if let Some(r) = &a.reason {
+                args["reason"] = json!(r);
+            }
             let (model, effort) = (a.model.clone(), a.effort.clone());
             m.change(&a.chat_id, "set_model", args, move |rec| {
                 if let Some(model) = model {
@@ -2114,6 +2157,20 @@ impl RemoteChats for Mirror {
             let device = m.device_of(&chat_id)?;
             if let Some(answer) = m.shown_op(&op, &device, &chat_id, &args).await {
                 return answer;
+            }
+            // The calls that run there under their own name, whole.
+            if CHAT_READS.contains(&op.as_str()) {
+                m.check_up(&device)?;
+                let call = json!({ "chatId": chat_id, "op": op, "args": args });
+                return m.ask_read(&device, "chat_read", call).await;
+            }
+            if CHAT_WRITES.contains(&op.as_str()) {
+                m.check_live(&device)?;
+                let act = m.acting(&chat_id)?;
+                let call = json!({ "chatId": chat_id, "op": op, "args": args });
+                return m
+                    .ask_as(&device, "chat_write", call, "that change", &[act])
+                    .await;
             }
             // Reads answer while the device's run switch is off.
             if let Some(wire) = read_op(&op) {
@@ -2188,6 +2245,26 @@ impl RemoteChats for Mirror {
                     "unstage"
                 };
                 return m.ask_as(&device, wire, args, "that change", &[act]).await;
+            }
+            // A pick made in this window is also what new chats here start in; the PC that runs
+            // the chat leaves its own default alone.
+            let mut args = args;
+            if op == "chat_set_permission_mode" {
+                let chat_only = args
+                    .as_object_mut()
+                    .and_then(|o| o.remove("chatOnly"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
+                if let Some(mode) = args.get("mode").and_then(Value::as_str) {
+                    if !chat_only && helm_chats::submit::PERMISSION_MODES.contains(&mode) {
+                        let saved = m.inner.db.write(|tx| {
+                            helm_chats::runtime_settings::save_default_permission_mode(tx, mode)
+                        });
+                        if let Err(e) = saved {
+                            log::warn!("devices: the permission pick was not kept: {e}");
+                        }
+                    }
+                }
             }
             let wire = match op.as_str() {
                 "chat_compact" => "compact",

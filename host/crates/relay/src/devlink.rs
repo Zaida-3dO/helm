@@ -272,9 +272,14 @@ impl ChatPort for ChannelPort {
         files: Vec<SentFile>,
         page: Option<helm_devices::wire::PageOrigin>,
         kind: Option<String>,
+        extra: helm_devices::serve::SendExtra,
     ) -> BoxFut<'_, PortResult<()>> {
-        self.port
-            .send(chat_id, client_id, text, from, device, files, page, kind)
+        self.port.send(
+            chat_id, client_id, text, from, device, files, page, kind, extra,
+        )
+    }
+    fn chat_call(&self, a: helm_devices::wire::ChatCallArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.port.chat_call(a)
     }
     fn stop(&self, chat_id: String, no_resend: bool) -> BoxFut<'_, PortResult<()>> {
         self.port.stop(chat_id, no_resend)

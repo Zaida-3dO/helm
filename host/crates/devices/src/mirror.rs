@@ -1541,6 +1541,26 @@ impl Inner {
                 self.emit(AppEvent::new("gather_mode").with("chatId", chat_id));
                 false
             }
+            // Passing news of the chat shown here, said again as that PC said it: where to go
+            // after a roll over, why one stopped, and the rough frames of a picture.
+            "shell_open_chat" | "chat_roll_over_failed" | "picturePreview" => {
+                let (name, keys): (_, &[&str]) = match kind {
+                    "shell_open_chat" => ("shell_open_chat", &["chatId", "ifViewing", "title"]),
+                    "chat_roll_over_failed" => ("chat_roll_over_failed", &["message"]),
+                    _ => ("picturePreview", &["galleryId", "index", "data", "mime"]),
+                };
+                let mut out = AppEvent::new(name);
+                if name != "shell_open_chat" {
+                    out = out.with("chatId", chat_id);
+                }
+                for key in keys {
+                    if let Some(v) = ev.get(key) {
+                        out = out.with(*key, v.clone());
+                    }
+                }
+                self.emit(out);
+                false
+            }
             "refresh" => {
                 let _ = self.db.write(|tx| {
                     tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [chat_id])

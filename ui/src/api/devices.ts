@@ -68,6 +68,8 @@ export function remoteChatOps(api: Api) {
     /** Board-item links of chats that run on other PCs, read from the PCs that run them. Same
      * shape as the local `item_links_for_chats`, so the sidebar can merge the two. */
     itemLinks: (chatIds: string[]) => api<{ links: ItemLink[] }>('devices_item_links', { chatIds }),
+    /** The chats on other PCs linked to one board item. */
+    itemLinksForItem: (itemId: string) => api<{ links: ItemLink[] }>('devices_item_links_for_item', { itemId }),
     /** Needs-you and flag rows of chats that run on other PCs, and the cards they show or raised
      *  (`asks` is missing from an older Helm). */
     attention: (chatIds: string[]) => api<{ needsYou: { chatId: string; kind: AttentionKind; reason: string; filed?: boolean }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks?: AskRow[] }>('devices_attention', { chatIds }),

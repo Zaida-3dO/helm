@@ -162,8 +162,9 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ApiError> {
 
 impl OpInterceptor for Routes {
     fn intercept(&self, ctx: &OpCtx, op: &str, args: &Value) -> Option<BoxFuture> {
-        // The device ops read this PC's copy of other devices' chats themselves.
-        if op.starts_with("devices_") {
+        // The device ops read this PC's copy of other devices' chats themselves, and Save for
+        // later keeps its item here, on the PC the person is at.
+        if op.starts_with("devices_") || op == "saved_save" {
             return None;
         }
         let remote = ctx.services.get::<RemoteSlot>()?.get()?;
@@ -253,6 +254,18 @@ async fn route(
         | "chat_set_fast_mode"
         | "chat_set_rollover"
         | "chat_set_end_check"
+        // What the side panel and the transcript keep about one chat, run where it is.
+        | "review_turns"
+        | "review_turn_diff"
+        | "review_comment_add"
+        | "review_comment_list"
+        | "review_comment_remove"
+        | "review_comment_clear"
+        | "panel_context_set"
+        | "item_link_add"
+        | "item_link_set_main"
+        | "chat_retry_now"
+        | "chat_summarize"
         | "chat_set_sidebar_state"
         | "chat_verbosity_get"
         | "chat_verbosity_set"

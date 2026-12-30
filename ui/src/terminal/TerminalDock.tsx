@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { shellOps } from '../api/shell.ts';
+import { useRunsElsewhere } from '../panel/viewer/FileViewer.tsx';
 import { terminalOps } from '../api/terminal.ts';
 import { useSelection, useShell } from '../shell/context.ts';
 import { Button, toast, useBinding, useLayer } from '../ui/index.ts';
@@ -33,6 +34,8 @@ export function TerminalDock() {
   const chat = useSyncExternalStore(shell.store.subscribe, () =>
     chatId ? (shell.store.view(chatId).chat ?? shell.store.chatList().find((c) => c.id === chatId) ?? null) : null,
   );
+  // A terminal is always on this PC: another PC's chat has a folder that is not here.
+  const elsewhere = useRunsElsewhere(chatId);
 
   useEffect(() => {
     shell
@@ -82,7 +85,8 @@ export function TerminalDock() {
       return;
     }
     try {
-      const s = await ops.open({ cwd: from?.cwd ?? chat?.cwd ?? undefined, cols: 100, rows: 24 });
+      if (elsewhere && !from) toast.show({ kind: 'info', text: 'This terminal is on the PC you are at, not on the one that runs the chat.' });
+      const s = await ops.open({ cwd: from?.cwd ?? (elsewhere ? undefined : (chat?.cwd ?? undefined)), cols: 100, rows: 24 });
       setTabs((t) => [...t, { id: s.id, title: s.title, cwd: s.cwd, state: 'idle', fresh: true }]);
       setActive(s.id);
     } catch (e) {

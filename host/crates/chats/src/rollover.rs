@@ -1904,12 +1904,17 @@ fn has_table(tx: &rusqlite::Transaction<'_>, table: &str) -> rusqlite::Result<bo
     )
 }
 
-/// The switches a person set on the old chat hold in the successor: fast mode, reply length,
-/// Gather only and the Spanish setting. What the successor already has of its own stays.
+/// The switches set on the old chat hold in the successor: fast mode, the roll-over size, the
+/// end-of-turn check, reply length, Gather only, the Spanish setting and the side panel's context
+/// eye. What the successor already has of its own stays.
 fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE chats SET fast_mode =
-             COALESCE(fast_mode, (SELECT fast_mode FROM chats WHERE id = ?1)) WHERE id = ?2",
+        "UPDATE chats SET
+             fast_mode = COALESCE(fast_mode, (SELECT fast_mode FROM chats WHERE id = ?1)),
+             rollover_tokens =
+                 COALESCE(rollover_tokens, (SELECT rollover_tokens FROM chats WHERE id = ?1)),
+             end_check = COALESCE(end_check, (SELECT end_check FROM chats WHERE id = ?1))
+         WHERE id = ?2",
         [old, new],
     )?;
     for (table, columns) in [
@@ -1919,6 +1924,7 @@ fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusql
             "gather, set_by, reason, set_at, told_off",
         ),
         ("es_chat", "mode"),
+        ("panel_context", "enabled"),
     ] {
         if has_table(tx, table)? {
             tx.execute(
@@ -3406,7 +3412,10 @@ mod tests {
             )?;
             // Switches and a board link, in the tables their own crates make.
             tx.execute_batch(&format!(
-                "UPDATE chats SET fast_mode = 1 WHERE id = '{old}';
+                "UPDATE chats SET fast_mode = 1, rollover_tokens = 0, end_check = 'npm test'
+                     WHERE id = '{old}';
+                 CREATE TABLE panel_context (chat_id TEXT PRIMARY KEY, enabled INTEGER);
+                 INSERT INTO panel_context VALUES ('{old}', 1);
                  CREATE TABLE chat_verbosity (chat_id TEXT PRIMARY KEY, level TEXT, saved_at INTEGER);
                  CREATE TABLE chat_gather_modes (chat_id TEXT PRIMARY KEY, gather INTEGER,
                      set_by TEXT, reason TEXT, set_at INTEGER, told_off INTEGER);
@@ -3437,6 +3446,17 @@ mod tests {
             })
             .unwrap();
         assert_eq!(carried, (1, "low".to_owned(), 1, "off".to_owned()));
+        let more: (i64, String, i64) = db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT c.rollover_tokens, c.end_check, p.enabled
+                     FROM chats c JOIN panel_context p ON p.chat_id = c.id WHERE c.id = ?1",
+                    [&new],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(more, (0, "npm test".to_owned(), 1));
         let links: (i64, i64) = db
             .snapshot(|tx| {
                 tx.query_row(

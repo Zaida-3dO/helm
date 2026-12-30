@@ -2,16 +2,19 @@
 //! builders for the records it holds. Nothing here touches a database, a process or a network.
 
 use crate::link::BoxFut;
-use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFile, TypedOn};
+use crate::serve::{
+    ChatPort, ChatState, PageScope, PanelRead, PortResult, SendExtra, SentFile, TypedOn,
+};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
-    BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
-    MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
-    PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
-    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
-    RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
+    BoardReadArgs, ChatCallArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs,
+    DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello,
+    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin,
+    PagesReadArgs, PanelStageArgs, PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo,
+    ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
+    ResendArgs, RollOverArgs, RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs,
+    SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs,
+    WireError,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -188,6 +191,9 @@ pub struct FakeState {
     pub profiles_moved: Vec<MoveProfileArgs>,
     pub permission_set: Vec<SetPermissionArgs>,
     pub verbosity_set: Vec<VerbositySetArgs>,
+    pub chat_calls: Vec<ChatCallArgs>,
+    pub sent_context: Vec<Value>,
+    pub sent_now: Vec<bool>,
     pub gather_set: Vec<GatherSetArgs>,
     /// Each picture-chat call: the wire op and its arguments.
     pub pictures: Vec<(String, Value)>,
@@ -546,9 +552,12 @@ impl ChatPort for FakePort {
         files: Vec<SentFile>,
         page: Option<PageOrigin>,
         kind: Option<String>,
+        extra: SendExtra,
     ) -> BoxFut<'_, PortResult<()>> {
         let mut st = self.st();
         let r = if st.chats.iter().any(|c| c.id() == chat_id) {
+            st.sent_context.extend(extra.context);
+            st.sent_now.push(extra.now);
             st.sent.push((chat_id, client_id, text));
             st.sent_from.push(from);
             st.sent_files.push(files);
@@ -797,6 +806,11 @@ impl ChatPort for FakePort {
     fn set_permission(&self, a: SetPermissionArgs) -> BoxFut<'_, PortResult<()>> {
         self.st().permission_set.push(a);
         ready(Ok(()))
+    }
+
+    fn chat_call(&self, a: ChatCallArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.st().chat_calls.push(a);
+        ready(Ok(Value::Null))
     }
 
     fn verbosity_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {

@@ -2066,11 +2066,13 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
                 chat_id: "c1".to_owned(),
                 model: None,
                 effort: Some("low".to_owned()),
+                reason: None,
             },
             helm_devices::wire::SetModelArgs {
                 chat_id: "c1".to_owned(),
                 model: Some("sonnet".to_owned()),
                 effort: Some("high".to_owned()),
+                reason: None,
             },
         ]
     );

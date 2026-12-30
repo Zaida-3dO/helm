@@ -1131,20 +1131,34 @@ pub fn host_send_with_attachments(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, None)
+    host_send_inner(rt, s, images, files, None, None)
+}
+
+/// [`host_send_with_attachments`] for a message a person typed on another device, with what their
+/// side panel attached to it (`context`): the block is written here, where the chat's files are.
+/// `now` is their Send now: a working turn is interrupted, as for a send made here.
+pub fn host_send_from_device(
+    rt: &ChatRuntime,
+    s: HostSend<'_>,
+    images: &[HostImage<'_>],
+    files: &[HostFile<'_>],
+    context: Option<(&serde_json::Value, &crate::seams::SendContext)>,
+    now: bool,
+) -> Result<HostSent, ApiError> {
+    host_send_inner(rt, s, images, files, now.then_some(Mark::SendNow), context)
 }
 
 /// [`host_send`] for a note that itself says AFK is on: it is marked, so the AFK turn text is not
 /// added to it a second time.
 pub fn host_send_afk_note(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote))
+    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote), None)
 }
 
 /// [`host_send`] for a message that comes again and again by itself (a repeating schedule's): the
 /// turn it opens counts as work that started by itself, whatever chat it lands in
 /// ([`crate::starter`]).
 pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats))
+    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats), None)
 }
 
 /// What a host send is marked as, beside its origin.
@@ -1152,6 +1166,8 @@ pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent
 enum Mark {
     AfkNote,
     Repeats,
+    /// Not a note about the message but how it goes in: it interrupts a working turn.
+    SendNow,
 }
 
 /// An exchange that already happened elsewhere, written into a chat as a plain transcript: the
@@ -1277,6 +1293,7 @@ fn host_send_inner(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
     mark: Option<Mark>,
+    context: Option<(&serde_json::Value, &crate::seams::SendContext)>,
 ) -> Result<HostSent, ApiError> {
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1347,10 +1364,26 @@ fn host_send_inner(
             Intake::Already { hand_off } => return Ok(Ok((true, hand_off))),
             Intake::Open { busy } => busy,
         };
-        let (mode, state) = if busy && !picture {
+        // A turn still starting is never interrupted: the message steers into it.
+        let interrupt = busy
+            && !picture
+            && matches!(mark, Some(Mark::SendNow))
+            && !matches!(
+                chat_status(tx, s.chat_id)?,
+                Some((ChatStatus::Starting, _))
+            );
+        let (mode, state) = if busy && !picture && !interrupt {
             (SubmissionMode::Steer, SubmissionState::Saved)
         } else {
             (SubmissionMode::Prompt, SubmissionState::Saved)
+        };
+        // Before anything is recorded: a refusal here must leave nothing behind.
+        let block = match context.filter(|_| !picture) {
+            Some((payload, builder)) => match builder.0.build(tx, s.chat_id, payload, gen) {
+                Ok(block) => Some(block.text),
+                Err(r) => return Ok(Err(ApiError::from(r))),
+            },
+            None => None,
         };
         let mut ids = Vec::new();
         for st in &staged_images {
@@ -1374,17 +1407,18 @@ fn host_send_inner(
                 mode,
                 state,
                 origin: s.origin,
-                priority: None,
+                priority: interrupt.then_some("now"),
                 kind: s.kind,
                 now,
             },
         )?;
         crate::titles::write_fallback(tx, s.chat_id, s.text)?;
-        if let Some(mark) = mark {
-            let column = match mark {
-                Mark::AfkNote => "afk_note",
-                Mark::Repeats => "repeats",
-            };
+        let column = match mark {
+            Some(Mark::AfkNote) => Some("afk_note"),
+            Some(Mark::Repeats) => Some("repeats"),
+            Some(Mark::SendNow) | None => None,
+        };
+        if let Some(column) = column {
             tx.execute(
                 &format!("UPDATE submission_meta SET {column} = 1 WHERE submission_id = ?1"),
                 [s.submission_id],
@@ -1435,6 +1469,7 @@ fn host_send_inner(
         let context_text: Vec<String> = [
             startup,
             rule_note.as_ref().map(|n| n.context.clone()),
+            block,
             crate::attachments::refs_section(&refs),
         ]
             .into_iter()

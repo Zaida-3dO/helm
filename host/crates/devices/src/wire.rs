@@ -363,6 +363,8 @@ pub struct StackFindArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SendMode {
+    /// The sender's Send now: a working turn is interrupted.
+    Now,
     Steer,
     Queue,
 }
@@ -390,6 +392,10 @@ pub struct SendArgs {
     /// it. An unknown word is kept as no kind. Absent for the person's own typing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// What the sender's side panel attached to the message (a selection, a review comment), for
+    /// the chat's own PC to write into it. Absent when nothing was attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<serde_json::Value>,
 }
 
 /// The display words of a page's message, as the page named them: its name and a short summary.
@@ -610,6 +616,9 @@ pub struct SetModelArgs {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Why, when a chat rather than a person asked for the switch: the transcript's line says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -758,6 +767,36 @@ pub struct VerbositySetArgs {
 pub struct GatherSetArgs {
     pub chat_id: String,
     pub on: bool,
+}
+
+/// Ops about one chat that run on the PC that has it, under the name and arguments they have
+/// there. Each takes `chatId` and reads or changes only what belongs to that chat.
+pub const CHAT_READS: &[&str] = &[
+    "chat_summarize",
+    "review_comment_list",
+    "review_turn_diff",
+    "review_turns",
+];
+/// The ones that change something: they need that PC to let others run things on it.
+pub const CHAT_WRITES: &[&str] = &[
+    "chat_retry_now",
+    "chat_set_end_check",
+    "item_link_add",
+    "item_link_set_main",
+    "panel_context_set",
+    "review_comment_add",
+    "review_comment_clear",
+    "review_comment_remove",
+];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatCallArgs {
+    pub chat_id: String,
+    /// One of [`CHAT_READS`] or [`CHAT_WRITES`].
+    pub op: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
 }
 
 /// A picture chat's count of pictures per message, set on the PC that runs it.
@@ -1148,6 +1187,10 @@ pub enum Op {
     /// The chat's reply-length level, as the model picker shows it. A read.
     VerbosityGet(ChatIdArgs),
     VerbositySet(VerbositySetArgs),
+    /// One of [`CHAT_READS`] for a chat there. A read.
+    ChatRead(ChatCallArgs),
+    /// One of [`CHAT_WRITES`] for a chat there.
+    ChatWrite(ChatCallArgs),
     /// Gather only for the chat. Reading it is a read; switching it changes the chat there.
     GatherGet(ChatIdArgs),
     GatherSet(GatherSetArgs),
@@ -1322,6 +1365,8 @@ impl Op {
             "set_permission" => Op::SetPermission(args(a)?),
             "verbosity_get" => Op::VerbosityGet(args(a)?),
             "verbosity_set" => Op::VerbositySet(args(a)?),
+            "chat_read" => Op::ChatRead(args(a)?),
+            "chat_write" => Op::ChatWrite(args(a)?),
             "gather_get" => Op::GatherGet(args(a)?),
             "gather_set" => Op::GatherSet(args(a)?),
             "picture_count_get" => Op::PictureCountGet(args(a)?),
@@ -1445,6 +1490,7 @@ impl Op {
                 | Op::MoveProfile(_)
                 | Op::SetPermission(_)
                 | Op::VerbositySet(_)
+                | Op::ChatWrite(_)
                 | Op::GatherSet(_)
                 | Op::PictureCountSet(_)
                 | Op::PicturePick(_)

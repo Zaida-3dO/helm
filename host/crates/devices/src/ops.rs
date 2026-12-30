@@ -40,6 +40,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("devices_project_set", devices_project_set)
         .async_op("devices_submission_action", devices_submission_action)
         .async_op("devices_item_links", devices_item_links)
+        .async_op("devices_item_links_for_item", devices_item_links_for_item)
         .async_op("devices_attention", devices_attention)
         .async_op("devices_composer_defaults", devices_composer_defaults)
         .async_op("devices_board_connection", devices_board_connection)
@@ -856,6 +857,20 @@ async fn devices_item_links(ctx: OpCtx, args: Value) -> Result<Value, ApiError> 
     let ids = parse_chat_ids(args)?;
     let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
     mirror.item_links(&ids).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ItemLinksForItemArgs {
+    item_id: String,
+}
+
+/// `devices_item_links_for_item`: the chats on other PCs linked to one board item, for its page.
+async fn devices_item_links_for_item(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ItemLinksForItemArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
+    mirror.item_links_for_item(&a.item_id).await
 }
 
 /// `devices_attention`: the needs-you and idle-check flag rows of named mirrored chats, read
