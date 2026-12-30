@@ -1541,20 +1541,6 @@ impl Inner {
                 self.emit(AppEvent::new("gather_mode").with("chatId", chat_id));
                 false
             }
-            // A chat shown here showed its person a file or a page. The path is the other PC's,
-            // and both are read through it as a file of that chat.
-            "panel_open" => {
-                let mut shown = AppEvent::new("panel_open")
-                    .with("chatId", chat_id)
-                    .with("doc", "file");
-                for key in ["path", "line"] {
-                    if let Some(v) = ev.get(key) {
-                        shown = shown.with(key, v.clone());
-                    }
-                }
-                self.emit(shown);
-                false
-            }
             "refresh" => {
                 let _ = self.db.write(|tx| {
                     tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [chat_id])

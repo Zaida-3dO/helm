@@ -54,8 +54,11 @@ const freePort = () =>
 
 // ---- the scripted claude ------------------------------------------------------------------------
 
-/** One tool call a chat makes when its message carries `[call:<tag>]`. */
-type Call = { tag: string; id: number; name: string; args: Json };
+/**
+ * One tool call a chat makes when its message carries `[call:<tag>]`. `result` is what the
+ * transcript keeps as its answer, for a call whose answer the app reads there.
+ */
+type Call = { tag: string; id: number; name: string; args: Json; result?: Json };
 
 /**
  * One script for every chat on a PC: `[hold]` starts a command that runs until the turn is stopped,
@@ -73,7 +76,7 @@ function writeScript(file: string, calls: Call[]): void {
           // which chat is asking.
           { tool: { id: "tu_{{p.uuid}}", name: `mcp__helm__${c.name}`, input: c.args } },
           { mcp: { message: { jsonrpc: "2.0", id: c.id, method: "tools/call", params: { name: c.name, arguments: c.args } }, hook: { toolUseId: "tu_{{p.uuid}}" } }, timeoutMs: 45_000 },
-          { toolResult: { id: "tu_{{p.uuid}}", text: "answered" } },
+          { toolResult: { id: "tu_{{p.uuid}}", text: c.result ? JSON.stringify(c.result) : "answered" } },
           { text: `called ${c.tag}` },
           { result: "done" },
         ],
@@ -166,6 +169,7 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
   let hubLog = "";
   let desk: Pc;
   let laptop: Pc;
+  let outside = "";
   let web: http.Server | undefined;
   /** Chats on the desk PC, and two that are the laptop's own. */
   const chats: Record<string, string> = {};
@@ -218,7 +222,7 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     desk = await launch("Desk", db, address);
     laptop = await launch("Laptop", db, address);
     fs.writeFileSync(path.join(work, "notes.md"), "# Desk notes\n\nThe marker is teal-heron.\n");
-    const outside = path.join(scratchDir("helm-e2e-two-outside-"), "report.md");
+    outside = path.join(scratchDir("helm-e2e-two-outside-"), "report.md");
     fs.writeFileSync(outside, "# Elsewhere\n\nThe marker is amber-rail.\n");
 
     for (const [key, first] of [
@@ -247,8 +251,8 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     ]);
     await chatOn(laptop, "actor", "the laptop chat that acts");
     writeScript(desk.script, [
-      { tag: "show", id: 201, name: "app_open_panel", args: { path: "notes.md" } },
-      { tag: "outside", id: 204, name: "app_open_panel", args: { path: outside } },
+      { tag: "show", id: 201, name: "app_open_panel", args: { path: "notes.md" }, result: { opened: { kind: "file", path: path.join(work, "notes.md") } } },
+      { tag: "outside", id: 204, name: "app_open_panel", args: { path: outside }, result: { opened: { kind: "file", path: outside } } },
       { tag: "flag", id: 202, name: "app_attention", args: { action: "flag", question: "Which colour?", reason: "Cannot go on without it" } },
       { tag: "answer", id: 203, name: "app_send_message", args: { chatId: chats.mine, message: "the desk says umber-wren", mode: "steer", kind: "update" } },
     ]);

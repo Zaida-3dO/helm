@@ -636,7 +636,7 @@ impl Service {
                 }
             }
             "chat" | "chat_removed" | "thread" | "pending" | "refresh" | "message" | "consent"
-            | "sidebar" | "gather_mode" | "attention" | "panel_open"
+            | "sidebar" | "gather_mode" | "attention"
                 if !lock(&self.inner.subs).watchers().is_empty() =>
             {
                 let _ = self.inner.events.send(ev.clone());
@@ -825,9 +825,6 @@ impl Inner {
             // chats reads them again.
             "attention" => lock(&self.subs).list_news("attention"),
             "profiles_changed" => lock(&self.subs).list_news("hello"),
-            // A chat showed the person a file or a page: the PCs that have the chat open show
-            // it too.
-            "panel_open" => lock(&self.subs).chat_event(&chat_id, ev.to_value()),
             "thread" | "pending" | "refresh" | "gather_mode" => {
                 lock(&self.subs).chat_event(&chat_id, ev.to_value())
             }

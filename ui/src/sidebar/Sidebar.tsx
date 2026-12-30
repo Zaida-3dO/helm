@@ -226,7 +226,6 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   useEffect(() => {
     if (!remoteIds.length) {
       setRemoteRefs(new Map());
-      setRemoteAttn({ needsYou: [], flagged: [], asks: [] });
       return;
     }
     let live = true;
@@ -234,6 +233,17 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       .itemLinks(remoteIds)
       .then((r) => live && setRemoteRefs(refsByChat(r.links ?? [])))
       .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devOps, remoteKey]);
+  useEffect(() => {
+    if (!remoteIds.length) {
+      setRemoteAttn({ needsYou: [], flagged: [], asks: [] });
+      return;
+    }
+    let live = true;
     void devOps
       .attention(remoteIds)
       .then((r) => live && setRemoteAttn({ needsYou: r.needsYou ?? [], flagged: r.flagged ?? [], asks: r.asks ?? [] }))

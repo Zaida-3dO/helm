@@ -247,6 +247,14 @@ pub(crate) fn household_message(name: &str, pc: &str, body: &str) -> String {
     )
 }
 
+/// Whether another PC's send was written by a chat, or by an agent through the hub: each comes
+/// already under Helm's own frame. A chat's also carries its kind word.
+fn from_an_agent(text: &str, kind: Option<&str>) -> bool {
+    (kind.is_some() && text.starts_with("[Message from another chat: "))
+        || text.starts_with("[Message from another agent: ")
+        || text.starts_with("[Message from an agent acting for ")
+}
+
 pub struct HostPort {
     dispatcher: Arc<Dispatcher>,
     /// The last few blobs read whole, so the chunks after the first are not read again.
@@ -1250,10 +1258,11 @@ impl ChatPort for HostPort {
             // agent is told which PC the person is at. A page's words are the page's own: the
             // page marker is already inside the text, no PC line goes in front, and the card
             // words travel with it.
-            // A chat on the other PC writing is neither: its words already say who sent them.
-            let peer = kind.is_some() && text.starts_with("[Message from another chat: ");
+            // A chat or an agent writing for the owner is neither: its words already say who sent
+            // them. One in another person's name is still framed as from that person.
+            let framed = from_an_agent(&text, kind.as_deref());
             let (text, origin, page_meta) = match from {
-                _ if peer => (text, SubmissionOrigin::OtherChat, None),
+                None if framed => (text, SubmissionOrigin::OtherChat, None),
                 None => match page {
                     Some(p) => {
                         let title = p.title.unwrap_or_default();
@@ -2565,7 +2574,9 @@ impl ChatPort for HostPort {
 
 #[cfg(test)]
 mod tests {
-    use super::{devtools_ports, household_message, own_pins, typed_on_message, HostPort};
+    use super::{
+        devtools_ports, from_an_agent, household_message, own_pins, typed_on_message, HostPort,
+    };
     use serde_json::{json, Value};
 
     /// A picture too big for one frame keeps its kind, size and mime but loses its bytes and
@@ -2651,6 +2662,27 @@ mod tests {
             "{framed}"
         );
         assert!(framed.ends_with("\n\nhi"), "{framed}");
+        for (text, kind, want) in [
+            (
+                "[Message from another chat: \"A\" (a)]\nx",
+                Some("steer"),
+                true,
+            ),
+            ("[Message from another chat: quoted by hand", None, false),
+            (
+                "[Message from another agent: \"a\" via the Helm hub]\nx",
+                None,
+                true,
+            ),
+            (
+                "[Message from an agent acting for \"Sam\", through the Helm hub]\nx",
+                None,
+                true,
+            ),
+            ("hi", Some("steer"), false),
+        ] {
+            assert_eq!(from_an_agent(text, kind), want, "{text}");
+        }
         let long = "x".repeat(50);
         for (raw, want) in [
             ("Laptop", "Laptop"),

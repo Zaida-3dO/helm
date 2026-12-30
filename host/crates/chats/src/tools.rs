@@ -2807,7 +2807,10 @@ async fn stop_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         remote
             .stop(id.clone())
             .await
-            .map_err(|e| ToolError::refused(e.message))?;
+            .map_err(|e| match e.code.as_str() {
+                "unconfirmed" | "internal" => ToolError::maybe(e.message),
+                _ => ToolError::refused(e.message),
+            })?;
         let end = Instant::now() + Duration::from_secs(10);
         // The copy here hears that the turn ended a moment after the other PC does.
         let mut stopped = false;
