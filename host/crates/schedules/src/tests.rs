@@ -396,12 +396,26 @@ fn a_missing_or_archived_chat_blocks_the_run_and_pauses_the_schedule() {
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].status, RunStatus::Blocked);
     assert_eq!(get(&db, &s.id).state, ScheduleState::Paused);
-    // Gone entirely.
-    let c2 = chat(&db);
-    let s2 = make(&db, &c2, interval(60));
-    sql(&db, "DELETE FROM chats WHERE id = ?1", &[&c2]);
-    let _ = claim(&db, T0 + 4 * MIN);
-    assert_eq!(runs(&db, &s2.id)[0].status, RunStatus::Blocked);
+    // Gone entirely, and gone to another PC: the run says which.
+    for (moved, why) in [
+        (false, "The chat no longer exists."),
+        (true, "The chat moved to another PC."),
+    ] {
+        let c2 = chat(&db);
+        let s2 = make(&db, &c2, interval(60));
+        sql(&db, "DELETE FROM chats WHERE id = ?1", &[&c2]);
+        if moved {
+            sql(
+                &db,
+                "INSERT INTO chat_moves_out VALUES ('m', ?1, 'dev-b', 1)",
+                &[&c2],
+            );
+        }
+        let _ = claim(&db, T0 + 4 * MIN);
+        let run = &runs(&db, &s2.id)[0];
+        assert_eq!(run.status, RunStatus::Blocked);
+        assert_eq!(run.error.as_deref(), Some(why));
+    }
 }
 
 #[test]

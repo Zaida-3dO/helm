@@ -1007,8 +1007,17 @@ fn claim_kind(
         let usable = chat.as_ref().filter(|c| !c.archived);
         let sid = submission_id(&r.id, slot);
         let Some(chat) = usable else {
+            let moved = || {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_moves_out WHERE chat_id = ?1)",
+                    [&r.def.chat_id],
+                    |r| r.get(0),
+                )
+            };
             let why = if chat.is_some() {
                 "The chat is archived."
+            } else if moved()? {
+                "The chat moved to another PC."
             } else {
                 "The chat no longer exists."
             };
