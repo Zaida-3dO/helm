@@ -1574,8 +1574,7 @@ impl ChatVoice {
         let paths = crate::people::voice_paths(&self.profile_dir, &profile.id);
         // Read once per delivery, so a change in Settings applies to the next message.
         let file = voice::load_file(&paths.policy);
-        // The one board setting for every chat that arrives from the hub lives with the speaker
-        // settings (widened there from a speaker-only choice); read it for this profile.
+        // Voice chats follow the board chosen for the speakers; read it for this profile.
         let board = crate::speaker::load_file(
             &crate::speaker::paths(&self.profile_dir, &profile.id).policy,
         )

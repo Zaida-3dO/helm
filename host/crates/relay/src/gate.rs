@@ -56,11 +56,12 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_browser_step", Class::Denied(LOCAL)),
     ("app_browser_step_result", Class::Denied(LOCAL)),
     ("app_cancel_schedule", Class::Denied(SCHEDULES)),
+    ("app_channel_pc", Class::Denied(LOCAL)),
     ("app_chat", Class::Denied(CHANGES)),
     ("app_close_forward", Class::Denied(CHANGES)),
     ("app_computer", Class::Denied(LOCAL)),
     ("app_consent_check", Class::Denied(CONSENT)),
-    ("app_create_chat", Class::Denied(CHANGES)),
+    ("app_create_chat", Class::Allowed),
     ("app_create_feedback", Class::Denied(LOCAL)),
     ("app_create_library_album", Class::Denied(LIBRARY)),
     ("app_create_project", Class::Denied(CHANGES)),
@@ -203,7 +204,17 @@ fn allowed_args(tool: &str) -> &'static [&'static str] {
             "profile",
         ],
         // No includeTools: tool output never leaves the PC through the hub.
-        "app_read_chat" => &["chatId", "beforeMessageId", "limit"],
+        // `messageId` (one message whole) is for the Remote page only: see [`admit_as`].
+        "app_read_chat" => &[
+            "chatId",
+            "beforeMessageId",
+            "aroundMessageId",
+            "messageId",
+            "limit",
+        ],
+        // Only what the person wrote and where it is listed: never a folder, a model, another PC
+        // or how the chat works.
+        "app_create_chat" => &["message", "projectId", "title", "requestKey"],
         "app_list_projects" => &["query"],
         "app_list_attention" => &["all"],
         "app_list_waiting" => &["all"],
@@ -243,10 +254,15 @@ pub const MAX_ANSWER_TEXT: usize = 4000;
 /// Longest option label the Remote page echoes back with an option's number (bytes).
 pub const MAX_LABEL: usize = 400;
 /// The tools only the hub's Remote page may call.
-pub const REMOTE_ONLY: &[&str] = &["app_answer_waiting", "app_list_waiting"];
+pub const REMOTE_ONLY: &[&str] = &["app_answer_waiting", "app_create_chat", "app_list_waiting"];
 /// The tools only the hub itself calls, each with the caller name the hub uses for it. Any other
 /// caller (an agent on the hub's MCP, the household) is refused.
 pub const HUB_ONLY: &[(&str, &str)] = &[("app_make_room_for_speech", "hub-speech")];
+
+/// Longest title of a chat started from the phone (bytes).
+pub const MAX_TITLE: usize = 512;
+/// Longest key a phone gives a request it may send again (bytes).
+pub const MAX_REQUEST_KEY: usize = 64;
 
 /// Refuse a call to one of the hub's own tools from anyone but the hub.
 pub fn check_caller(tool: &str, caller: &str) -> Result<(), String> {
@@ -290,12 +306,12 @@ pub struct Admitted {
 }
 
 /// Check one call from outside Helm. `Err` is the refusal text; nothing has run. The Remote
-/// page's own two tools are refused here, whoever asks.
+/// page's own tools ([`REMOTE_ONLY`]) are refused here, whoever asks.
 pub fn admit(tool: &str, args: &Value) -> Result<Admitted, String> {
     admit_as(tool, args, false)
 }
 
-/// [`admit`] for a call the hub stamped as coming from its Remote page: the page's own two tools
+/// [`admit`] for a call the hub stamped as coming from its Remote page: the page's own tools
 /// get through, and a message it sends is framed as the user's.
 pub fn admit_remote(tool: &str, args: &Value) -> Result<Admitted, String> {
     admit_as(tool, args, true)
@@ -336,11 +352,38 @@ fn admit_as(tool: &str, args: &Value, remote: bool) -> Result<Admitted, String> 
             }
         }
     }
-    if tool == "app_send_message" {
+    if args.get("messageId").is_some() {
+        if !remote {
+            return Err("messageId is only available from the hub's Remote page.".into());
+        }
+        if args.get("messageId").and_then(Value::as_i64).is_none()
+            || args.as_object().is_some_and(|o| o.len() != 2)
+        {
+            return Err("messageId is a message's number, sent with chatId alone.".into());
+        }
+    }
+    if matches!(tool, "app_send_message" | "app_create_chat") {
         let m = s("message").unwrap_or("");
         if m.trim().is_empty() || m.len() > MAX_MESSAGE {
             return Err("message must be 1-16384 bytes and not blank.".into());
         }
+    }
+    if tool == "app_create_chat" {
+        for (k, max) in [
+            ("projectId", 64),
+            ("title", MAX_TITLE),
+            ("requestKey", MAX_REQUEST_KEY),
+        ] {
+            let ok = match args.get(k) {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_str().is_some_and(|v| v.len() <= max),
+            };
+            if !ok {
+                return Err(format!("{k} must be text of at most {max} bytes."));
+            }
+        }
+    }
+    if tool == "app_send_message" {
         // "queue" is a retired value an older phone build may still send; it means the same.
         if !matches!(s("mode"), Some("steer") | Some("queue")) {
             return Err("mode is required: steer.".into());
@@ -499,11 +542,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_vetted_nine_are_allowed() {
+    fn only_the_vetted_ten_are_allowed() {
         assert_eq!(
             allowed_tools(),
             [
                 "app_answer_waiting",
+                "app_create_chat",
                 "app_list_attention",
                 "app_list_chats",
                 "app_list_projects",
@@ -662,10 +706,62 @@ mod tests {
                 base(json!({"index": 0, "label": "a", "value": "Allow"})),
                 false,
             ),
+            // A new chat: the words, where it is listed, its name and the phone's key; nothing
+            // about where it runs or how.
+            (
+                "app_create_chat",
+                json!({"message": "hi", "projectId": "p", "title": "t", "requestKey": "k"}),
+                true,
+            ),
+            ("app_create_chat", json!({"message": " "}), false),
+            ("app_create_chat", json!({"title": "t"}), false),
+            (
+                "app_create_chat",
+                json!({"message": "x".repeat(MAX_MESSAGE + 1)}),
+                false,
+            ),
+            (
+                "app_create_chat",
+                json!({"message": "hi", "title": "t".repeat(513)}),
+                false,
+            ),
+            (
+                "app_create_chat",
+                json!({"message": "hi", "requestKey": 7}),
+                false,
+            ),
+            (
+                "app_create_chat",
+                json!({"message": "hi", "folder": "C:/x"}),
+                false,
+            ),
+            (
+                "app_create_chat",
+                json!({"message": "hi", "model": "opus"}),
+                false,
+            ),
+            (
+                "app_create_chat",
+                json!({"message": "hi", "parentChatId": null}),
+                false,
+            ),
         ];
+        let whole = json!({"chatId": "c", "messageId": 7});
+        assert!(admit_remote("app_read_chat", &whole).is_ok());
+        assert!(admit("app_read_chat", &whole).is_err());
+        assert!(admit(
+            "app_read_chat",
+            &json!({"chatId": "c", "aroundMessageId": 7})
+        )
+        .is_ok());
+        assert!(admit_remote(
+            "app_read_chat",
+            &json!({"chatId": "c", "messageId": 7, "limit": 5})
+        )
+        .is_err());
         for (tool, args, want) in cases {
             assert_eq!(admit_remote(tool, &args).is_ok(), want, "{tool} {args}");
-            // Without the hub's stamp, nobody gets these two: not a plain caller, not the
+            // Without the hub's stamp, nobody gets these: not a plain caller, not the
             // household.
             if REMOTE_ONLY.contains(&tool) {
                 let e = admit(tool, &args).unwrap_err();

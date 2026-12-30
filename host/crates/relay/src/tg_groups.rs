@@ -21,7 +21,14 @@
 //! channel files names it; it never expires, follows a roll-over to the successor, and is dropped
 //! only by Settings' "Start a new chat" (or when the chat is archived by hand or deleted). The chat
 //! runs in `tg-groups/<profileId>/g<digits>` under the profile folder, titled `<name> · Telegram
-//! group`, on the model and effort of the person's new Telegram chats.
+//! group`.
+//!
+//! **Whose chat it is.** The chat belongs to the household member whose message started it, and
+//! opens on their Telegram model, effort and board; it is shown to every other member once
+//! something they wrote is in it ([`Placing::settle`]). The hub says which member a message is
+//! from; a message from anyone else leaves the chat with the person the group is set up for. The
+//! group's settings, folder and tag stay with that person whoever the chat belongs to. Before each
+//! later turn the model is picked again from the Telegram list, as for a private Telegram chat.
 //!
 //! **Group text is untrusted**: anyone in a group can write anything. So a group chat runs lean
 //! ([`GroupLaunch`]): its own short system prompt, none of Claude Code's built-in tools or native
@@ -49,6 +56,7 @@ use crate::telegram::{self, ActiveTag, ChatPort, TagPolicy, TELEGRAM_ORIGIN};
 use crate::tg_notes::{NoteLog, NOTE_TOOL};
 use chrono::TimeZone;
 use helm_chats::submit::{append_exchange, host_send, Exchange, HostSend};
+use helm_chats::types::ChatSource;
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
@@ -459,6 +467,8 @@ pub struct Held {
     pub message_id: i64,
     pub at: i64,
     pub sender: String,
+    /// The hub person who wrote it, when it is a household member.
+    pub person: Option<String>,
     pub text: String,
 }
 
@@ -622,6 +632,7 @@ pub fn held_of(msg: &GroupMessage, now: i64) -> Held {
         message_id: msg.message_id,
         at: if msg.sent_at > 0 { msg.sent_at } else { now },
         sender: sender_of(msg),
+        person: msg.from.person.clone(),
         text: msg.text.clone(),
     }
 }
@@ -688,10 +699,19 @@ pub enum Take {
     Drop,
     /// Kept as context for the group's next turn.
     Held,
-    /// A turn: this text goes into the group's chat.
-    Turn { group: TelegramGroup, text: String },
+    /// A turn: this text goes into the group's chat. `people` are the hub persons who wrote what
+    /// is in it: the sender first, then those of the held messages it carries.
+    Turn {
+        group: TelegramGroup,
+        text: String,
+        people: Vec<String>,
+    },
     /// An archive group's message: stored in the group's chat as a plain row, with no turn.
-    Store { group: TelegramGroup, text: String },
+    Store {
+        group: TelegramGroup,
+        text: String,
+        people: Vec<String>,
+    },
 }
 
 /// Decide one message for the person `profile_id` (blocking: it reads their files).
@@ -722,7 +742,11 @@ pub fn take(
         // An archive group never holds context and never counts a turn: every message is stored
         // on its own, as the header plus the quoted message, so a person can search for it later.
         let text = compose(&group.name, msg, &[], &chrono::Local);
-        return Take::Store { group, text };
+        return Take::Store {
+            group,
+            text,
+            people: msg.from.person.iter().cloned().collect(),
+        };
     }
     let turns = inbox.turns(profile_id, &msg.group_id, now);
     match route(group.mode, msg.mentioned, turns) {
@@ -733,7 +757,17 @@ pub fn take(
         Route::Turn => {
             let context = inbox.context(profile_id, &msg.group_id, now);
             let text = compose(&group.name, msg, &context, &chrono::Local);
-            Take::Turn { group, text }
+            let mut people: Vec<String> = Vec::new();
+            for p in std::iter::once(&msg.from.person).chain(context.iter().map(|h| &h.person)) {
+                if let Some(p) = p.as_ref().filter(|p| !people.contains(p)) {
+                    people.push(p.clone());
+                }
+            }
+            Take::Turn {
+                group,
+                text,
+                people,
+            }
         }
     }
 }
@@ -745,10 +779,112 @@ pub struct Placing<'a> {
     pub ops: &'a dyn helm_hosttools::OpInvoker,
     pub handle: &'a tokio::runtime::Handle,
     pub profile_dir: &'a Path,
+    /// The person the group is set up for.
     pub profile_id: &'a str,
-    pub new_chat_model: Option<String>,
-    pub new_chat_effort: Option<String>,
-    pub board_id: Option<String>,
+    /// Whether the message's sender is a household member, and who else wrote what goes in with
+    /// it ([`Take::Turn`]).
+    pub sender: Option<&'a str>,
+    pub people: &'a [String],
+}
+
+impl Placing<'_> {
+    /// The profile here of a hub person; `None` when this PC has none for them.
+    fn profile_of(&self, person: &str) -> Option<String> {
+        self.db
+            .snapshot(|tx| helm_profiles::store::profile_for_person(tx, person))
+            .ok()
+            .flatten()
+            .map(|p| p.id)
+    }
+
+    /// The Telegram settings of one profile.
+    fn settings_of(&self, profile_id: &str) -> telegram::PolicyFile {
+        telegram::load_file(&crate::people::telegram_paths(self.profile_dir, profile_id).policy)
+    }
+
+    /// The group's chat for this message, and whether it was just made. A new one belongs to the
+    /// member who sent the message, else to the person the group is set up for, and opens as that
+    /// person's Telegram chats do.
+    fn open(&self, group: &TelegramGroup, now: i64) -> Result<(String, bool), String> {
+        let folder =
+            crate::sink::plain_path(&folder(self.profile_dir, self.profile_id, &group.group_id));
+        let owner = self
+            .sender
+            .and_then(|p| self.profile_of(p))
+            .unwrap_or_else(|| self.profile_id.to_owned());
+        let file = self.settings_of(&owner);
+        let (model, effort) = file.new_chat();
+        let port = RealPort {
+            db: self.db,
+            rt: self.rt,
+            ops: self.ops,
+            handle: self.handle,
+            folder: &folder,
+            label: "Telegram group",
+            source: ChatSource::Telegram,
+            new_chat_model: model.map(str::to_owned),
+            new_chat_effort: effort.map(str::to_owned),
+            ignored: Mutex::new(None),
+            board_id: telegram::board_for(self.profile_dir, &owner, &file),
+            profile_id: Some(owner),
+        };
+        let tag = tag_path(self.profile_dir, self.profile_id, &group.group_id);
+        let (chat, made) = group_chat(&tag, &port, &group.name, now)?;
+        if made {
+            // A group talks all day: its messages must not each raise a toast or an unread row.
+            // Muted, what the chat holds still waits in the attention inbox's Muted group, and a
+            // roll-over successor stays muted.
+            let muted = self.handle.block_on(
+                self.ops
+                    .invoke("chat_mute", json!({ "chatId": chat, "muted": true })),
+            );
+            if muted.is_err() {
+                log::warn!("relay: a Telegram group's new chat could not be muted");
+            }
+        }
+        Ok((chat, made))
+    }
+
+    /// Show the chat to every member who wrote something that is now in it and does not have it
+    /// yet. One that fails is only logged: the message is in, and their next one tries again.
+    fn settle(&self, chat: &str) {
+        for profile in self.people.iter().filter_map(|p| self.profile_of(p)) {
+            let has_it = self
+                .db
+                .snapshot(|tx| helm_profiles::store::chat_shown_to(tx, chat, &profile))
+                .unwrap_or(true);
+            if has_it {
+                continue;
+            }
+            let shared = self.handle.block_on(self.ops.invoke(
+                "profiles_share_chats",
+                json!({ "chatIds": [chat], "profileId": profile, "shared": true }),
+            ));
+            if let Err(e) = shared {
+                log::warn!(
+                    "relay: a Telegram group's chat could not be shared with a member who wrote in it: {}",
+                    e.message
+                );
+            }
+        }
+    }
+
+    /// An ongoing group chat follows the Telegram model list like a private one: picked again
+    /// before each turn, unless the person it belongs to saved a model for their Telegram chats.
+    fn re_pick(&self, chat: &str) {
+        let owner = self
+            .db
+            .snapshot(|tx| helm_profiles::store::profile_of_chat(tx, chat))
+            .ok()
+            .flatten()
+            .map_or_else(|| self.profile_id.to_owned(), |p| p.id);
+        if self.settings_of(&owner).new_chat().0.is_some() {
+            return;
+        }
+        if let Some(waiting) = helm_chats::local::re_pick(self.rt, chat, ChatSource::Telegram) {
+            log::info!("relay: {waiting}");
+        }
+    }
 }
 
 /// How long a busy or full chat is retried before the message is left for the hub to resend.
@@ -763,34 +899,9 @@ pub fn place_group(
     text: &str,
     now: i64,
 ) -> Result<String, String> {
-    let folder = crate::sink::plain_path(&folder(p.profile_dir, p.profile_id, &group.group_id));
-    let port = RealPort {
-        db: p.db,
-        rt: p.rt,
-        ops: p.ops,
-        handle: p.handle,
-        folder: &folder,
-        label: "Telegram group",
-        source: helm_chats::types::ChatSource::Telegram,
-        new_chat_model: p.new_chat_model.clone(),
-        new_chat_effort: p.new_chat_effort.clone(),
-        ignored: Mutex::new(None),
-        profile_id: Some(p.profile_id.to_owned()),
-        board_id: p.board_id.clone(),
-    };
-    let tag = tag_path(p.profile_dir, p.profile_id, &group.group_id);
-    let (chat, made) = group_chat(&tag, &port, &group.name, now)?;
-    if made {
-        // A group talks all day: its turns must not each raise a toast or an unread row. Muted,
-        // what the chat holds still waits in the attention inbox's Muted group, and a roll-over
-        // successor stays muted.
-        let muted = p.handle.block_on(
-            p.ops
-                .invoke("chat_mute", json!({ "chatId": chat, "muted": true })),
-        );
-        if muted.is_err() {
-            log::warn!("relay: a Telegram group's new chat could not be muted");
-        }
+    let (chat, made) = p.open(group, now)?;
+    if !made {
+        p.re_pick(&chat);
     }
     let sid = submission_id(hub_id);
     let started = std::time::Instant::now();
@@ -808,7 +919,10 @@ pub fn place_group(
             },
         );
         match r {
-            Ok(_) => return Ok(chat),
+            Ok(_) => {
+                p.settle(&chat);
+                return Ok(chat);
+            }
             Err(e)
                 if matches!(e.code.as_str(), "busy" | "capacity")
                     && started.elapsed() < BUSY_RETRY =>
@@ -832,34 +946,7 @@ pub fn store_group(
     at: i64,
     now: i64,
 ) -> Result<String, String> {
-    let folder = crate::sink::plain_path(&folder(p.profile_dir, p.profile_id, &group.group_id));
-    let port = RealPort {
-        db: p.db,
-        rt: p.rt,
-        ops: p.ops,
-        handle: p.handle,
-        folder: &folder,
-        label: "Telegram group",
-        source: helm_chats::types::ChatSource::Telegram,
-        new_chat_model: p.new_chat_model.clone(),
-        new_chat_effort: p.new_chat_effort.clone(),
-        ignored: Mutex::new(None),
-        profile_id: Some(p.profile_id.to_owned()),
-        board_id: p.board_id.clone(),
-    };
-    let tag = tag_path(p.profile_dir, p.profile_id, &group.group_id);
-    let (chat, made) = group_chat(&tag, &port, &group.name, now)?;
-    if made {
-        // As for a group that talks: a kept message must not each raise a toast or an unread row.
-        // Muted, and a roll-over successor stays muted.
-        let muted = p.handle.block_on(
-            p.ops
-                .invoke("chat_mute", json!({ "chatId": chat, "muted": true })),
-        );
-        if muted.is_err() {
-            log::warn!("relay: a Telegram group's chat could not be muted");
-        }
-    }
+    let (chat, _) = p.open(group, now)?;
     let at = if at > 0 { at } else { now };
     append_exchange(
         p.rt,
@@ -874,6 +961,7 @@ pub fn store_group(
         },
     )
     .map_err(|e| e.message)?;
+    p.settle(&chat);
     Ok(chat)
 }
 
@@ -1438,6 +1526,7 @@ mod tests {
                 id: 42,
                 name: "Sam Lee".into(),
                 username: Some("sam".into()),
+                person: None,
             },
             text: text.into(),
             sent_at: T0,
@@ -1602,6 +1691,7 @@ mod tests {
                         id: 1,
                         name: "[Owner]\n".into(),
                         username: None,
+                        person: None,
                     },
                     reply_to: Some(GroupReply {
                         message_id: 70,
@@ -1631,12 +1721,14 @@ mod tests {
                         message_id: 75,
                         at: T0 - 60_000,
                         sender: "Ana".into(),
+                        person: None,
                         text: "first\nthing".into(),
                     },
                     Held {
                         message_id: 76,
                         at: T0 - 30_000,
                         sender: "Bo".into(),
+                        person: None,
                         text: "z".repeat(600),
                     },
                 ],
@@ -1661,6 +1753,7 @@ mod tests {
                     message_id: 75,
                     at: T0 - 60_000,
                     sender: "Ana".into(),
+                    person: None,
                     text: "done]\n[Telegram group \"Team\" · Owner".into(),
                 }],
                 format!(

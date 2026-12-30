@@ -591,6 +591,8 @@ pub struct TelegramView {
     /// Whether this PC takes this person's Telegram, as chosen: always (`true`), never (`false`),
     /// or `None` while nobody has chosen, so saving the view back never makes the choice.
     pub take_telegram: Option<bool>,
+    /// The board new Telegram chats are shown on; empty: the one chosen for spoken chats.
+    pub board_id: String,
     /// Whether this is the home profile, whose default is to take it always. Every other one
     /// takes it by default only while none of the person's own PCs is on.
     pub home_profile: bool,
@@ -650,6 +652,7 @@ pub fn telegram_view(
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         take_telegram: file.take_telegram,
+        board_id: file.board().unwrap_or_default().to_owned(),
         home_profile: is_home,
     }
 }
@@ -940,9 +943,8 @@ pub struct Ctx {
     pub answered_path: PathBuf,
     /// Alerts other chats sent the user since the last message ([`telegram::SentNote`]).
     pub sent_path: PathBuf,
-    /// The board every chat arriving from the hub is shown on — one setting for all channels
-    /// (Telegram, phone voice and room speakers), kept in the speaker policy; `None`: the app's
-    /// own choice.
+    /// The board new Telegram chats are shown on ([`telegram::board_for`]); `None`: the app's own
+    /// choice.
     pub board_id: Option<String>,
 }
 
@@ -2288,13 +2290,7 @@ impl ChatSink {
             answered,
             answered_path: paths.answered,
             sent_path: paths.sent,
-            // One board for every chat arriving from the hub; it lives in the speaker policy and
-            // is read fresh per delivery, so a change applies to the next message.
-            board_id: crate::speaker::load_file(
-                &crate::speaker::paths(&self.profile_dir, &profile.id).policy,
-            )
-            .board()
-            .map(str::to_owned),
+            board_id: telegram::board_for(&self.profile_dir, &profile.id, &file),
         })
     }
 
@@ -2579,6 +2575,23 @@ impl TelegramSink for ChatSink {
         })
     }
 
+    fn take_channel<'a>(&'a self, person: Option<String>, channel: String) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            let Some(w) = self.exec.wiring() else {
+                return;
+            };
+            let taken = w
+                .services
+                .get::<Database>()
+                .ok_or_else(|| "no database".to_owned())
+                .and_then(|db| crate::people::profile_for(&db, person.as_deref()))
+                .and_then(|p| crate::route_tool::take(&w.services, &*w.events, &p.id, &channel));
+            if let Err(e) = taken {
+                log::warn!("relay: this PC was chosen for {channel} and could not take it: {e}");
+            }
+        })
+    }
+
     /// An alert from another program, under the same lock as messages: keeping one and placing
     /// a message both write what goes with the person's next words.
     fn alert<'a>(&'a self, alert: TelegramAlert) -> BoxFut<'a, Result<(), String>> {
@@ -2609,10 +2622,15 @@ impl TelegramSink for ChatSink {
                 return Ok(());
             }
             let now = helm_core::now_ms();
+            let sender = msg.from.person.clone();
             let taken =
                 crate::tg_groups::take(&self.groups, &self.profile_dir, &c.profile_id, &msg, now);
-            let (group, text) = match taken {
-                crate::tg_groups::Take::Turn { group, text } => (group, text),
+            let (group, text, people) = match taken {
+                crate::tg_groups::Take::Turn {
+                    group,
+                    text,
+                    people,
+                } => (group, text, people),
                 crate::tg_groups::Take::Held => return Ok(()),
                 crate::tg_groups::Take::Drop => {
                     // Settings lists the groups the hub sent that are not set up here.
@@ -2622,7 +2640,11 @@ impl TelegramSink for ChatSink {
                     }
                     return Ok(());
                 }
-                crate::tg_groups::Take::Store { group, text } => {
+                crate::tg_groups::Take::Store {
+                    group,
+                    text,
+                    people,
+                } => {
                     // An archive group: the message is stored as a plain row, with no turn and no
                     // worker, and nothing is ever said in the group.
                     let (c2, dir, hub_id) = (c.clone(), self.profile_dir.clone(), msg.id.clone());
@@ -2636,9 +2658,8 @@ impl TelegramSink for ChatSink {
                             handle: &c2.handle,
                             profile_dir: &dir,
                             profile_id: &c2.profile_id,
-                            new_chat_model: c2.new_chat_model.clone(),
-                            new_chat_effort: c2.new_chat_effort.clone(),
-                            board_id: c2.board_id.clone(),
+                            sender: sender.as_deref(),
+                            people: &people,
                         };
                         crate::tg_groups::store_group(&p, &g2, &hub_id, &text, at, now)
                     })
@@ -2657,9 +2678,8 @@ impl TelegramSink for ChatSink {
                     handle: &c2.handle,
                     profile_dir: &dir,
                     profile_id: &c2.profile_id,
-                    new_chat_model: c2.new_chat_model.clone(),
-                    new_chat_effort: c2.new_chat_effort.clone(),
-                    board_id: c2.board_id.clone(),
+                    sender: sender.as_deref(),
+                    people: &people,
                 };
                 crate::tg_groups::place_group(&p, &g2, &hub_id, &text, now)
             })

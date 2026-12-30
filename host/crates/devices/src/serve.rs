@@ -590,7 +590,11 @@ impl Service {
             self.inner.typed_here(ev);
         }
         match ev.kind.as_str() {
-            "device_changed" | "profiles_changed" => self.announce(),
+            // The last two: a chat changed the switches that say whether this PC takes a person's
+            // Telegram or voice.
+            "device_changed" | "profiles_changed" | "relay_telegram" | "relay_voice" => {
+                self.announce()
+            }
             "preferences" => {
                 let changed = ev
                     .fields

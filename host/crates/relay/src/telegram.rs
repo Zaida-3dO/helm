@@ -92,6 +92,10 @@ pub struct PolicyFile {
     /// the default — the home profile takes it, every other profile starts off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take_telegram: Option<bool>,
+    /// The board new Telegram chats are shown on, group chats included. `None` (or blank): the
+    /// board chosen for the speaker and voice chats, if any, else the app's own choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
 }
 
 impl PolicyFile {
@@ -102,6 +106,29 @@ impl PolicyFile {
         }
         (kept(&self.model), kept(&self.effort))
     }
+
+    /// The board chosen for new Telegram chats, if one is.
+    pub fn board(&self) -> Option<&str> {
+        self.board_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+    }
+}
+
+/// Whether `b` can be a board id: one line, not blank, at most 120 characters.
+pub(crate) fn board_ok(b: &str) -> bool {
+    !b.trim().is_empty() && b.chars().count() <= 120 && !b.chars().any(char::is_control)
+}
+
+/// The board new Telegram chats of `profile_id` are shown on: the one chosen for Telegram, else
+/// the one chosen for the speaker and voice chats. `None`: the app's own choice.
+pub fn board_for(profile_dir: &Path, profile_id: &str, file: &PolicyFile) -> Option<String> {
+    file.board().map(str::to_owned).or_else(|| {
+        crate::speaker::load_file(&crate::speaker::paths(profile_dir, profile_id).policy)
+            .board()
+            .map(str::to_owned)
+    })
 }
 
 fn on() -> bool {
@@ -141,6 +168,7 @@ impl Default for PolicyFile {
             model: None,
             effort: None,
             take_telegram: None,
+            board_id: None,
         }
     }
 }
@@ -156,6 +184,9 @@ impl PolicyFile {
         }
         if !is_hhmm(&self.digest_at) {
             return Err("The digest time must be HH:MM, from 00:00 to 23:59.".into());
+        }
+        if self.board_id.as_deref().is_some_and(|b| !board_ok(b)) {
+            return Err("The board must be a board id, or left unset.".into());
         }
         Ok(TagPolicy {
             max_age_ms: self.max_age_hours * HOUR_MS,
@@ -892,6 +923,7 @@ mod tests {
             take_telegram: Some(false),
             model: Some("model-one".into()),
             effort: Some("medium".into()),
+            board_id: None,
         };
         save_policy(&p, set.clone()).unwrap();
         assert_eq!(load_file(&p), set);

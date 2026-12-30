@@ -264,13 +264,14 @@ fn reply_of(msg: &Value) -> Value {
 }
 
 /// The `telegram_group` frame for one message of group `group`, sent as `id` for `person`;
-/// `ageMinutes` is filled in each time it goes down the line. `None` when the message carries
-/// nothing to pass on.
+/// `ageMinutes` is filled in each time it goes down the line. `sender` is the hub person whose
+/// linked account wrote it, if any. `None` when the message carries nothing to pass on.
 pub fn group_frame(
     id: &str,
     person: i64,
     group: i64,
     msg: &Value,
+    sender: Option<i64>,
     mentioned: bool,
     now: i64,
 ) -> Option<Value> {
@@ -287,6 +288,7 @@ pub fn group_frame(
             "id": from.and_then(|f| f.get("id")).and_then(Value::as_i64),
             "name": display_name(from),
             "username": from.and_then(|f| f.get("username")).and_then(Value::as_str),
+            "personId": sender.map(|p| p.to_string()),
         },
         "text": text,
         "sentAt": msg.get("date").and_then(Value::as_i64).map_or(now, |s| s * 1000),
@@ -481,8 +483,14 @@ impl Groups {
     }
 
     /// A group's update, or `None` when the update is not from a group and the private path takes
-    /// it. A tap in a group, or a message that is not taken, is [`Handled::Ignored`].
-    pub fn on_update(&self, update: &Value, now: i64) -> Option<Handled> {
+    /// it. A tap in a group, or a message that is not taken, is [`Handled::Ignored`]. `who` says
+    /// which hub person a Telegram account is linked to.
+    pub fn on_update(
+        &self,
+        update: &Value,
+        now: i64,
+        who: &dyn Fn(i64) -> Option<i64>,
+    ) -> Option<Handled> {
         let in_group =
             |t: Option<&Value>| matches!(t.and_then(Value::as_str), Some("group" | "supergroup"));
         if let Some(q) = update.get("callback_query") {
@@ -493,10 +501,16 @@ impl Groups {
         if !in_group(msg.pointer("/chat/type")) {
             return None;
         }
-        Some(self.on_message(update, msg, now))
+        Some(self.on_message(update, msg, now, who))
     }
 
-    fn on_message(&self, update: &Value, msg: &Value, now: i64) -> Handled {
+    fn on_message(
+        &self,
+        update: &Value,
+        msg: &Value,
+        now: i64,
+        who: &dyn Fn(i64) -> Option<i64>,
+    ) -> Handled {
         // Before anything else: nothing a bot wrote is taken, this bot's own messages included, so
         // the bot can never answer itself; nor a post made in a chat's name.
         if msg.pointer("/from/is_bot").and_then(Value::as_bool) != Some(false)
@@ -523,7 +537,12 @@ impl Groups {
         }
         let hit = self.identity().is_some_and(|bot| mentioned(msg, &bot));
         let id = uuid::Uuid::new_v4().to_string();
-        let Some(frame) = group_frame(&id, group.cfg.person, group.cfg.id, msg, hit, now) else {
+        let sender = msg
+            .pointer("/from/id")
+            .and_then(Value::as_i64)
+            .and_then(who);
+        let Some(frame) = group_frame(&id, group.cfg.person, group.cfg.id, msg, sender, hit, now)
+        else {
             return Handled::Ignored;
         };
         {

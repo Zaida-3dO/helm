@@ -40,7 +40,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The allowed tools this executor answers itself; the rest go through the host-tool dispatcher.
-const SERVED_HERE: &[&str] = &["app_send_message", "app_list_waiting", "app_answer_waiting"];
+const SERVED_HERE: &[&str] = &[
+    "app_send_message",
+    "app_create_chat",
+    "app_list_waiting",
+    "app_answer_waiting",
+];
 
 /// At most this many messages per outside caller per minute.
 pub const SENDS_PER_MINUTE: usize = 20;
@@ -70,6 +75,7 @@ pub struct AppExecutor {
     sends: Mutex<SendLog>,
     /// Prompts the Remote page answered a moment ago ([`crate::remote`]).
     answered: crate::remote::Answered,
+    started: crate::phone::Started,
 }
 
 pub(crate) fn refused(text: impl Into<String>) -> ToolFailure {
@@ -533,9 +539,20 @@ impl Executor for AppExecutor {
                         .await
                 }
                 // The gate has already refused these for any other caller; this is the second wall.
-                "app_list_waiting" | "app_answer_waiting" if !remote => Err(refused(
-                    "That is only available from the hub's Remote page.",
-                )),
+                "app_list_waiting" | "app_answer_waiting" | "app_create_chat" if !remote => Err(
+                    refused("That is only available from the hub's Remote page."),
+                ),
+                "app_create_chat" => {
+                    crate::phone::create_chat(w, &self.started, person, &call.args).await
+                }
+                "app_read_chat" if remote && call.args.get("messageId").is_some() => {
+                    let of = |k: &str| call.args[k].clone();
+                    crate::phone::whole_message(
+                        w,
+                        of("chatId").as_str().unwrap_or_default(),
+                        of("messageId").as_i64().unwrap_or_default(),
+                    )
+                }
                 "app_list_waiting" => crate::remote::list_waiting(w, person, all),
                 "app_answer_waiting" => {
                     crate::remote::answer(w, &self.answered, &call.args, person).await

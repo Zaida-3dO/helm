@@ -21,7 +21,7 @@
 //! | hub → Helm | `telegram_alert` | `id`, `personId`, `level` (`wake`, `today`, `soon` or `note`), `text`, `topic` (or null), `onto` (the id of an earlier alert this one is about, or null), `sentAt` (ms), `sent` and `messageId`: with `sent` false a `soon` or `note` alert for Helm to keep, answered with `telegram_alert_ack` within a minute or the bot sends it itself; with `sent` true word of a message the bot has sent, which needs no answer. Only a PC whose last `device` frame said `alerts` is sent either (see `alerts.rs`) |
 //! | Helm → hub | `telegram_alert_ack` | `id`, `personId`: Helm keeps the alert `id` |
 //! | hub → Helm | `telegram_stop` | `personId` (optional): stop the running turn of that person's Telegram chat |
-//! | hub → Helm | `telegram_group` | `id`, `personId` (the person the group belongs to), `groupId` (the group's chat id, as text), `groupTitle`, `messageId`, `from` (`id`, `name`, `username` or null), `text` (the text or caption; a file is named by its label line and "(not passed on in groups)"), `sentAt` (ms), `ageMinutes` (null when fresh), `mentioned` (whether it is addressed to the bot), `replyTo` (`messageId`, `from`, `text` cut to 300 characters; or null): a message in a group the hub lists (see `tggroups.rs`). Sent again every 45 s until `telegram_group_ack`, dropped after the queue lifetime |
+//! | hub → Helm | `telegram_group` | `id`, `personId` (the person the group belongs to), `groupId` (the group's chat id, as text), `groupTitle`, `messageId`, `from` (`id`, `name`, `username` or null, `personId`: the hub person whose linked account wrote it, or null), `text` (the text or caption; a file is named by its label line and "(not passed on in groups)"), `sentAt` (ms), `ageMinutes` (null when fresh), `mentioned` (whether it is addressed to the bot), `replyTo` (`messageId`, `from`, `text` cut to 300 characters; or null): a message in a group the hub lists (see `tggroups.rs`). Sent again every 45 s until `telegram_group_ack`, dropped after the queue lifetime |
 //! | hub → Helm | `telegram_answer` | `id`, `index`, `personId` (whose Telegram this is, when the hub knows): the user tapped button `index` (from 0) of the ask `id`. Sent once per ask |
 //! | Helm → hub | `sharing` | `chats`, `transcripts`, `messages` (booleans, absent means false): what the household may do with this machine's chats. Sent on connect and whenever a switch changes; reset to all false when the line drops |
 //! | Helm → hub | `peer` | `id`, `op` (`people`, `list_chats`, `read_chat` or `send_message`), `args` (`personId`, optional `machineId`, and the op's own): a question about the household, answered with `peer_result` (see `peer.rs`) |
@@ -68,8 +68,9 @@
 //! | Helm → hub | `tg_link` / `tg_unlink` / `tg_status` | `id` (answered back on the result), `personId`: the profile asks to link its Telegram to that hub person, to unlink it, or asks whether it is linked. Only honoured for a person this PC acts for; answered with the matching `_result` frame below |
 //! | hub → Helm | `tg_link_result` | `id`, `ok`, `url` (`https://t.me/<bot>?start=<code>`: the person taps it once, which is what proves the Telegram account is theirs), or `ok` false with `error` |
 //! | hub → Helm | `tg_unlink_result` / `tg_status_result` | `id`, `ok`, and for a status `linked` (bool), `telegramId` and `handle` when it is linked; or `ok` false with `error` |
-//! | Helm → hub | `route_pin` | `personId`, `channel` (`telegram`, `voice`, `speaker` or `app`), optional `id` and `clear` (an unpin, back to automatic routing): this PC asks to be the one that receives that person's channel until it picks otherwise; only honoured for a person this PC acts for |
-//! | hub → Helm | `route_pin_result` | `id` (the frame's, if it had one), `ok`, `cleared` (whether it was an unpin) or `error`: whether the pin took |
+//! | Helm → hub | `route_pin` | `personId`, `channel` (`telegram`, `voice`, `speaker` or `app`), optional `id`, `clear` (an unpin, back to automatic routing), `machine` (another of the person's PCs, by name) and `show` (change nothing): this PC asks to be the one that receives that person's channel, or that `machine` is, until it picks otherwise; only honoured for a person this PC acts for. `machine` and `show` need the `route_choose` feature |
+//! | hub → Helm | `route_pin_result` | `id` (the frame's, if it had one), `ok`, `cleared` (whether it was an unpin) or `error`: whether the pin took; and with `ok`, `machines`: the PCs that act for that person, each `name`, `on` (its line is up), `takes` (it says it takes the channel), `pinned` and `now` (the next message goes there) |
+//! | hub → Helm | `channel_take` | `personId`, `channel`: another PC of the household chose this one for that person's channel, and this one said it does not take it: take it from now on |
 //! | Helm → hub | `dev` | `id`, `to` (a device uid), `op`, `args`, `as` (optional list of person ids: the acting person first, then anyone a read may also return): a call for another device, answered with `dev_result` (see `devices.rs`) |
 //! | hub → Helm | `dev_call` | `id` (the hub's), `from` (`{uid, name, personId (the acting person, verified), person, people (all verified entries, acting first), machinePersonId (the sender machine's own person)}`), `op`, `args`: another device's call for this one |
 //! | Helm → hub | `dev_result` | `id` (the `dev_call`'s), `ok`, `result` or `error` (`{code, message}`): the answer to a `dev_call` |
@@ -266,6 +267,10 @@ pub enum Upstream {
         person_id: String,
         channel: String,
         clear: bool,
+        /// Another PC to choose instead of the one asking, by name.
+        machine: Option<String>,
+        /// Change nothing: only answer with how the channel is routed.
+        show: bool,
     },
     /// A profile asked about its own Telegram link: `op` is `link`, `unlink` or `status`, and
     /// `person_id` the person it asks for. Answered by `telegram.rs` down the line that asked,
@@ -609,13 +614,15 @@ pub struct Line {
 type StateHook = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 
 /// The features this line announces on welcome: the index's own, `tg_message` (every hub takes
-/// the frame; one without a bot answers it with why), and `html` when the hub renders Telegram
+/// the frame; one without a bot answers it with why), `route_choose` (a `route_pin` may name
+/// another PC or only ask), and `html` when the hub renders Telegram
 /// text as HTML (a bot is configured and `HUB_TELEGRAM_FORMAT` is `html`).
 /// `crate::index::FEATURES` itself is left alone: the index answers with it too, and neither
 /// `html` nor `tg_message` is an index feature.
 pub fn welcome_features(html: bool) -> Vec<&'static str> {
     let mut features = crate::index::FEATURES.to_vec();
     features.push("tg_message");
+    features.push("route_choose");
     if html {
         features.push("html");
     }
@@ -1362,6 +1369,8 @@ impl Line {
                             person_id,
                             channel,
                             clear: v.get("clear").and_then(Value::as_bool).unwrap_or(false),
+                            machine: s("machine").filter(|m| !m.trim().is_empty()),
+                            show: v.get("show").and_then(Value::as_bool).unwrap_or(false),
                         },
                     ))
                     .is_ok(),
@@ -2612,7 +2621,9 @@ mod tests {
                     id: json!("r7"),
                     person_id: "7".into(),
                     channel: "telegram".into(),
-                    clear: true
+                    clear: true,
+                    machine: None,
+                    show: false
                 }
             )
         );

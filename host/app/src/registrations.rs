@@ -842,6 +842,7 @@ mod host_tool_tests {
             "app_telegram_group_note",
             "app_voice_show",
             "app_stage_settings",
+            "app_channel_pc",
             "app_list_library",
             "app_read_library_item",
             "app_add_library_item",

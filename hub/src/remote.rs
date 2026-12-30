@@ -49,7 +49,12 @@ pub const READS_PER_MINUTE: usize = 240;
 pub const MAX_BODY: usize = 64 * 1024;
 
 /// The calls that change something in Helm; every other tool the page may call is a read.
-const ACTIONS: &[&str] = &["app_send_message", "app_stop_chat", "app_answer_waiting"];
+const ACTIONS: &[&str] = &[
+    "app_send_message",
+    "app_stop_chat",
+    "app_answer_waiting",
+    "app_create_chat",
+];
 
 /// Nothing in the page loads from elsewhere or runs inline, and it cannot be framed.
 const POLICY: &str =
@@ -307,6 +312,7 @@ mod tests {
             ("app_send_message", Kind::Action),
             ("app_stop_chat", Kind::Action),
             ("app_answer_waiting", Kind::Action),
+            ("app_create_chat", Kind::Action),
             ("app_list_chats", Kind::Read),
             ("app_read_chat", Kind::Read),
             ("app_list_waiting", Kind::Read),

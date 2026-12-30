@@ -82,6 +82,8 @@ export interface TelegramSettings {
   model: string | null;
   /** The effort a new Telegram chat starts with; `null`: the same as any other new chat. */
   effort: string | null;
+  /** The board new Telegram chats, groups included, are shown on; blank: the speaker chats' board. */
+  boardId: string;
   /** Whether this PC takes this person's Telegram: always, never, or `null` while nobody has
    *  chosen (see `homeProfile` for what happens then). Saved back as it came. */
   takeTelegram: boolean | null;
@@ -174,8 +176,8 @@ export interface SpeakerSettings {
   /** Whether the saved list is a custom one. Only a custom list is stored: saving other speaker
    * settings must not pin the defaults, or later changes to them would never reach this person. */
   leanToolsCustom: boolean;
-  /** The board every chat arriving from the hub is shown on — room speakers, phone voice and
-   * Telegram alike; blank: the app's own choice. One setting for all three channels. */
+  /** The board new room-speaker and phone-voice chats are shown on, and Telegram's while it has
+   * none of its own; blank: the app's own choice. */
   boardId: string;
   /** The model a quick turn opens its talk's chat with; blank: no quick lane — quick turns open like deep ones. */
   quickModel: string;
@@ -290,7 +292,7 @@ export function hubOps(api: Api) {
       api<LauncherState>('launcher_set', { startAtSignIn }),
     telegram: (s: ChannelScope = {}) => api<TelegramSettings>('relay_telegram_get', scope(s)),
     saveTelegram: (
-      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'gate' | 'digest' | 'digestAt' | 'model' | 'effort' | 'takeTelegram'> & ChannelScope,
+      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'gate' | 'digest' | 'digestAt' | 'model' | 'effort' | 'boardId' | 'takeTelegram'> & ChannelScope,
     ) =>
       api<TelegramSettings>('relay_telegram_save', {
         maxAgeHours: s.maxAgeHours,
@@ -303,6 +305,7 @@ export function hubOps(api: Api) {
         digestAt: s.digestAt,
         model: s.model,
         effort: s.effort,
+        boardId: s.boardId,
         takeTelegram: s.takeTelegram,
         ...scope(s),
       }),

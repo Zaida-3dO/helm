@@ -4345,7 +4345,12 @@ impl Telegram {
     pub async fn on_update(&self, update: &Value, now: i64) -> Handled {
         // A group's update takes the group path and never reaches a person's bridge: a listed
         // group's message goes to its person's Helm, and anything else in a group is dropped.
-        if let Some(done) = self.groups.on_update(update, now) {
+        let who = |sender: i64| {
+            let all = self.all_bridges();
+            let one = all.iter().find(|(_, b)| b.allows(sender));
+            one.map(|(person, _)| *person)
+        };
+        if let Some(done) = self.groups.on_update(update, now, &who) {
             return done;
         }
         if let Some(done) = self.try_link(update).await {

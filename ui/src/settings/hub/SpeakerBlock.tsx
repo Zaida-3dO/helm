@@ -67,10 +67,13 @@ function modelChoices(models: ModelChoice[], saved: string, blank: Choice = LIST
   return out;
 }
 
-/** The app's own choice first, then each board; a saved board the list lacks still shows. */
-function boardChoices(boards: { id: string; name: string }[], saved: string): Choice[] {
+/** What a blank board means for a speaker or voice chat. */
+const APP_BOARD: Choice = { value: '', title: 'App default', subtitle: 'Where any other new chat in this folder is shown' };
+
+/** The blank choice first, then each board; a saved board the list lacks still shows. */
+export function boardChoices(boards: { id: string; name: string }[], saved: string, blank: Choice = APP_BOARD): Choice[] {
   const out: Choice[] = [
-    { value: '', title: 'App default', subtitle: 'Where any other new chat in this folder is shown' },
+    blank,
     ...boards.map((b) => ({ value: b.id, title: b.name || b.id })),
   ];
   if (saved && !out.some((o) => o.value === saved)) out.push({ value: saved, title: saved });
@@ -337,12 +340,12 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       )}
       {speaker && (
         <SettingRow
-          title={<>Board for chats that arrive from the hub <Tooltip text="One board for all three. App default leaves it to the same rules as any other new chat."><IconInfo size={13} /></Tooltip></>}
-          description="Where a new room-speaker, phone-voice or Telegram chat is shown, so what the house talked about with nobody at the screen can be found."
+          title="Project for speaker and voice chats"
+          description="Where new room-speaker and phone-voice chats are listed."
         >
           <Picker
             settings
-            label="Board for new speaker chats"
+            label="Project for speaker and voice chats"
             testId="hub-speaker-board"
             value={speaker.boardId}
             options={boardOptions}

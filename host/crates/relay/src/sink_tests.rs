@@ -538,6 +538,17 @@ impl OpInvoker for FakeOps {
             {
                 Err(ApiError::internal("the mode is out of reach right now"))
             }
+            "profiles_assign_chats" | "profiles_share_chats" => {
+                let chats: Vec<String> = serde_json::from_value(args["chatIds"].clone()).unwrap();
+                let who = args["profileId"].as_str().unwrap_or_default();
+                self.db
+                    .write(|tx| match args["shared"].as_bool() {
+                        Some(on) => helm_profiles::store::share(tx, &chats, who, on),
+                        None => helm_profiles::store::assign(tx, &chats, who),
+                    })
+                    .map(|n| json!({ "chats": n }))
+                    .map_err(|e| ApiError::internal(e.message()))
+            }
             "model_catalogue" => Ok(json!({
                 "models": [{"id": "opus", "name": "Opus"}],
                 "efforts": ["low", "high"],
@@ -2270,6 +2281,7 @@ async fn the_telegram_settings_view_shows_the_saved_model_and_effort() {
         take_telegram: None,
         model: None,
         effort: None,
+        board_id: None,
     };
     for (model, effort, shown) in [
         (
@@ -2421,13 +2433,17 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     let mut services = helm_ipc::Services::new();
     services.insert(e.db.clone());
     services.insert(Arc::new(e.ctx.rt.clone()));
+    services.insert(Arc::new(
+        helm_core::profile::Profile::open(&e.dir.path().join("prof")).unwrap(),
+    ));
     let exec = AppExecutor::default();
     exec.wire(crate::exec::Wiring {
         services: Arc::new(services),
         events: Arc::new(helm_ipc::NullSink),
-        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(
-            helm_hosttools::HostToolRegistry::new(),
-        ))),
+        tools: Arc::new(
+            helm_hosttools::HostTools::new(Arc::new(helm_hosttools::HostToolRegistry::new()))
+                .with_ops(e.ops.clone()),
+        ),
     });
     let call = crate::gate::admit(
         "app_send_message",
@@ -2441,6 +2457,72 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].1, "other_chat", "stored as another agent's message");
     assert!(s[0].4.contains("from remote"));
+
+    // A chat started from the phone is the person's own, framed as their words; the same request
+    // sent again answers with the same chat.
+    e.db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO profiles (id, name, colour, hub_person_id, is_home, created_at)
+             VALUES ('p-sam', 'Sam', '', 'person-s', 0, 0);",
+        )
+    })
+    .unwrap();
+    let start = |key: &str| {
+        let args = json!({"message": "Plan the trip", "title": "Trip", "requestKey": key});
+        crate::gate::admit_remote("app_create_chat", &args).unwrap()
+    };
+    let person = Some("person-s");
+    let first = exec.run("phone", person, start("k1")).await.unwrap();
+    let again = exec.run("phone", person, start("k1")).await.unwrap();
+    let other = exec.run("phone", person, start("k2")).await.unwrap();
+    assert_eq!(first, again);
+    assert_ne!(first["chatId"], other["chatId"]);
+    assert_eq!(first["title"], "Trip");
+    let id = first["chatId"].as_str().unwrap();
+    assert_eq!(first["link"], format!("helm://chats/{id}"));
+    let s = subs(&e.db, id);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(
+        s[0].4
+            .starts_with("[Message from Sam, on the hub's Remote page]"),
+        "{}",
+        s[0].4
+    );
+    assert!(s[0].4.ends_with("Plan the trip"));
+    let theirs =
+        e.db.snapshot(|tx| helm_profiles::store::profile_of_chat(tx, id))
+            .unwrap()
+            .unwrap();
+    assert_eq!(theirs.id, "p-sam");
+    let ops: Vec<String> = e
+        .ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.0.clone())
+        .collect();
+    assert!(!ops.contains(&"chat_mute".to_owned()), "{ops:?}");
+
+    // One long message whole, which a page of the chat cuts short.
+    let long = "word ".repeat(2_000);
+    let row: i64 =
+        e.db.write(|tx| {
+            tx.execute(
+                "INSERT INTO messages (chat_id, source_key, role, text, active, timestamp)
+                 VALUES (?1, 'long', 'assistant', ?2, 1, 5)",
+                rusqlite::params![id, long],
+            )?;
+            Ok::<_, rusqlite::Error>(tx.last_insert_rowid())
+        })
+        .unwrap();
+    let read = |m: i64| {
+        crate::gate::admit_remote("app_read_chat", &json!({"chatId": id, "messageId": m})).unwrap()
+    };
+    let r = exec.run("phone", person, read(row)).await.unwrap();
+    assert_eq!(r["messages"][0]["text"], json!(long));
+    assert_eq!(r["messages"][0]["truncated"], Value::Null);
+    assert!(exec.run("phone", person, read(row + 1)).await.is_err());
 }
 
 /// A chat some other PC runs, as this PC's copy knows it; the stand-in for the watcher answers
@@ -2704,6 +2786,7 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             take_telegram: None,
             model: Some("model-a".into()),
             effort: Some("low".into()),
+            board_id: None,
         },
     )
     .unwrap();
@@ -3312,44 +3395,46 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
     }
 }
 
+/// Local models whose Telegram list picks one that is ready.
+struct Listed;
+impl helm_chats::local::LocalModels for Listed {
+    fn knows(&self, _: &str) -> bool {
+        true
+    }
+    fn source_pick(
+        &self,
+        source: helm_chats::types::ChatSource,
+        _who: helm_core::plan_limits::Who,
+    ) -> Option<(String, Option<String>)> {
+        (source == helm_chats::types::ChatSource::Telegram)
+            .then(|| ("local/strata/everyday".to_owned(), None))
+    }
+    fn server(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<helm_chats::local::LocalServer, String> {
+        Err("off".into())
+    }
+    fn prepare(
+        &self,
+        _: &helm_chats::local::LocalTurn,
+        _: &dyn Fn(&str),
+    ) -> Result<String, String> {
+        Err("off".into())
+    }
+    fn finished(&self, _: &str, _: &str, _: &str) {}
+    fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
+        vec![]
+    }
+}
+
 /// An ongoing Telegram chat follows the Telegram list only when it opened from it: with a model
 /// saved for Telegram chats the chat keeps its model across messages, and with none saved the next
 /// message moves it onto the list's pick.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
-    struct Listed;
-    impl helm_chats::local::LocalModels for Listed {
-        fn knows(&self, _: &str) -> bool {
-            true
-        }
-        fn source_pick(
-            &self,
-            source: helm_chats::types::ChatSource,
-            _who: helm_core::plan_limits::Who,
-        ) -> Option<(String, Option<String>)> {
-            (source == helm_chats::types::ChatSource::Telegram)
-                .then(|| ("local/strata/everyday".to_owned(), None))
-        }
-        fn server(
-            &self,
-            _: &str,
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<helm_chats::local::LocalServer, String> {
-            Err("off".into())
-        }
-        fn prepare(
-            &self,
-            _: &helm_chats::local::LocalTurn,
-            _: &dyn Fn(&str),
-        ) -> Result<String, String> {
-            Err("off".into())
-        }
-        fn finished(&self, _: &str, _: &str, _: &str) {}
-        fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
-            vec![]
-        }
-    }
     // (the model saved for Telegram chats; where the chat is after its second message)
     for (saved, want) in [(Some("opus"), "/opus"), (None, "strata/everyday")] {
         let e = env();
@@ -4615,6 +4700,7 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
         take_telegram: None,
         model: model.map(str::to_owned),
         effort: None,
+        board_id: None,
     };
     telegram::save_policy(
         &crate::people::telegram_paths(&prof, &beta).policy,
@@ -5851,6 +5937,7 @@ fn group_msg(id: &str, group: &str, n: i64, text: &str, mentioned: bool) -> Grou
             id: 42,
             name: "Sam".into(),
             username: None,
+            person: None,
         },
         text: text.into(),
         sent_at: T0,
@@ -6020,4 +6107,145 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
         .collect();
     want.sort_by_key(|a| a["chatId"].as_str().unwrap_or_default().to_owned());
     assert_eq!(muted, want);
+}
+
+/// A group's chat belongs to whoever wrote the message that opened it, with their own Telegram
+/// settings, and is shown to another member once they write in it. Someone the hub does not know
+/// leaves it with the person the group is set up for. The chat then follows the Telegram model
+/// list, unless the person it belongs to saved a model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_chat_is_the_first_writers_and_shared_with_the_next() {
+    use crate::tg_groups::{self, GroupMode, TelegramGroup};
+    let e = env();
+    e.ctx.rt.set_local_models(Arc::new(Listed));
+    let prof = e.dir.path().join("prof");
+    let home = e.ctx.profile_id.clone();
+    e.db.write(|tx| {
+        tx.execute_batch(
+            "UPDATE profiles SET hub_person_id = 'person-h' WHERE is_home = 1;
+             INSERT INTO profiles (id, name, colour, hub_person_id, is_home, created_at)
+             VALUES ('p-sam', 'Sam', '', 'person-s', 0, 0);",
+        )
+    })
+    .unwrap();
+    telegram::save_policy(
+        &crate::people::telegram_paths(&prof, "p-sam").policy,
+        telegram::PolicyFile {
+            model: Some("opus".into()),
+            board_id: Some("b-sam".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sink = wired_sink(&e);
+    sink.attach_ops(e.ops.clone());
+    let ids = ["-501", "-502", "-503", "-504"];
+    let groups = ids.map(|id| TelegramGroup {
+        group_id: id.into(),
+        name: "Team".into(),
+        mode: if id == "-504" {
+            GroupMode::Archive
+        } else {
+            GroupMode::Mention
+        },
+        instructions: String::new(),
+        enabled: true,
+        memory_and_board: false,
+        note_log: None,
+    });
+    tg_groups::save_groups(&tg_groups::groups_path(&prof, &home), &groups).unwrap();
+    let (h, s) = (Some("person-h"), Some("person-s"));
+    // (the group; who writes and whether it is to the bot; whose chat it is, who else has it, and
+    // the model it is on in the end)
+    #[allow(clippy::type_complexity)]
+    let rows: [(&str, &[(Option<&str>, bool)], &str, &[&str], &str); 4] = [
+        // Sam opens it, on the model Sam saved; the other member joins in.
+        (
+            "-501",
+            &[(s, true), (s, true), (h, true)],
+            "p-sam",
+            &[&home],
+            "/opus",
+        ),
+        // A stranger opens it; the words Sam said before without the bot come along.
+        (
+            "-502",
+            &[(s, false), (None, true)],
+            &home,
+            &["p-sam"],
+            "/opus",
+        ),
+        // The home person's own, with no model saved: its second message follows the list.
+        (
+            "-503",
+            &[(h, true), (h, true)],
+            &home,
+            &[],
+            "strata/everyday",
+        ),
+        (
+            "-504",
+            &[(s, false), (h, false)],
+            "p-sam",
+            &[&home],
+            "/opus",
+        ),
+    ];
+    for (group, said, owner, shown, model) in rows {
+        for (n, (who, to_bot)) in said.iter().enumerate() {
+            let n = n as i64 + 1;
+            let mut m = group_msg(&format!("{group}/{n}"), group, n, "hello", *to_bot);
+            m.from.person = who.map(str::to_owned);
+            sink.deliver_group(m).await.unwrap();
+            // The recorder makes the chat with no model: put a new one on Claude.
+            e.db.write(|tx| {
+                tx.execute(
+                    "UPDATE chats SET provider = NULL, model = 'opus' WHERE model IS NULL",
+                    [],
+                )
+            })
+            .unwrap();
+        }
+        let view = tg_groups::view(&e.db, &prof, &home);
+        let chat = &view
+            .chats
+            .iter()
+            .find(|c| c.group_id == group)
+            .unwrap()
+            .chat_id;
+        let (is, on): (String, String) =
+            e.db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT profile_id, COALESCE(provider, '') || '/' || model FROM chats WHERE id = ?1",
+                    [chat],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!((is.as_str(), on.as_str()), (owner, model), "{group}");
+        for p in [home.as_str(), "p-sam"] {
+            let has =
+                e.db.snapshot(|tx| helm_profiles::store::chat_shown_to(tx, chat, p))
+                    .unwrap();
+            assert_eq!(has, p == owner || shown.contains(&p), "{group} for {p}");
+        }
+    }
+    let made: Vec<Value> = e
+        .ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(op, _)| op == "chat_create")
+        .map(|(_, a)| json!([a["model"], a["boardId"]]))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            json!(["opus", "b-sam"]),
+            json!(["local/strata/everyday", null]),
+            json!(["local/strata/everyday", null]),
+            json!(["opus", "b-sam"]),
+        ]
+    );
 }

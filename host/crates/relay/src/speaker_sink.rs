@@ -25,8 +25,8 @@
 //! stored once per record id and acknowledged to the hub once it is stored. Anything the record
 //! says the person still has to act on becomes the chat's attention flag ("needs you"), which is
 //! also what holds the chat open past the talk. A talk's first message, whether a record or a
-//! turn, makes its chat; the one board setting for chats arriving from the hub (phone voice and
-//! Telegram included) is where that chat is shown.
+//! turn, makes its chat; the board chosen for speaker and phone voice chats is where that chat
+//! is shown.
 //!
 //! **When a talk ends.** The hub says a speaker has gone quiet ([`SpeakerSink::talk_closed`]):
 //! that talk's chat is archived, unless something still holds it open — an attention flag, a

@@ -112,8 +112,10 @@ pub mod lean;
 pub mod notify;
 pub mod pair;
 pub mod people;
+mod phone;
 pub mod pref_rules;
 pub mod remote;
+mod route_tool;
 pub mod setup;
 pub mod sink;
 pub mod speakable;
@@ -316,7 +318,8 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
 /// `app_telegram_gate` and `app_telegram_standing` ([`tg_gate`]), `app_telegram_group_send`,
 /// `app_telegram_group_react` and `app_telegram_group_note` ([`tg_groups`], [`tg_notes`]),
-/// `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
+/// `app_voice_show` ([`voice_show`]), `app_stage_settings` ([`setup`]) and `app_channel_pc`
+/// ([`route_tool`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
     tg_gate::register_host_tools(r);
@@ -324,6 +327,7 @@ pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     tg_notes::register_host_tools(r);
     voice_show::register_host_tools(r);
     setup::register_host_tools(r);
+    route_tool::register_host_tools(r);
 }
 
 /// This crate's allow kinds: `protected_settings`, which Helm applies on Approve ([`setup`]).
@@ -554,16 +558,24 @@ fn without_profile(args: &Value) -> Value {
 }
 
 fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
-    let f: telegram::PolicyFile = serde_json::from_value(without_profile(&args)).map_err(|_| {
+    let wanted = without_profile(&args);
+    let mut f: telegram::PolicyFile = serde_json::from_value(wanted.clone()).map_err(|_| {
         ApiError::bad_args(
-            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, digest, digestAt, and optional model and effort.",
+            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, digest, digestAt, and optional model, effort and boardId.",
         )
     })?;
-    f.check().map_err(ApiError::bad_args)?;
     let profile = ctx.services.need::<Profile>()?;
     let pid = channel_profile(ctx, &args)?;
     let paths = people::telegram_paths(&profile.dir, &pid);
-    let took = telegram::load_file(&paths.policy).take_telegram;
+    let before = telegram::load_file(&paths.policy);
+    // A save that does not mention the board (a window from before it existed) leaves it as it
+    // was; a blank board is no board.
+    if wanted.get("boardId").is_none() {
+        f.board_id = before.board_id.clone();
+    }
+    f.board_id = f.board().map(str::to_owned);
+    f.check().map_err(ApiError::bad_args)?;
+    let took = before.take_telegram;
     let takes = f.take_telegram;
     telegram::save_policy(&paths.policy, f)
         .map_err(|_| ApiError::internal("The Telegram limits could not be saved."))?;

@@ -217,7 +217,7 @@ fn as_json(f: &PolicyFile) -> Value {
 /// The policy as a value, or a sentence naming what is wrong with it.
 fn from_json(v: &Value) -> Result<PolicyFile, String> {
     serde_json::from_value(v.clone()).map_err(|e| {
-        format!("Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, and optional model and effort: {e}")
+        format!("Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, and optional model, effort and boardId: {e}")
     })
 }
 
@@ -300,6 +300,7 @@ fn options() -> Value {
             "takeTelegram": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's Telegram. null: the default, on for the home profile, and for the others only while none of that person's own PCs is on. false: never. Each person can change their own."},
             "model": {"type": "string or null", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; null or blank: the app's usual new-chat model", "about": "The model a new Telegram chat opens with."},
             "effort": {"type": "enum", "allowed": helm_chats::catalogue::EFFORTS, "nullable": true, "about": "The effort a new Telegram chat opens with; null: the app's usual new-chat effort."},
+            "boardId": {"type": "string", "nullable": true, "about": "The board new Telegram chats are shown on, group chats included; null: the board chosen for speaker chats, else the app's own choice."},
         },
     })
 }
@@ -327,9 +328,9 @@ impl TelegramPolicy {
                 "{KEY} must be an object with only the fields to change (see options.{KEY}), or null."
             ));
         };
-        // Blank model/effort read as unset, so a chat can clear them the way the page's pickers do.
+        // A blank one reads as unset, so a chat can clear them the way the page's pickers do.
         if let Some(o) = wanted.as_object_mut() {
-            for k in ["model", "effort"] {
+            for k in ["model", "effort", "boardId"] {
                 let blank = o
                     .get(k)
                     .and_then(Value::as_str)
@@ -733,7 +734,7 @@ fn speaker_options() -> Value {
             "takeSpeaker": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's room speakers. null: the default, on for the home profile and off for the others."},
             "previousHours": {"type": "integer", "min": 0, "max": 72, "about": "Whether a talk that just ended may be named to the next one on that speaker (always within half an hour of the close); 0 never names it."},
             "lean": {"type": "boolean", "about": "Lean speaker chats: a thin system prompt (a short persona and the speaker prompt) and only the Home Assistant server and the tool that sends a message to the phone. Applies to chats started after the change."},
-            "boardId": {"type": "string", "nullable": true, "about": "The board a new speaker chat is shown on; unset leaves it to the app."},
+            "boardId": {"type": "string", "nullable": true, "about": "The board new speaker and phone voice chats are shown on, and Telegram chats while the telegram key names none; unset leaves it to the app."},
         },
     })
 }
@@ -1236,6 +1237,7 @@ mod tests {
                 take_telegram: None,
                 model: Some("sonnet".into()),
                 effort: Some("medium".into()),
+                board_id: None,
             },
         )
         .unwrap();

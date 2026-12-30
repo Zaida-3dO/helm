@@ -21,11 +21,11 @@ pub const FORWARDED: &[&str] = &[
     "app_stop_chat",
 ];
 
-/// The two tools only the Remote page may call: what waits for the user, and an answer to it.
-/// They are not offered over MCP (`FORWARDED` and [`tool_list`] stay as they were), so an agent
-/// cannot answer a prompt through the hub; Helm refuses them for any call the hub did not stamp
+/// The tools only the Remote page and the phone app may call: what waits for the user, an answer to
+/// it, and a new chat. They are not offered over MCP (not in `FORWARDED` or [`tool_list`]), so an
+/// agent cannot answer a prompt or start a chat through the hub; Helm refuses them for any call the hub did not stamp
 /// as coming from the page.
-pub const REMOTE_ONLY: &[&str] = &["app_list_waiting", "app_answer_waiting"];
+pub const REMOTE_ONLY: &[&str] = &["app_list_waiting", "app_answer_waiting", "app_create_chat"];
 
 const NOTE: &str = " Runs in Helm on one of the caller's own computers through the hub. When Helm \
     is offline the call answers that nothing was sent or changed.";
@@ -67,6 +67,7 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": obj(json!({
                 "chatId": chat_id,
                 "beforeMessageId": { "type": "integer", "description": "From a previous answer, for older messages." },
+                "aroundMessageId": { "type": "integer", "description": "Centre the page on this message; not together with beforeMessageId." },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
             }), &["chatId"]),
             "annotations": { "readOnlyHint": true }
@@ -109,7 +110,7 @@ pub fn is_forwarded(name: &str) -> bool {
     FORWARDED.contains(&name)
 }
 
-/// Whether the Remote page may call `name`: a forwarded tool, or one of the page's own two.
+/// Whether the Remote page may call `name`: a forwarded tool, or one of the page's own.
 pub fn is_remote_callable(name: &str) -> bool {
     is_forwarded(name) || REMOTE_ONLY.contains(&name)
 }

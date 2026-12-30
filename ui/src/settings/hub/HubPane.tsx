@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { LocalModelInfo, OffServer } from '../../api/types.ts';
 import { hubOps, type HubConnection, type HubConnectionSave, type LineState, type TelegramLink, type TelegramLinkOffer, type TelegramSettings } from '../../api/hub.ts';
+import type { ProjectNode } from '../../api/generated/projects/ProjectNode.ts';
 import { profilesOps, type ProfileSummary } from '../../api/profiles.ts';
 import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
@@ -17,7 +18,7 @@ import { GroupsBlock } from './GroupsBlock.tsx';
 import { HubPairing } from './HubPairing.tsx';
 import { LauncherBlock } from './LauncherBlock.tsx';
 import { PromptsBlock } from './PromptsBlock.tsx';
-import { SpeakerBlock } from './SpeakerBlock.tsx';
+import { boardChoices, SpeakerBlock } from './SpeakerBlock.tsx';
 import { VoiceBlock } from './VoiceBlock.tsx';
 import './hub.css';
 import { IconInfo } from '../../ui/icons.tsx';
@@ -104,6 +105,7 @@ export function HubPane() {
   const [tg, setTg] = useState<TelegramSettings | null>(null);
   const [limits, setLimits] = useState<{ hours: string; ktokens: string } | null>(null);
   const [catalogue, setCatalogue] = useState<Parameters<typeof catalogueChoices>[0] | null>(null);
+  const [boards, setBoards] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The Telegram and Voice sections speak for one profile at a time; every read and save below
@@ -197,6 +199,10 @@ export function HubPane() {
       .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
       .then((c) => live && setCatalogue(c))
       .catch(() => undefined);
+    void shell
+      .api<ProjectNode[]>('project_list', {})
+      .then((p) => live && setBoards(p.filter((x) => x.kind === 'board').map((x) => ({ id: x.id, name: x.name }))))
+      .catch(() => undefined);
     return () => {
       live = false;
       clearInterval(t);
@@ -229,6 +235,10 @@ export function HubPane() {
   const telegramModels = useMemo(
     () => modelChoices(catalogue ? catalogueChoices(catalogue, tg?.model) : [], tg?.model ?? null),
     [catalogue, tg?.model],
+  );
+  const telegramBoards = useMemo(
+    () => boardChoices(boards, tg?.boardId ?? '', { value: '', title: 'Same as speaker chats', subtitle: 'The project chosen for speaker and voice chats below' }),
+    [boards, tg?.boardId],
   );
   const current = people?.find((p) => p.id === profileId);
   const canLink = linkable(current);
@@ -439,6 +449,20 @@ export function HubPane() {
             options={effortChoices(tg.effort)}
             disabled={busy}
             onChange={(v) => saveTelegram({ effort: v || null })}
+          />
+        </SettingRow>
+      )}
+      {tg && (
+        <SettingRow title="Project for Telegram chats" description="Where new Telegram chats are listed, group chats included.">
+          <Picker
+            settings
+            label="Project for Telegram chats"
+            testId="hub-telegram-board"
+            value={tg.boardId}
+            options={telegramBoards}
+            searchable
+            disabled={busy}
+            onChange={(v) => saveTelegram({ boardId: v })}
           />
         </SettingRow>
       )}

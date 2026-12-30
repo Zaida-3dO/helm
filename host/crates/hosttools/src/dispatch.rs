@@ -113,6 +113,11 @@ impl HostTools {
         self.maintenance.clone()
     }
 
+    /// The app's ops, for a crate that acts through them beside its own tools.
+    pub fn ops(&self) -> Option<Arc<dyn crate::registry::OpInvoker>> {
+        self.ops.clone()
+    }
+
     /// Whether tools that act through `api` ops can run.
     pub fn has_ops(&self) -> bool {
         self.ops.is_some()

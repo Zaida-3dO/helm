@@ -45,8 +45,9 @@ pub const USAGE: &str = "  helm-hub person add <name> | person list
   helm-hub pair --person P --machine M [--scopes S] [--acts-for A]
                                        print a one-time pairing code (8 characters, 15 minutes)
 
-  Scopes: memory:ro, memory:rw, relay, app, peer, telegram, voice, speaker, remote (comma
-  separated; telegram, voice, speaker and remote stand alone).
+  Scopes: memory:ro, memory:rw, relay, app, peer, telegram, voice, speaker, remote, alert,
+  phone (comma separated; telegram, voice, speaker, remote, alert and phone stand alone; phone is
+  the phone app's own, and does what voice and remote do).
   Default for a machine: memory:rw,relay,app,peer. A person that does not exist yet is made.
   --acts-for takes people who exist, comma separated; a machine always acts for its own person.
   `client list` shows each acts-for with its source: admin (set here) or device (announced by

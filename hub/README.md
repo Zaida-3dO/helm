@@ -871,17 +871,20 @@ unless the proxy asks for a login.
 | `GET /remote`, `/remote/app.js`, `/remote/app.css` | The page. Open (a browser cannot send a header when it opens a page) and secret-free. Every response carries `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and `X-Frame-Options: DENY`; no CORS; no inline script; chat text is shown as text only |
 | `POST /remote/api/call` | `{"name": "app_list_chats", "args": {...}, "machine": "Desk"?}`. A `remote` token only (401 no or bad token, 403 another scope or a tool the page may not call, 400 a body that is not a call, 413 over 64 KiB, 429 over the allowance with `Retry-After`). Always `200 {"ok", "result"\|"error", "offline"?, "unknown"?, "line", "machines"}` for what Helm says: `line` is whether the chosen line is up, `machines` the person's connected computers |
 
-Only the six Helm tools of the `app` scope and the page's own two (`app_list_waiting`,
-`app_answer_waiting`) can be called. The two are not offered over MCP, so an agent cannot answer a
-prompt through the hub. A call goes down one of the token's **own person's** lines (`machine`
+Only the six Helm tools of the `app` scope and three of this route's own can be called:
+`app_list_waiting`, `app_answer_waiting`, and `app_create_chat` (`message`, with `projectId`, `title`
+and `requestKey` if wanted), which starts a chat of the person's own and answers `{chatId, title,
+link}`; the same `requestKey` within ten minutes answers with the chat already started.
+`app_read_chat` also takes `messageId` here: that one message whole, up to 200 KB. None of these is
+offered over MCP, so an agent can neither answer a prompt nor start a chat through the hub. A call goes down one of the token's **own person's** lines (`machine`
 names one, the page shows a choice when more than one is connected, the default is the most
 recently active), never another person's. The hub stamps each call `"scope": "remote"` on the
-line, and Helm refuses the page's two tools (and the household too) without it, then checks the
+line, and Helm refuses this route's own tools (and the household too) without it, then checks the
 call again on the PC. Line down: "Helm offline, nothing sent or changed." No answer in 60 s: "may
 or may not have run". The log line is the token's machine name, the tool and the time, never the
 arguments or the token.
 
-**Limits.** Per token, 30 calls a minute that change something (a message, a stop, an answer) and
+**Limits.** Per token, 30 calls a minute that change something (a message, a new chat, a stop, an answer) and
 240 reads a minute. The page reads at most a few times every five seconds (the open view every
 tick, the Waiting list every third tick when another view is open), skips a read while the last
 one is still out, and pauses when told to wait, so looking never uses up what an answer needs.

@@ -93,8 +93,8 @@ pub struct PolicyFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lean_tools: Option<Vec<String>>,
     /// The board a new speaker chat is shown on; `None` leaves it to the app (the board over the
-    /// speaker folder, else the default board). One setting for every chat that arrives from the
-    /// hub — phone voice, room speakers and Telegram alike.
+    /// speaker folder, else the default board). Phone voice chats follow it too, and
+    /// Telegram chats while Telegram has no board of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_id: Option<String>,
     /// The model a quick turn opens its talk's chat with; blank: no quick lane, quick turns open
@@ -163,9 +163,11 @@ impl PolicyFile {
         if !PREVIOUS_HOURS.contains(&self.previous_hours) {
             return Err("How long a finished talk may be named must be 0 to 72 hours.".into());
         }
-        if self.board_id.as_deref().is_some_and(|b| {
-            b.trim().is_empty() || b.chars().count() > 120 || b.chars().any(char::is_control)
-        }) {
+        if self
+            .board_id
+            .as_deref()
+            .is_some_and(|b| !crate::telegram::board_ok(b))
+        {
             return Err("The board must be a board id, or left unset.".into());
         }
         if self.lean_prompt.chars().count() > MAX_LEAN_PROMPT_CHARS
@@ -212,8 +214,8 @@ impl PolicyFile {
         Ok(())
     }
 
-    /// The board chats that arrive from the hub are shown on, if one is chosen. One setting for
-    /// every channel: phone voice, room speakers and Telegram alike.
+    /// The board spoken chats are shown on, if one is chosen: room speakers and phone voice, and
+    /// Telegram while it has no board of its own ([`crate::telegram::board_for`]).
     pub fn board(&self) -> Option<&str> {
         self.board_id
             .as_deref()

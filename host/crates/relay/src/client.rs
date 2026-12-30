@@ -204,6 +204,9 @@ pub struct GroupSender {
     pub id: i64,
     pub name: String,
     pub username: Option<String>,
+    /// The hub person whose linked Telegram account wrote it. `None`: nobody the hub knows (or an
+    /// older hub, which does not say).
+    pub person: Option<String>,
 }
 
 /// The message a group message answers, as the hub cut it.
@@ -286,6 +289,11 @@ pub trait TelegramSink: Send + Sync {
     /// acknowledged); a sink that has no groups takes it and does nothing.
     fn deliver_group<'a>(&'a self, _msg: GroupMessage) -> BoxFut<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
+    }
+    /// Another PC of the household chose this one for a person's `channel` (`telegram` or
+    /// `voice`), which it had said it does not take.
+    fn take_channel<'a>(&'a self, _person: Option<String>, _channel: String) -> BoxFut<'a, ()> {
+        Box::pin(async {})
     }
     /// The hub says one of its own services is down and asks the PC to deal with it. A PC that
     /// has no answer for it does nothing.
@@ -1751,15 +1759,16 @@ impl Client {
                 self.handle.resolve_peer(&id, answer);
             }
             // The hub's answers to the Telegram link requests, to a send or reaction in a group,
-            // to a send, edit, pin or delete in a private chat and to uploading a file to
-            // someone's phone; each carries back the id we sent.
+            // to a send, edit, pin or delete in a private chat, to uploading a file to someone's
+            // phone and to choosing the PC for a channel; each carries back the id we sent.
             Some(
                 "tg_link_result"
                 | "tg_status_result"
                 | "tg_unlink_result"
                 | "tg_group_result"
                 | "tg_message_result"
-                | "telegram_file_result",
+                | "telegram_file_result"
+                | "route_pin_result",
             ) => {
                 let Some(id) = s("id") else {
                     return;
@@ -1937,6 +1946,7 @@ impl Client {
                             .unwrap_or(0),
                         name: str_of(from, "name").unwrap_or_default(),
                         username: str_of(from, "username").filter(|u| !u.is_empty()),
+                        person: str_of(from, "personId").filter(|p| !p.trim().is_empty()),
                     },
                     text: s("text").unwrap_or_default(),
                     sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
@@ -1999,6 +2009,13 @@ impl Client {
                 tokio::spawn(async move {
                     sink.service_down(outage).await;
                 });
+            }
+            Some("channel_take") => {
+                let (Ok(person), Some(channel)) = (self.frame_person(&v), s("channel")) else {
+                    return;
+                };
+                let sink = self.sink.clone();
+                tokio::spawn(async move { sink.take_channel(person, channel).await });
             }
             Some("service_up") => {
                 let Some(service) = s("service") else {
@@ -3094,7 +3111,7 @@ mod tests {
         assert_eq!(next(&mut ws).await["type"], "sharing");
         let frame = json!({"type": "telegram_group", "id": "g1", "personId": "person-p",
             "groupId": "-1001", "groupTitle": "Team", "messageId": 77,
-            "from": {"id": 42, "name": "Sam Lee", "username": null},
+            "from": {"id": 42, "name": "Sam Lee", "username": null, "personId": "person-s"},
             "text": "@demo_bot hello", "sentAt": 5, "ageMinutes": null, "mentioned": true,
             "replyTo": {"messageId": 70, "from": "Ana", "text": "earlier"}});
         // Refused by the sink: nothing goes up, so the hub keeps it.
@@ -3121,8 +3138,12 @@ mod tests {
             ("-1001", 77, true)
         );
         assert_eq!(
-            (got.from.name.as_str(), got.from.username.as_deref()),
-            ("Sam Lee", None)
+            (
+                got.from.name.as_str(),
+                got.from.username.as_deref(),
+                got.from.person.as_deref()
+            ),
+            ("Sam Lee", None, Some("person-s"))
         );
         assert_eq!(
             got.reply_to,

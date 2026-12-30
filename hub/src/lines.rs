@@ -47,6 +47,19 @@ const MAX_FILE_UPLOADS: usize = 2;
 /// long enough that a restart or a dropped line does not hand a conversation to another PC.
 const STAND_IN_AFTER_MS: i64 = 2 * 60_000;
 
+/// What a `route_pin` asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RouteWish {
+    /// The PC that asks takes the channel.
+    ThisPc,
+    /// The PC of this name does.
+    Machine(String),
+    /// Automatic routing decides again.
+    Automatic,
+    /// Nothing changes; only the answer is wanted.
+    Show,
+}
+
 #[derive(Clone)]
 struct Slot {
     person_id: i64,
@@ -327,8 +340,16 @@ impl Lines {
                         person_id,
                         channel,
                         clear,
+                        machine,
+                        show,
                     } => {
-                        let frame = lines.on_route_pin(client_id, &id, &person_id, &channel, clear);
+                        let want = match (show, clear, machine) {
+                            (true, ..) => RouteWish::Show,
+                            (_, true, _) => RouteWish::Automatic,
+                            (_, _, Some(name)) => RouteWish::Machine(name),
+                            _ => RouteWish::ThisPc,
+                        };
+                        let frame = lines.on_route_pin(client_id, &id, &person_id, &channel, want);
                         own_line.send(&frame);
                     }
                     // A profile asking about its own Telegram link. Answered on the line that
@@ -692,17 +713,65 @@ impl Lines {
         }
     }
 
-    /// A `route_pin`: the sending PC asks to take a person's channel, or with `clear` to stop
-    /// and fall back to automatic routing. Only a PC that acts for that person may ask, and the
-    /// answer is a `route_pin_result` — silence would leave the PC guessing.
+    /// The PCs that act for `person_id`, as a `route_pin_result` lists them for `channel`: every
+    /// machine that may hold a line, on or not, with the client id of each.
+    fn route_view(&self, person_id: i64, channel: Channel) -> Vec<(i64, String, Value)> {
+        let takers: Vec<i64> = self
+            .candidate_views(person_id, channel)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect();
+        let now = self.route_for(person_id, channel);
+        let (machines, pinned) = {
+            let Ok(reg) = self.registry.lock() else {
+                return Vec::new();
+            };
+            let machines: Vec<(i64, String, String)> = reg
+                .relay_machines()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| c.person_id == person_id || reg.may_act_for(c.id, person_id))
+                .map(|c| {
+                    let shown = c.device_name.clone().unwrap_or_else(|| c.machine.clone());
+                    (c.id, c.machine, shown)
+                })
+                .collect();
+            let pinned = reg.pinned_client(person_id, channel.label()).ok().flatten();
+            (machines, pinned)
+        };
+        machines
+            .into_iter()
+            .map(|(id, machine, shown)| {
+                let line = self.get(id);
+                let row = serde_json::json!({
+                    "name": shown,
+                    "on": line.as_ref().is_some_and(|l| l.is_up()),
+                    "takes": takers.contains(&id),
+                    "pinned": pinned == Some(id),
+                    "now": match (&line, &now) {
+                        (Some(l), Some(n)) => Arc::ptr_eq(l, n),
+                        _ => false,
+                    },
+                });
+                (id, machine, row)
+            })
+            .collect()
+    }
+
+    /// A `route_pin`: the sending PC asks to take a person's channel, that another of their PCs
+    /// takes it, that automatic routing decides again, or only how it is routed now. Only a PC
+    /// that acts for that person may ask, only one that does may be chosen, and the answer is a
+    /// `route_pin_result` — silence would leave the PC guessing. A chosen PC that is on and says it
+    /// does not take the channel is told to (`channel_take`).
     fn on_route_pin(
         &self,
         client_id: i64,
         id: &Value,
         person_id: &str,
         channel: &str,
-        clear: bool,
+        want: RouteWish,
     ) -> Value {
+        let clear = want == RouteWish::Automatic;
         let framed = |outcome: Result<(), &str>| {
             let mut f = serde_json::json!({ "type": "route_pin_result", "ok": outcome.is_ok() });
             if !id.is_null() {
@@ -726,20 +795,62 @@ impl Lines {
             eprintln!("relay: a route_pin was refused: this machine does not act for that person");
             return framed(Err("this PC does not act for that person"));
         }
-        let done = if clear {
-            self.clear_pin(person, channel)
-        } else {
-            self.pin(person, channel, client_id)
+        let chosen = match &want {
+            RouteWish::Show | RouteWish::Automatic => None,
+            RouteWish::ThisPc => Some(client_id),
+            RouteWish::Machine(name) => {
+                let name = name.trim();
+                let found: Vec<i64> = self
+                    .route_view(person, channel)
+                    .into_iter()
+                    .filter(|(_, machine, row)| {
+                        machine.eq_ignore_ascii_case(name)
+                            || row["name"]
+                                .as_str()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                    .map(|(id, ..)| id)
+                    .collect();
+                match found[..] {
+                    [one] => Some(one),
+                    [] => return framed(Err("no PC of that name acts for that person")),
+                    _ => return framed(Err("more than one PC has that name")),
+                }
+            }
+        };
+        let done = match chosen {
+            Some(pc) => self.pin(person, channel, pc),
+            None => !clear || self.clear_pin(person, channel),
         };
         if !done {
             return framed(Err("the hub could not record that"));
         }
         if clear {
             eprintln!("relay: a route_pin for person {person} was cleared");
-        } else {
-            eprintln!("relay: a route_pin now sends person {person} to machine {client_id}");
         }
-        framed(Ok(()))
+        if let Some(pc) = chosen {
+            eprintln!("relay: a route_pin now sends person {person} to machine {pc}");
+            let takes = self
+                .candidate_views(person, channel)
+                .iter()
+                .any(|(id, ..)| *id == pc);
+            if let Some(line) = self
+                .get(pc)
+                .filter(|l| pc != client_id && l.is_up() && !takes)
+            {
+                line.send(&serde_json::json!({
+                    "type": "channel_take", "personId": person.to_string(),
+                    "channel": channel.label(),
+                }));
+            }
+        }
+        let mut answer = framed(Ok(()));
+        answer["machines"] = self
+            .route_view(person, channel)
+            .into_iter()
+            .map(|(_, _, row)| row)
+            .collect();
+        answer
     }
 
     /// The line a person's `channel` messages go down, or `None` when nothing qualifies.
@@ -1659,6 +1770,42 @@ mod tests {
         // With the pin gone, automatic routing decides again: her frames last went up from the
         // laptop, so sticky keeps them there.
         pick(bea, Channel::Telegram, "laptop");
+        // Any of her PCs may be chosen by name from another one, and `show` only tells. One that
+        // is on and does not take the channel is told to.
+        let ask = |id: &str, more: Value| {
+            let mut f = json!({"type": "route_pin", "id": id, "personId": bea.to_string(),
+                               "channel": "telegram"});
+            f.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            assert!(lline.receive(gl, &f.to_string()));
+        };
+        ask("rp4", json!({"machine": "desk"}));
+        let named = wait_frames(&mut rx_l2, "route_pin_result").await.remove(0);
+        assert_eq!(named["ok"], json!(true), "{named}");
+        pick(bea, Channel::Telegram, "desk");
+        ask("rp5", json!({"show": true}));
+        let shown = wait_frames(&mut rx_l2, "route_pin_result").await.remove(0);
+        let pcs = shown["machines"].as_array().unwrap();
+        let desk_row = pcs
+            .iter()
+            .find(|m| m["name"].as_str().unwrap().eq_ignore_ascii_case("desk"))
+            .unwrap();
+        assert_eq!(
+            (
+                &desk_row["on"],
+                &desk_row["pinned"],
+                &desk_row["now"],
+                pcs.len()
+            ),
+            (&json!(true), &json!(true), &json!(true), 2),
+            "{shown}"
+        );
+        ask("rp6", json!({"machine": "attic"}));
+        let unknown = wait_frames(&mut rx_l2, "route_pin_result").await.remove(0);
+        assert_eq!(unknown["ok"], json!(false), "{unknown}");
+        pick(bea, Channel::Telegram, "desk");
+        assert!(lines.clear_pin(bea, Channel::Telegram));
         // A pin refused for another person still gets its answer, not silence.
         assert!(lline.receive(
             gl,

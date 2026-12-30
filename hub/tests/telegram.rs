@@ -3331,7 +3331,8 @@ async fn group_messages_take_their_own_path_and_private_ones_are_unchanged() {
                 "type": "telegram_group", "personId": "0", "groupId": GROUP.to_string(),
                 "groupTitle": "Team room", "messageId": 40, "text": "morning all",
                 "mentioned": false, "replyTo": null, "ageMinutes": null,
-                "from": { "id": STRANGER, "name": "Ana Lee", "username": "ana" },
+                "from": { "id": STRANGER, "name": "Ana Lee", "username": "ana",
+                          "personId": null },
             })),
         ),
         ("the same update again", first, Handled::Duplicate, None),
@@ -3344,7 +3345,10 @@ async fn group_messages_take_their_own_path_and_private_ones_are_unchanged() {
                 json!({ "entities": [{ "type": "mention", "offset": 0, "length": 14 }] }),
             ),
             Handled::Group,
-            Some(json!({ "text": "@helm_test_bot what's up?", "mentioned": true })),
+            Some(
+                json!({ "text": "@helm_test_bot what's up?", "mentioned": true,
+                "from": { "id": OWNER, "name": "Ana Lee", "username": "ana", "personId": "0" } }),
+            ),
         ),
         (
             "a reply to the bot",

@@ -591,6 +591,16 @@ pub fn share(
     Ok(chat_ids.len())
 }
 
+/// Whether a profile already has a chat: it owns it, or the chat is shared with it.
+pub fn chat_shown_to(conn: &Connection, chat_id: &str, profile_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM chats WHERE id = ?1 AND profile_id = ?2)
+             OR EXISTS (SELECT 1 FROM chat_shares WHERE chat_id = ?1 AND profile_id = ?2)",
+        params![chat_id, profile_id],
+        |r| r.get(0),
+    )
+}
+
 /// The ids of the chats a profile shows: those it owns, those shared with it, and for the home
 /// profile any chat still without an owner. The sidebar's filter.
 pub fn chat_ids_for(conn: &Connection, profile_id: &str) -> Result<Vec<String>, ProfileError> {

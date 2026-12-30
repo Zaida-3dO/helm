@@ -238,10 +238,6 @@ async fn only_the_vetted_tools_are_called_and_bad_requests_send_nothing() {
             StatusCode::FORBIDDEN,
         ),
         (call_body("app_mcp_call", json!({})), StatusCode::FORBIDDEN),
-        (
-            call_body("app_create_chat", json!({})),
-            StatusCode::FORBIDDEN,
-        ),
         (call_body("memory_search", json!({})), StatusCode::FORBIDDEN),
         // Not a call at all.
         ("not json".into(), StatusCode::BAD_REQUEST),
@@ -281,6 +277,7 @@ async fn with_no_computer_connected_every_allowed_tool_says_nothing_was_sent() {
         "app_stop_chat",
         "app_list_waiting",
         "app_answer_waiting",
+        "app_create_chat",
     ] {
         let (status, _, text) = send(&h.app, api(Some(&phone), &call_body(name, json!({})))).await;
         assert_eq!(status, StatusCode::OK, "{name}");
