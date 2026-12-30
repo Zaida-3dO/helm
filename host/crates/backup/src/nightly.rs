@@ -193,7 +193,9 @@ fn copy(db_path: &Path, profile: &Path, root: &Path, now: i64) -> Result<(), Bac
 
 /// One look: make the night's copy if it is due. `since` is when the night began.
 fn tick(db: &Database, profile: &Path, db_path: &Path, now: i64, since: i64, notify: &Notify) {
-    if !enabled(db) {
+    // A restore waits for the next start with nothing but the path of its copy, and that copy may
+    // be the oldest here: the next night's copy would delete it.
+    if !enabled(db) || crate::restore::pending_archive(profile).is_some() {
         return;
     }
     let Some(root) = chosen_folder(db).or_else(|| default_root(profile)) else {
@@ -304,6 +306,13 @@ mod tests {
         assert_eq!(copies(), 2);
         run(DAY_MS + 5, DAY_MS);
         assert_eq!(copies(), 2, "one a night");
+        // A restore that waits for the next start holds the night's copy back: no copy is deleted.
+        let waiting = profile.path().join(crate::restore::PENDING_FILE);
+        std::fs::write(&waiting, r#"{"archiveDir":"C:\\copies\\oldest"}"#).unwrap();
+        assert!(crate::restore::pending_archive(profile.path()).is_some());
+        run(2 * DAY_MS, 2 * DAY_MS);
+        assert_eq!(copies(), 2);
+        std::fs::remove_file(&waiting).unwrap();
         // Nights the PC was off for are made up by one copy.
         for night in 2..=6 {
             run(night * 7 * DAY_MS, night * 7 * DAY_MS);

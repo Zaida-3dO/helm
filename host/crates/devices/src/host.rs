@@ -521,7 +521,10 @@ impl HostPort {
         };
         let roots = helm_panel::ops::private_roots(self.dispatcher.ctx());
         match helm_panel::viewer::admit(raw, &roots) {
-            Ok(p) if self.was_shown(chat_id, &p) && Self::not_secret(&p).is_ok() => Ok(p),
+            // The real file is judged too: its path may hold a short name of a credential file.
+            Ok(p) if self.was_shown(chat_id, &p) && secrets::admit_outbound_file(&p).is_ok() => {
+                Ok(p)
+            }
             _ => Err(refused),
         }
     }

@@ -1300,9 +1300,20 @@ async fn devices_computer(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     if device == mirror.inner.self_uid {
         return Ok(Value::Null);
     }
+    if a.args["action"] == "type"
+        && a.args["text"].as_str().map_or(0, |t| t.chars().count()) > FAR_TEXT
+    {
+        return Err(ApiError::bad_args(format!(
+            "Nothing was typed. On another PC send at most {FAR_TEXT} characters in one call: type the text in pieces, one call after the other."
+        )));
+    }
     let person = acting_person_here(&ctx)?;
     mirror.computer(&device, person, a.args).await
 }
+
+/// The most typed on another PC in one call. At the slowest pace it is done before the link gives
+/// up on the answer, so no text is reported as uncertain while it is still being typed.
+const FAR_TEXT: usize = 800;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

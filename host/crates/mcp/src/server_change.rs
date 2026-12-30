@@ -562,7 +562,13 @@ const SECRET_NAMES: [&str; 12] = [
     "TOKEN", "KEY", "SECRET", "PASS", "PWD", "AUTH", "COOKIE", "CRED", "SESSION", "PRIVATE",
     "WEBHOOK", "DSN",
 ];
-/// A run of letters and digits this long reads as a key, whatever the variable is called.
+/// Names that say so only as a whole word: `PIN`, not `PINNED`.
+const SECRET_WORDS: [&str; 5] = ["LOGIN", "JWT", "OTP", "PIN", "PW"];
+/// Letters and digits mixed at this length read as a password, whatever the variable is called.
+const MIXED_RUN: usize = 8;
+/// Letters alone need to be longer than an ordinary word.
+const LETTER_RUN: usize = 16;
+/// A run this long of letters and digits, `-_+=` among them, is a key wherever it stands.
 const KEY_RUN: usize = 20;
 /// The longest value a card shows.
 const PLAIN_VALUE_CHARS: usize = 200;
@@ -571,18 +577,28 @@ const PLAIN_VALUE_CHARS: usize = 200;
 /// a card may store and show it. Any doubt says no.
 fn plain_setting(name: &str, value: &str) -> bool {
     let name = name.to_ascii_uppercase();
-    let key_like = |run: &str| {
-        run.len() >= KEY_RUN
-            && run.bytes().any(|b| b.is_ascii_digit())
-            && run.bytes().any(|b| b.is_ascii_alphabetic())
+    let has_letter = |run: &str| run.bytes().any(|b| b.is_ascii_alphabetic());
+    let mixed = |run: &str| has_letter(run) && run.bytes().any(|b| b.is_ascii_digit());
+    let key_like = |item: &str| {
+        item.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
+            .any(|run| run.len() >= KEY_RUN && mixed(run))
+            // In a name with a dot (a site, a file) long and mixed words are ordinary.
+            || (!item.contains('.')
+                && item.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
+                    (run.len() >= LETTER_RUN && has_letter(run))
+                        || (run.len() >= MIXED_RUN && mixed(run))
+                }))
     };
     !SECRET_NAMES.iter().any(|w| name.contains(w))
+        && !name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| SECRET_WORDS.contains(&w))
         && value.chars().count() <= PLAIN_VALUE_CHARS
         && plain(value, "The value").is_ok()
         && !value.contains('@')
         && !helm_core::secrets::looks_like_secret(value)
         && !value
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
+            .split(|c: char| c.is_whitespace() || ",;/\\".contains(c))
             .any(key_like)
 }
 

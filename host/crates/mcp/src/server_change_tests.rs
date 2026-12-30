@@ -303,7 +303,15 @@ fn a_change_the_user_approves_is_saved_as_the_card_showed_it() {
         ("TZ", "Europe/London", true),
         ("LOG_DIR", "C:\\tools\\logs", true),
         ("API_KEY", "abc", false),
+        ("REGION", "us-east-1", true),
+        (
+            "SITES",
+            "thelongnamedshop24.example,news.example:8080",
+            true,
+        ),
         ("REGION", "a1b2c3d4e5f6a7b8c9d0e1f2", false),
+        ("ADMIN", "hunter22", false),
+        ("DB_LOGIN", "sam", false),
         ("SERVICE_URL", "https://user:hunter22@host.example", false),
     ] {
         let args = json!({"revision": e.revision(), "askUser": true, "reason": "x",

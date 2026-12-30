@@ -544,6 +544,14 @@ fn prune(dir: &Path) {
     }
 }
 
+/// Once the other PC has said the call runs, nothing it or the link says later means it did not.
+fn after_start(mut answer: Value) -> Value {
+    if let Some(why) = answer.get_mut("unavailable").map(Value::take) {
+        answer = json!({ "failed": why });
+    }
+    answer
+}
+
 /// [`TOOL`]: `{tool, arguments, pc?, device?}`. Answers `{local: true}` when the call belongs on
 /// this PC, else `{pc: {uid, name}, …}` with `result`, `unavailable` (nothing ran) or `failed`.
 async fn far(ctx: ToolCtx, a: Value) -> ToolResult {
@@ -578,11 +586,15 @@ async fn far(ctx: ToolCtx, a: Value) -> ToolResult {
         }
     }
     let until = Instant::now() + PATIENCE;
+    let mut started: Option<Value> = None;
     loop {
         // The op fails only before it sends anything: no such PC, no hub.
         let out = match ctx.op("devices_browser", ask.clone()).await {
             Ok(out) => out,
             Err(e) => {
+                if let Some(pc) = started {
+                    return Ok(json!({ "pc": pc, "failed": e.public }));
+                }
                 let name = named.unwrap_or("the other PC");
                 return Ok(json!({ "pc": { "name": name }, "unavailable": e.public }));
             }
@@ -598,7 +610,11 @@ async fn far(ctx: ToolCtx, a: Value) -> ToolResult {
             }
             ask["device"] = pc["uid"].clone();
             ask["args"] = json!({ "wait": id });
+            started = Some(pc);
             continue;
+        }
+        if started.is_some() {
+            answer = after_start(answer);
         }
         if let Some(mut result) = answer.get_mut("result").map(Value::take) {
             let dir = std::env::temp_dir().join("helm-browser");
@@ -645,6 +661,16 @@ pub(crate) fn register_host_tools(r: &mut HostToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_that_began_there_is_never_reported_as_not_run() {
+        assert_eq!(
+            after_start(json!({"unavailable": "It went offline."})),
+            json!({"failed": "It went offline."})
+        );
+        let done = json!({"result": {"content": []}});
+        assert_eq!(after_start(done.clone()), done);
+    }
 
     #[test]
     fn only_files_of_the_browser_folder_cross_and_arrive_under_new_names() {
