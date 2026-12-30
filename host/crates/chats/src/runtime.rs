@@ -1143,6 +1143,7 @@ impl ChatRuntime {
                             let _ = enqueue(&h.tx, Cmd::Unstick { auto: true });
                         }
                     }
+                    crate::submit::hand_over_missed(&rt, old);
                 }
                 crate::attention::publish(&sh);
                 crate::triage::pass(&sh);

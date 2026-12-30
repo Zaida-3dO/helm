@@ -740,6 +740,15 @@ fn hold_for(
     })
 }
 
+/// SQL: the saved message `s` of chat `c` is not one a chat that has failed keeps back. A chat
+/// waiting for its next try keeps every message to that, and one left to the person keeps what it
+/// had already tried. Nothing hands such a message over for the card, so it does not go first
+/// either.
+const NOT_KEPT_BY_FAILURE_SQL: &str = "NOT (c.status = 'interrupted' AND EXISTS(
+         SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id
+         AND (f.state = 'retrying'
+              OR (f.state IN ('left', 'known') AND f.last_at >= s.created_at))))";
+
 /// How long an automatic send waiting for the card goes first: past this, a send to the busy
 /// model no longer waits behind it, so one that is stuck for another reason never holds the
 /// loaded model's chats back for good.
@@ -752,7 +761,7 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
     let rows: Vec<(String, String, String)> = rt
         .db()
         .snapshot(|tx| {
-            let mut st = tx.prepare(
+            let mut st = tx.prepare(&format!(
                 "SELECT c.id, c.title, COALESCE(m.origin, '') FROM submissions s
                  JOIN chats c ON c.id = s.chat_id
                  LEFT JOIN submission_meta m ON m.submission_id = s.id
@@ -760,8 +769,9 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
                    AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
                    AND c.status NOT IN ('starting', 'running', 'stopping')
                    AND s.created_at < ?4 AND s.created_at >= ?5
-                 ORDER BY s.created_at, s.rowid",
-            )?;
+                   AND {NOT_KEPT_BY_FAILURE_SQL}
+                 ORDER BY s.created_at, s.rowid"
+            ))?;
             let rows = st.query_map(
                 params![
                     chat_id,
@@ -797,6 +807,28 @@ pub(crate) fn turn_ended_on_card(rt: &ChatRuntime) -> usize {
     flush(rt, true)
 }
 
+/// The maintenance tick: an automatic send to a chat on a local model that has been saved since
+/// before `before` missed its hand-over (no turn, hold or picture ended since it was held, as
+/// after a restart), so what waits for the card is handed over now.
+pub(crate) fn hand_over_missed(rt: &ChatRuntime, before: i64) {
+    if rt.local_models().is_none() {
+        return;
+    }
+    let missed = rt.db().snapshot(|tx| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM submissions s JOIN chats c ON c.id = s.chat_id
+             WHERE s.state = 'saved' AND c.archived = 0 AND s.created_at <= ?1
+               AND COALESCE(c.provider, '') NOT IN ('', ?2)
+               AND c.status NOT IN ('starting', 'running', 'stopping'))",
+            params![before, crate::local::PICTURE_PROVIDER],
+            |r| r.get::<_, bool>(0),
+        )
+    });
+    if missed.unwrap_or(false) {
+        turn_ended_on_card(rt);
+    }
+}
+
 fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
     if gpu_hold_on(rt) {
         return 0;
@@ -811,7 +843,7 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
         // waiting for a hand-over anyway, so it goes too. Not what a chat that just failed has
         // tried already: that keeps to its own waits, or two chats failing on one server would
         // start each other again without end.
-        let mut st = tx.prepare(
+        let mut st = tx.prepare(&format!(
             "SELECT s.chat_id, s.id, COALESCE(m.origin, ''), s.created_at,
                     COALESCE(c.provider, ''), c.status
              FROM submissions s
@@ -819,12 +851,9 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
              LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
                AND COALESCE(c.provider, '') <> ''
-               AND NOT (c.status = 'interrupted' AND EXISTS(
-                   SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id
-                   AND (f.state = 'retrying'
-                        OR (f.state IN ('left', 'known') AND f.last_at >= s.created_at))))
-             ORDER BY s.created_at, s.rowid",
-        )?;
+               AND {NOT_KEPT_BY_FAILURE_SQL}
+             ORDER BY s.created_at, s.rowid"
+        ))?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get(0)?,

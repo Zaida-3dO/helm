@@ -1439,8 +1439,29 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(h.state("tried"), "saved", "{state}");
     }
-    h.db.write(waits_on("sent-since", 300)).unwrap();
-    crate::submit::flush_held(&h.rt);
+    // What nothing will hand over does not go first: a chat on another server is not held by it.
+    let recent = helm_core::now_ms();
+    h.db.write(|tx| {
+        tx.execute(
+            "DELETE FROM submissions WHERE state = 'saved' AND id <> 'tried'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE submissions SET created_at = ?1 WHERE id = 'tried'",
+            [recent - 2000],
+        )?;
+        tx.execute(
+            "UPDATE chat_failures SET last_at = ?1 WHERE chat_id = ?2",
+            rusqlite::params![recent - 1000, failed],
+        )
+    })
+    .unwrap();
+    let other = make(&h, "local/strata/everyday").await;
+    assert!(send(&h, &other, "not-behind", SubmissionOrigin::Schedule, None).delivered);
+    // A message sent since the failure that no ending turn or hold hands over (as after a
+    // restart) goes at the maintenance tick.
+    h.db.write(waits_on("sent-since", recent - 500)).unwrap();
+    tokio::time::advance(Duration::from_secs(20)).await;
     h.until("the later message goes", |h| {
         h.state("sent-since") != "saved" || h.state("tried") != "saved"
     })
@@ -1514,4 +1535,63 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
     );
     old.exit().await;
     fresh.exit().await;
+}
+
+/// A message to a local chat that no turn, hold or picture will ever hand over (as after a
+/// restart, with the chat left to the person) goes at the maintenance tick.
+#[tokio::test(start_paused = true)]
+async fn a_held_message_nothing_else_hands_over_goes_at_the_tick() {
+    let h = harness();
+    use crate::submit::{insert_submission, NewSubmission};
+    use crate::types::{SubmissionMode, SubmissionOrigin, SubmissionState};
+    h.rt.set_local_models(Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("alpha-model".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
+        queue: Mutex::new(None),
+    }));
+    let made = h
+        .call(
+            "chat_create",
+            json!({"cwd": h.work.to_string_lossy(), "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap();
+    let chat = made["id"].as_str().unwrap().to_owned();
+    h.db.write(|tx| {
+        tx.execute(
+            "UPDATE chats SET status = 'interrupted' WHERE id = ?1",
+            [&chat],
+        )?;
+        tx.execute(
+            "INSERT INTO chat_failures(chat_id, kind, error, began_at, last_at, state)
+             VALUES (?1, 'local-server', 'busy', 200, 200, 'left')",
+            [&chat],
+        )?;
+        insert_submission(
+            tx,
+            &NewSubmission {
+                id: "left-behind",
+                chat_id: &chat,
+                text: "a message for the local model",
+                mode: SubmissionMode::Prompt,
+                state: SubmissionState::Saved,
+                origin: SubmissionOrigin::Telegram,
+                priority: None,
+                kind: None,
+                now: 300,
+            },
+        )
+    })
+    .unwrap();
+    h.until("the tick hands it over", |h| {
+        h.state("left-behind") != "saved"
+    })
+    .await;
 }
