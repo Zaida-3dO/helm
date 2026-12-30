@@ -7,12 +7,16 @@
 // A call that saves something for later chats takes the host longer: it first answers `waitMs`, how
 // long the hook should wait for the real answer.
 //
-// No answer in time: the call is let through and a line is logged — rule notes only inform, they
-// never hold work up. A note counts as shown only when the worker confirms it with `rules_shown`;
-// an unacknowledged answer may come again on a later call.
+// For a shell call the line also carries the commands it runs, parsed into words, so a rule can
+// name a command exactly.
+//
+// No answer in time: the call is let through and a line is logged — a rule is a guard, not a wall,
+// and a host that is slow or gone never holds work up. A note counts as shown only when the worker
+// confirms it with `rules_shown`; an unacknowledged answer may come again on a later call.
 
 import { randomUUID } from "node:crypto";
 import type { Json } from "../../protocol/types.ts";
+import { callWords } from "./killbyname.ts";
 
 /** The callback id the worker registers for rule notes. */
 export const RULE_NOTES_HOOK_ID = "helm-rule-notes";
@@ -21,6 +25,8 @@ export const RULE_NOTE_TIMEOUT_MS = 1_500;
 const MAX_WAIT_MS = 45_000;
 /** Inputs past this size go as their path fields only, so a big Write or Edit still matches its folder. */
 const MAX_INPUT_CHARS = 64 * 1024;
+/** The tools whose `command` is a shell line. */
+const COMMAND_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
 
 export interface RuleNoteOptions {
   emit: (line: Json) => void;
@@ -91,6 +97,10 @@ export class RuleNotes {
     if (call.cwd) line.cwd = call.cwd;
     if (call.root) line.root = call.root;
     if (call.agentId) line.agentId = call.agentId;
+    const command = call.input?.command;
+    if (COMMAND_TOOLS.has(call.tool) && typeof command === "string" && command.length <= MAX_INPUT_CHARS) {
+      line.words = callWords(command, call.tool === "PowerShell");
+    }
     let waited = this.o.timeoutMs;
     const verdict = await new Promise<Json | undefined>((resolve) => {
       const gaveUp = () => {
@@ -119,7 +129,8 @@ export class RuleNotes {
     const row = typeof verdict.row === "string" ? verdict.row : "";
     if (typeof verdict.stop === "string" && verdict.stop) {
       if (row) this.o.emit({ type: "rule_stopped", text: row });
-      // A one-time refusal, already spent on the host side for this context.
+      // A rule's refusal: a one-time hold, already spent on the host side for this context, or a
+      // block that comes again.
       return deny(verdict.stop);
     }
     const text = typeof verdict.context === "string" ? verdict.context : "";

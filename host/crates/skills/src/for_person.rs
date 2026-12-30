@@ -86,6 +86,8 @@ struct RuleChange {
     always: Option<bool>,
     #[serde(default)]
     helpers: Option<bool>,
+    #[serde(default)]
+    off: Option<bool>,
     /// The rule this one rewrites (`rules/<file>.md`), with its title and revision as read.
     replace: Option<Replaced>,
     /// The trigger to write: `Some` replaces every trigger key (empty clears them), `None`
@@ -332,6 +334,7 @@ pub(crate) fn save_rule(
             text,
             always: marks.always,
             helpers: marks.helpers,
+            off: marks.off,
             replace: replace.map(|(r, _)| r),
             when,
         }),
@@ -704,6 +707,7 @@ fn apply_staged(
                 rules::Marks {
                     always: r.always,
                     helpers: r.helpers,
+                    off: r.off,
                 },
                 r.when.as_ref(),
                 rules::MAX_AGENT_RULE_TEXT,

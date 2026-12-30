@@ -205,14 +205,27 @@ pub struct Resolved {
     pub shared_memory: bool,
 }
 
-/// The matcher for one chat's layers: every `tools:` glob of a rule with a moment trigger, plus
-/// the tools that carry `commands:` (shells) or look at paths (`folders`/`hosts` rules), plus the
+/// What every chat's matcher names: the shells and the tools that change a file, so a command or
+/// edit rule added later reaches a chat that is already running.
+const ALWAYS_ASKED: [&str; 7] = [
+    "Bash",
+    "PowerShell",
+    "Monitor",
+    "Write",
+    "Edit",
+    "MultiEdit",
+    "NotebookEdit",
+];
+
+/// The matcher for one chat's layers: the shells and file-changing tools, every `tools:` glob of a
+/// rule with a moment trigger, the tools that look at paths for `folders`/`hosts` rules, and the
 /// tools that save an entry, which is looked at first ([`crate::judge`]).
 fn build_rule_matcher(layers: &[(&Path, &str)]) -> String {
     let mut alts: BTreeSet<String> = crate::judge::SAVE_TOOLS
         .iter()
         .map(|t| triggers::glob_to_regex(t))
         .collect();
+    alts.extend(ALWAYS_ASKED.map(str::to_owned));
     for (root, layer_key) in layers {
         for r in load_rules(root, layer_key) {
             let w = &r.front.when;
@@ -225,25 +238,9 @@ fn build_rule_matcher(layers: &[(&Path, &str)]) -> String {
                     alts.insert(re);
                 }
             }
-            // Commands only arrive through a shell; paths only through the file tools.
-            if !w.commands.is_empty() {
-                alts.extend(["Bash", "PowerShell", "Monitor"].map(str::to_owned));
-            }
+            // Paths only arrive through the file tools and the shells.
             if !w.folders.is_empty() || !w.hosts.is_empty() {
-                alts.extend(
-                    [
-                        "Read",
-                        "Write",
-                        "Edit",
-                        "MultiEdit",
-                        "NotebookEdit",
-                        "Glob",
-                        "Grep",
-                        "Bash",
-                        "PowerShell",
-                    ]
-                    .map(str::to_owned),
-                );
+                alts.extend(["Read", "Glob", "Grep"].map(str::to_owned));
             }
         }
     }
@@ -484,7 +481,8 @@ fn read_rules(root: &Path, layer_key: &str) -> Vec<Loaded> {
             let front = rules::split_front(&text).0;
             let file = entry.path.trim_start_matches("rules/").to_owned();
             let stem = file.strip_suffix(".md").unwrap_or(&file).to_owned();
-            (!body.is_empty()).then(|| Loaded {
+            // A rule switched off stays in its folder and its listings, and reaches nothing.
+            (!body.is_empty() && !front.off).then(|| Loaded {
                 file: rules::rules_dir(root).join(&file),
                 key: format!("{layer_key}/{file}"),
                 entry,
@@ -958,9 +956,10 @@ mod tests {
         assert_eq!(bare, GUIDANCE);
         // The budget goes through the same walk: everything that fits whole at the real cap is
         // counted, and a layer with nothing in it says zero.
+        // The shipped rules wait for a call, so they count nothing.
         let whole_sum = rule_groups(&data, &home)
             .iter()
-            .flat_map(|(_, rs)| rs.iter().map(whole_rule))
+            .flat_map(|(_, rs)| rs.iter().filter(|r| r.front.when.is_empty()).map(whole_rule))
             .map(|t| t.len())
             .sum::<usize>();
         assert!(whole_sum > 0 && whole_sum <= RULES_PROMPT_CAP);
@@ -987,7 +986,8 @@ mod tests {
         );
         clear_rule_index();
         let trig = rules_text(&data, &home, RULES_PROMPT_CAP);
-        assert!(plain.ends_with(GUIDANCE) && !plain.contains(HELD_BACK));
+        // The shipped rules wait for a call, so even a plain chat is told some are kept back.
+        assert!(plain.ends_with(GUIDANCE) && plain.contains(HELD_BACK));
         assert!(
             !trig.contains("Diff first") && trig.contains(HELD_BACK),
             "{trig}"
@@ -996,10 +996,8 @@ mod tests {
             !trig.contains("Stay in the repo"),
             "folder unmatched at launch"
         );
-        // Everything a chat got before triggers existed comes through byte-identically; only
-        // the kept-back line is inserted.
-        let restored = trig.replace(&format!("{HELD_BACK}\n\n"), "");
-        assert_eq!(restored, plain);
+        // More rules kept back change nothing a chat is shown.
+        assert_eq!(trig, plain);
 
         // In the folder the rule names it fires at launch and goes in whole; the budget of a
         // chat with no folder counts only what that chat gets.
@@ -1026,10 +1024,14 @@ mod tests {
             m.contains("Bash") && m.contains("PowerShell") && m.contains("Monitor"),
             "{m}"
         );
+        // With no rules of the user's own it still names them, and the file-changing tools, so
+        // a rule added mid-chat is asked about; reads wait for a rule that watches a path.
         let bare = resolve(&tmp.path().join("empty"), &ChatKnowledge::default());
         let m = bare.rule_matcher.unwrap();
         assert!(
-            m.contains("(^|__)app_save_rule$") && !m.contains("Bash"),
+            m.contains("(^|__)app_save_rule$")
+                && ALWAYS_ASKED.iter().all(|t| m.contains(t))
+                && !m.contains("Grep"),
             "{m}"
         );
         // Claude Code's own memory goes off only where shared memory is there to take its place.

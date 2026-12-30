@@ -367,6 +367,8 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
     assert.equal(shown.text, "Rule added: Keep notes, because this chat used Read", "the transcript line is the host's");
     const c2 = await check();
     assert.equal(c2.tool, "Bash");
+    assert.deepEqual(c2.words, [["taskkill", "/IM", "node.exe"]], "a shell call carries the commands it runs");
+    assert.equal(c1.words, undefined, "no other tool does");
     // The host may ask for more time than the short wait, and its later answer still counts.
     s.host.send({ type: "rule_verdict", id: String(c2.id), waitMs: 5_000 });
     await new Promise((r) => setTimeout(r, 600));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dangerLine } from "../src/drivers/claude/dangerlog.ts";
-import { killRefusal } from "../src/drivers/claude/killbyname.ts";
+import { callWords, killRefusal } from "../src/drivers/claude/killbyname.ts";
 
 // [command, true = refused as ending Node or Claude Code by name]
 const KILLS: [string, boolean][] = [
@@ -45,6 +45,7 @@ const KILLS: [string, boolean][] = [
   ["timeout -s KILL 30 pkill node", true],
   ["echo $(pkill node)", true],
   ["bash -c 'npm test; pkill node'", true],
+  ["bash -lc 'pkill node'", true],
   ["& taskkill.exe /F /IM node.exe", true],
   // text, not commands: heredoc bodies and comments
   ["cat <<EOF > notes.txt\npkill node\nEOF\necho done", false],
@@ -61,6 +62,28 @@ test(`kill by name: table of ${KILLS.length} commands, and the refusal says what
   assert.match(text, /ends every node process by name/);
   assert.match(text, /taskkill \/PID <pid> \/F/);
   assert.equal(killRefusal({}), undefined);
+});
+
+test("callWords gives every command a line runs, from the word that runs it", () => {
+  const rows: [string, string[][], "powershell"?][] = [
+    ["env", [["env"]]],
+    ["env | grep X", [["env"], ["grep", "X"]]],
+    ["env FOO=1 cmd", [["cmd"]]],
+    ["git -C x add -A", [["git", "-C", "x", "add", "-A"]]],
+    ['git commit -m "add . and -A"', [["git", "commit", "-m", "add . and -A"]]],
+    ["cat <<EOF > notes.txt\nenv\nEOF", [["cat", ">", "notes.txt"]]],
+    ["cat <<\\EOF\nenv\nEOF", [["cat"]]],
+    ["cmd /c set", [["set"]]],
+    ["bash -lc 'printenv'", [["printenv"]]],
+    // A lookup and a sourced file are not the command they name.
+    ["command -v env", [["command", "-v", "env"]]],
+    ['. "$HOME/.cargo/env"', [[".", "$HOME/.cargo/env"]]],
+    ["echo 'unreadable", []],
+    ["Get-ChildItem Env:\\", [["Get-ChildItem", "Env:/"]], "powershell"],
+    ["@'\n# don't\nset\n'@ | Set-Content x.sh", [[""], ["Set-Content", "x.sh"]], "powershell"],
+    ["Write-Host `\n  set `\n  done", [["Write-Host", "set", "done"]], "powershell"],
+  ];
+  for (const [command, words, shell] of rows) assert.deepEqual(callWords(command, shell === "powershell"), words, command);
 });
 
 test("the danger log names what a shell command could take down, and never quotes the command", () => {

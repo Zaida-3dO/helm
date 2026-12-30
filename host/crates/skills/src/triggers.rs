@@ -227,6 +227,11 @@ pub struct Moment {
     pub tool: String,
     pub inner: Option<String>,
     pub command: Option<String>,
+    /// The commands a shell call runs, each as its words, for rules that compare word by word.
+    /// None for a call that runs no shell; empty when its line could not be followed.
+    pub words: Option<Vec<Vec<String>>>,
+    /// The files the call writes or edits, lower case with forward slashes.
+    pub edits: Vec<String>,
     /// Paths the call touches: its path fields, the hook's folder and absolute-looking words
     /// in a command.
     pub paths: Vec<PathBuf>,
@@ -234,6 +239,12 @@ pub struct Moment {
 
 /// The input fields that name a single path.
 const PATH_FIELDS: [&str; 4] = ["file_path", "notebook_path", "path", "cwd"];
+
+/// The tools whose `command` is a shell line.
+const SHELL_TOOLS: [&str; 3] = ["Bash", "PowerShell", "Monitor"];
+
+/// The tools that change the file they name.
+const EDIT_TOOLS: [&str; 4] = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 
 impl Moment {
     /// Read one tool call: its name, the tool inside a proxy call, and every path it touches
@@ -252,8 +263,21 @@ impl Moment {
                 .get("command")
                 .and_then(|v| v.as_str())
                 .map(str::to_owned),
+            words: None,
+            edits: Vec::new(),
             paths: Vec::new(),
         };
+        // The worker sends the words it parsed; a caller with only the line gets a plain split.
+        if SHELL_TOOLS.contains(&tool) {
+            m.words = m.command.as_deref().map(split_words);
+        }
+        if EDIT_TOOLS.contains(&tool) {
+            m.edits = ["file_path", "notebook_path"]
+                .iter()
+                .filter_map(|f| input.get(f).and_then(|v| v.as_str()))
+                .map(path_text)
+                .collect();
+        }
         for field in PATH_FIELDS {
             if let Some(p) = input.get(field).and_then(|v| v.as_str()) {
                 m.push_path(p);
@@ -422,8 +446,10 @@ pub fn at_launch(when: &RuleWhen, always: bool, len_chars: usize, facts: &Facts)
 }
 
 /// True when this call is a moment the rule watches. The chat conditions gate it just as at
-/// launch; any matching moment dimension (a named tool, command, folder or machine) fires the
-/// rule — that is what lets one rule name both several commands and several tools.
+/// launch; any matching moment dimension (a named tool, command, changed file, folder or machine)
+/// fires the rule — that is what lets one rule name both several commands and several tools. A
+/// blocking rule that names both what is done (tools, commands, edits) and where (folders, hosts)
+/// needs one of each.
 pub fn fires(when: &RuleWhen, facts: &Facts, m: &Moment) -> bool {
     reason(when, facts, m).is_some()
 }
@@ -434,6 +460,19 @@ fn reason(when: &RuleWhen, facts: &Facts, m: &Moment) -> Option<String> {
     if !chat_gate(when, facts) || !when.has_moment() {
         return None;
     }
+    let names_action =
+        !(when.tools.is_empty() && when.commands.is_empty() && when.edits.is_empty());
+    let names_place = !(when.folders.is_empty() && when.hosts.is_empty());
+    // A refusal is never wider than it reads: "git, in this folder" is git in that folder.
+    if when.blocks() && names_action && names_place {
+        placed(when, m)?;
+        return acted(when, m);
+    }
+    acted(when, m).or_else(|| placed(when, m))
+}
+
+/// The tool, command or changed file of this call that the rule names.
+fn acted(when: &RuleWhen, m: &Moment) -> Option<String> {
     let used = [Some(&m.tool), m.inner.as_ref()]
         .into_iter()
         .flatten()
@@ -442,11 +481,31 @@ fn reason(when: &RuleWhen, facts: &Facts, m: &Moment) -> Option<String> {
         let short = tool.rsplit_once("__").map_or(tool.as_str(), |(_, t)| t);
         return Some(format!("used {short}"));
     }
-    if let Some(cmd) = m.command.as_deref() {
-        if let Some(c) = when.commands.iter().find(|c| command_match(c, cmd)) {
-            return Some(format!("ran {c}"));
+    let ran = when.commands.iter().find(|pattern| {
+        if when.blocks() || is_extended(pattern) {
+            m.words
+                .iter()
+                .flatten()
+                .any(|words| words_match(pattern, words))
+        } else {
+            m.command
+                .as_deref()
+                .is_some_and(|cmd| command_match(pattern, cmd))
         }
+    });
+    if let Some(c) = ran {
+        return Some(format!("ran {}", c.trim_end_matches(" $")));
     }
+    let changed = m.edits.iter().find(|file| {
+        when.edits
+            .iter()
+            .any(|glob| glob_here(&path_text(glob), file))
+    });
+    changed.map(|file| format!("changed {}", file.rsplit('/').next().unwrap_or(file)))
+}
+
+/// The folder or machine of the rule's that this call reaches.
+fn placed(when: &RuleWhen, m: &Moment) -> Option<String> {
     let folder = when
         .folders
         .iter()
@@ -460,6 +519,11 @@ fn reason(when: &RuleWhen, facts: &Facts, m: &Moment) -> Option<String> {
         m.command.as_deref().is_some_and(hit) || m.paths.iter().any(|p| hit(&p.to_string_lossy()))
     });
     host.map(|h| format!("worked on {h}"))
+}
+
+/// A path or a path glob as edits are compared: lower case, forward slashes.
+fn path_text(path: &str) -> String {
+    path.trim().replace('\\', "/").to_lowercase()
 }
 
 /// True when `inner` is `outer` or sits inside it, compared as text (lower case, forward
@@ -543,23 +607,89 @@ fn command_match(pattern: &str, cmd: &str) -> bool {
 }
 
 fn starts_with_command(want: &[String], segment: &str) -> bool {
-    let mut tokens = segment.split_whitespace().peekable();
-    // Skip leading env assignments and lead-ins; they sit before the command proper.
-    while let Some(t) = tokens.peek() {
-        let t = t.trim_matches(|c| c == '"' || c == '\'');
-        let lowered = t.to_lowercase();
-        if lowered == "sudo"
-            || lowered == "call"
-            || lowered == "&"
-            || (t.contains('=') && !t.contains('/') && !t.contains('\\'))
-        {
-            tokens.next();
-        } else {
-            break;
+    let got: Vec<String> = segment
+        .split_whitespace()
+        .skip_while(|t| is_lead_in(t))
+        .take(want.len())
+        .map(exec_name)
+        .collect();
+    got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g == w)
+}
+
+/// Env assignments and lead-ins sit before the command proper.
+fn is_lead_in(token: &str) -> bool {
+    let t = token.trim_matches(|c| c == '"' || c == '\'');
+    let lowered = t.to_lowercase();
+    lowered == "sudo"
+        || lowered == "call"
+        || lowered == "&"
+        || (t.contains('=') && !t.contains('/') && !t.contains('\\'))
+}
+
+/// The words of each command segment, for a caller that did not parse them (the Settings preview).
+fn split_words(cmd: &str) -> Vec<Vec<String>> {
+    cmd.split(['\n', ';', '|', '&'])
+        .map(|segment| {
+            segment
+                .split_whitespace()
+                .skip_while(|t| is_lead_in(t))
+                .map(|t| t.trim_matches(|c| c == '"' || c == '\'').to_owned())
+                .collect::<Vec<_>>()
+        })
+        .filter(|words| !words.is_empty())
+        .collect()
+}
+
+/// True when a command pattern is compared word by word with what each command really runs: it
+/// holds a `*`, or ends in a `$` word.
+fn is_extended(pattern: &str) -> bool {
+    pattern.contains('*') || pattern.split_whitespace().last() == Some("$")
+}
+
+/// One command's words against a pattern. `*` alone is any run of words, or none; `*` inside a
+/// word is any characters; a final `$` means nothing follows, and without it more words may.
+fn words_match(pattern: &str, words: &[String]) -> bool {
+    let mut want: Vec<String> = pattern.split_whitespace().map(str::to_lowercase).collect();
+    let ends = want.last().is_some_and(|w| w == "$");
+    if ends {
+        want.pop();
+    }
+    if want.is_empty() {
+        return false;
+    }
+    let got: Vec<String> = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| match i {
+            0 => exec_name(w),
+            _ => w.trim().to_lowercase(),
+        })
+        .collect();
+    // Plain wildcard matching over words: on a miss, the last `*` takes one more word.
+    let (mut p, mut g) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    loop {
+        if p == want.len() {
+            if !ends || g == got.len() {
+                return true;
+            }
+        } else if want[p] == "*" {
+            p += 1;
+            star = Some((p, g));
+            continue;
+        } else if g < got.len() && glob_here(&want[p], &got[g]) {
+            p += 1;
+            g += 1;
+            continue;
+        }
+        match star {
+            Some((after, taken)) if taken < got.len() => {
+                star = Some((after, taken + 1));
+                (p, g) = (after, taken + 1);
+            }
+            _ => return false,
         }
     }
-    let got: Vec<String> = tokens.take(want.len()).map(exec_name).collect();
-    got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g == w)
 }
 
 /// The bare executable name of a token: folder prefix and `.exe` gone. Lower-casing happens
@@ -1035,6 +1165,31 @@ pub struct RuleCheck {
     /// tracked apart from the root's.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// The commands a shell call runs, as the worker parsed them.
+    #[serde(default)]
+    pub words: Option<Vec<Vec<String>>>,
+}
+
+/// What no rule blocks: Helm's knowledge tools, which switch a rule off, and the two that only
+/// find a tool, so those stay reachable.
+const NEVER_BLOCKED: [&str; 6] = [
+    "app_save_rule",
+    "app_remove_rule",
+    "app_list_knowledge",
+    "app_knowledge",
+    "app_list_tools",
+    "ToolSearch",
+];
+
+/// True when this call, or the tool a proxy call names, is never blocked.
+fn never_blocked(m: &Moment) -> bool {
+    [Some(&m.tool), m.inner.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|name| {
+            let short = name.rsplit("__").next().unwrap_or(name);
+            NEVER_BLOCKED.contains(&short)
+        })
 }
 
 /// What a message note holds whole per call at most, and their byte cap (the rest go on one line).
@@ -1059,7 +1214,10 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
             .filter(|c| !c.is_empty())
             .map(std::path::Path::new),
     );
-    let moment = Moment::from_call(&req.tool, &req.input, facts.cwd.as_deref());
+    let mut moment = Moment::from_call(&req.tool, &req.input, facts.cwd.as_deref());
+    if req.words.is_some() {
+        moment.words.clone_from(&req.words);
+    }
     if !req.epoch.is_empty() {
         with_sent(|s| s.set_epoch(chat_id, &req.epoch));
     }
@@ -1068,14 +1226,43 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
     } else {
         "a helper"
     };
+    let groups = crate::launch::rule_groups(profile_dir, &who);
+    // A block comes before everything else: it holds every time, also for a rule the prompt
+    // carried whole, and leaves every one-time hold unspent. The first group is everyone's.
+    if !never_blocked(&moment) {
+        let blocked = groups.iter().enumerate().find_map(|(group, (_, rules))| {
+            rules
+                .iter()
+                .filter(|r| r.front.when.blocks())
+                .find_map(|r| Some((group, r, reason(&r.front.when, &facts, &moment)?)))
+        });
+        if let Some((group, r, why)) = blocked {
+            let scope = if group == 0 { "everyone" } else { "me" };
+            let title = &r.entry.title;
+            return serde_json::json!({
+                "type": "rule_verdict",
+                "id": req.id,
+                "stop": format!(
+                    "Blocked by the rule \"{title}\".\n\n{}\n\nIf the user wants this call to run, \
+                     app_save_rule with title \"{title}\", replace \"{}\", scope \"{scope}\" and \
+                     off: true switches the rule off; they get a notice with Undo.",
+                    r.body, r.entry.path
+                ),
+                "row": format!("A rule stopped a call: {title}, because {by} {why}"),
+            });
+        }
+    }
     // What the transcript says of each rule: its title, who it went to and why.
     let mut rows: Vec<String> = Vec::new();
     let (stop, context, shown) = {
         let mut stop = None;
         let mut picked: Vec<(String, String, String)> = Vec::new(); // key, revision, whole text
         let launched = with_sent(|s| s.launch_map(chat_id).unwrap_or_default());
-        for (_, rules) in crate::launch::rule_groups(profile_dir, &who) {
+        for (_, rules) in groups {
             for r in rules {
+                if r.front.when.blocks() {
+                    continue;
+                }
                 let Some(why) = reason(&r.front.when, &facts, &moment) else {
                     continue;
                 };
@@ -1631,6 +1818,236 @@ mod tests {
         assert!(!fires(&stopped, &f, &bash("taskkill /IM x", None)));
     }
 
+    /// A shell call as the worker reports it: its line and the words it parsed.
+    fn ran(words: &[&str]) -> Moment {
+        let mut m = Moment::from_call("Bash", &json!({"command": words.join(" ")}), None);
+        m.words = Some(vec![words.iter().map(|w| (*w).to_owned()).collect()]);
+        m
+    }
+
+    fn wrote(tool: &str, path: &str) -> Moment {
+        let field = if tool == "NotebookEdit" {
+            "notebook_path"
+        } else {
+            "file_path"
+        };
+        Moment::from_call(tool, &json!({ field: path }), None)
+    }
+
+    #[test]
+    fn extended_commands_edits_and_blocks_match_no_wider_than_they_read() {
+        let f = coding();
+        // (commands, words of one command, fires)
+        let cases: &[(&str, &[&str], bool)] = &[
+            ("env $", &["env"], true),
+            ("env $", &["C:/tools/ENV.exe"], true),
+            ("env $", &["env", "cmd"], false),
+            ("git * push", &["git", "push", "origin"], true),
+            ("git * push", &["git", "-C", "x", "push"], true),
+            ("git * push", &["git", "-C", "x", "pull"], false),
+            ("git * push $", &["git", "push", "origin"], false),
+            ("git * add * -A", &["git", "add", "-A"], true),
+            ("sqlite3 * up*te*", &["sqlite3", "a", "UPDATE t"], true),
+            ("sqlite3 * up*te*", &["sqlite3", "a", "SELECT updated"], false),
+            ("*", &["anything"], true),
+            ("$", &["anything"], false),
+        ];
+        for (pattern, words, want) in cases {
+            let rule = when(&[("commands", pattern)]);
+            assert_eq!(
+                fires(&rule, &f, &ran(words)),
+                *want,
+                "{pattern} on {words:?}"
+            );
+        }
+        // A line the worker could not follow has no words, and matches nothing by words.
+        let mut unread = ran(&["env"]);
+        unread.words = Some(Vec::new());
+        assert!(!fires(&when(&[("commands", "env $")]), &f, &unread));
+
+        let edits = when(&[("edits", "*.db, */Secrets/*")]);
+        assert!(fires(&edits, &f, &wrote("Write", "C:\\w\\App.DB")));
+        assert!(fires(&edits, &f, &wrote("Edit", "/w/secrets/key.txt")));
+        assert!(!fires(&edits, &f, &wrote("Read", "/w/app.db")));
+        assert!(!fires(&edits, &f, &wrote("Write", "/w/app.db.rs")));
+
+        // A block that names what and where needs both; a note or a stop takes either.
+        let there = |before: &str| {
+            when(&[
+                ("before", before),
+                ("commands", "git"),
+                ("folders", "C:\\work\\repo"),
+            ])
+        };
+        let in_repo = |words: &[&str], cwd: &str| {
+            let mut m = Moment::from_call(
+                "Bash",
+                &json!({"command": words.join(" ")}),
+                Some(Path::new(cwd)),
+            );
+            m.words = Some(vec![words.iter().map(|w| (*w).to_owned()).collect()]);
+            m
+        };
+        let (git, ls) = (["git", "status"], ["ls"]);
+        for (words, cwd, block, stop) in [
+            (&git[..], "C:\\work\\repo", true, true),
+            (&git[..], "C:\\other", false, true),
+            (&ls[..], "C:\\work\\repo", false, true),
+            (&ls[..], "C:\\other", false, false),
+        ] {
+            let m = in_repo(words, cwd);
+            assert_eq!(fires(&there("block"), &f, &m), block, "{words:?} {cwd}");
+            assert_eq!(fires(&there("stop"), &f, &m), stop, "{words:?} {cwd}");
+        }
+    }
+
+    #[test]
+    fn each_shipped_rule_catches_what_it_names_and_leaves_everyday_calls_alone() {
+        let f = coding();
+        let shipped = |name: &str| {
+            let (_, text) = crate::examples::RULES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} ships"));
+            let when = crate::rules::split_front(text).0.when;
+            assert!(when.problems.is_empty(), "{name}: {:?}", when.problems);
+            when.validate_for_write().unwrap();
+            when
+        };
+        let check = |name: &str, caught: &[&[&str]], passed: &[&[&str]]| {
+            let rule = shipped(name);
+            for words in caught {
+                assert!(fires(&rule, &f, &ran(words)), "{name} misses {words:?}");
+            }
+            for words in passed {
+                assert!(!fires(&rule, &f, &ran(words)), "{name} catches {words:?}");
+            }
+        };
+
+        check(
+            "stage-only-your-own-files",
+            &[
+                &["git", "add", "-A"],
+                &["git", "add", "--all"],
+                &["git", "add", "."],
+                &["git", "add", ":/"],
+                &["git", "add", "-u"],
+                &["git", "-C", "x", "add", "-A"],
+                &["git", "add", "--", "."],
+                &["git", "commit", "-a"],
+                &["git", "commit", "-m", "x", "-a"],
+                &["git", "commit", "-am", "x"],
+            ],
+            &[
+                &["git", "add", "src/a.rs"],
+                &["git", "add", "./src"],
+                &["git", "add", ".gitignore"],
+                &["git", "add", "-p"],
+                &["git", "commit", "-m", "add . and -A"],
+                &["git", "commit", "--amend"],
+                &["git", "status"],
+                &["git", "diff", "."],
+                &["git", "log", "--all"],
+            ],
+        );
+
+        check(
+            "keep-secrets-out-of-output",
+            &[
+                &["env"],
+                &["/usr/bin/env"],
+                &["printenv"],
+                &["set"],
+                &["export"],
+                &["export", "-p"],
+                &["declare", "-x"],
+                &["Get-ChildItem", "Env:"],
+                &["Get-ChildItem", "-Path", "Env:/"],
+                &["gci", "env:"],
+                &["dir", "env:"],
+                &["ls", "env:/"],
+            ],
+            &[
+                &["cmd"],
+                &["env", "FOO=1", "cmd"],
+                &["env", "--version"],
+                &["printenv", "PATH"],
+                &["printenv", "HOME", "PATH"],
+                &["envsubst"],
+                &["set", "-e"],
+                &["set", "+x"],
+                &["set", "-euo", "pipefail"],
+                &["set", "--", "a"],
+                &["set", "FOO=1"],
+                &["setx", "A", "1"],
+                &["export", "PATH=$HOME/.cargo/bin:$PATH"],
+                &["export", "FOO"],
+                &["export", "-f", "run"],
+                &["export", "-n", "FOO"],
+                &["declare", "-x", "FOO=1"],
+                &["declare", "-p", "PATH"],
+                &["compgen", "-e"],
+                &["command", "-v", "env"],
+                &["which", "env"],
+                &["type", "set"],
+                &[".", "$HOME/.cargo/env"],
+                &["source", ".venv/env"],
+                &["./env.sh"],
+                &["cat", ".env"],
+                &["echo", "set"],
+                &["python", "-m", "venv", "env"],
+                &["git", "config", "set"],
+                &["npm", "set", "x", "y"],
+                &["kubectl", "set", "image"],
+                &["docker", "run", "--env", "A=1", "img"],
+                &["dir"],
+                &["ls", "-la"],
+                &["ls", "env"],
+                &["ls", "env/"],
+                &["Set-Location", "C:/x"],
+                &["Get-ChildItem", "Env:PATH"],
+                &["Get-ChildItem", "Env:", "-Name"],
+                &["Get-ChildItem", "C:/work/env"],
+                &["Get-Item", "Env:PATH"],
+            ],
+        );
+
+        check(
+            "leave-live-databases-alone",
+            &[
+                &["sqlite3", "app.db", "UPDATE t SET a=1"],
+                &["sqlite3.exe", "app.db", "DELETE FROM t"],
+                &["sqlite3", "-batch", "app.db", "insert into t values(1)"],
+                &["sqlite3", "app.db", "drop table t"],
+                &["sqlite3", "app.db", "ALTER TABLE t ADD b"],
+                &["sqlite3", "app.db", "replace into t values(1)"],
+            ],
+            &[
+                &["sqlite3", "app.db", "SELECT updated_at FROM t"],
+                &["sqlite3", "app.db", ".tables"],
+                &["sqlite3", "app.db", ".backup copy.db"],
+                &["grep", "update", "app.db"],
+            ],
+        );
+        let databases = shipped("leave-live-databases-alone");
+        for (tool, path, want) in [
+            ("Write", "C:\\w\\app.db", true),
+            ("Edit", "/w/data.SQLITE", true),
+            ("MultiEdit", "/w/x.db-wal", true),
+            ("NotebookEdit", "/w/x.sqlite3", true),
+            ("Read", "/w/app.db", false),
+            ("Write", "/w/db.rs", false),
+            ("Edit", "/w/notes/db.md", false),
+            ("Write", "/w/x.dbf", false),
+        ] {
+            assert_eq!(
+                fires(&databases, &f, &wrote(tool, path)),
+                want,
+                "{tool} {path}"
+            );
+        }
+    }
+
     #[test]
     fn a_rule_goes_out_once_per_context() {
         let mut store = SentStore::new();
@@ -1787,14 +2204,23 @@ mod tests {
                 ("kind", &files[0]),
                 ("kills", &files[1]),
                 ("reads", &files[2]),
+                (
+                    "guard",
+                    "---\nbefore: block\ncommands: taskkill * /f\ntools: Glob, app_save_rule\n---\n\
+                     # Never force\n\nAsk it to close.",
+                ),
             ],
         );
         let chat = "check-chat-toolonce";
         crate::launch::clear_rule_index();
-        record_launch(
-            chat,
-            crate::launch::launch_decisions(dir, &Default::default()),
-        );
+        let mut shown_at_launch = crate::launch::launch_decisions(dir, &Default::default());
+        // As if the prompt had carried the blocking rule whole: it holds all the same.
+        for (key, decision, _) in &mut shown_at_launch {
+            if key == "everyone/guard.md" {
+                *decision = Decision::Full;
+            }
+        }
+        record_launch(chat, shown_at_launch);
 
         let req = |tool: &str, input: serde_json::Value, agent: Option<&str>| RuleCheck {
             id: "c1".into(),
@@ -1804,9 +2230,44 @@ mod tests {
             root: None,
             epoch: "s1:0".into(),
             agent_id: agent.map(str::to_owned),
+            words: None,
         };
 
-        // The commands rule refuses this call once; the identical call afterwards passes.
+        // A block refuses every time, and names the way to switch it off.
+        let force = || {
+            req(
+                "Bash",
+                serde_json::json!({"command": "taskkill /F /IM x"}),
+                None,
+            )
+        };
+        for _ in 0..2 {
+            let blocked = check_rule_call(dir, chat, &force());
+            let why = blocked["stop"].as_str().unwrap_or_default();
+            assert!(
+                why.starts_with("Blocked by the rule \"Never force\".")
+                    && why.contains("replace \"rules/guard.md\", scope \"everyone\" and off: true"),
+                "{blocked}"
+            );
+        }
+        // Helm's own knowledge tools are never blocked, also not through a proxy call.
+        for (tool, input) in [
+            ("mcp__helm__app_save_rule", serde_json::json!({})),
+            (
+                "mcp__helm__app_mcp_call",
+                serde_json::json!({"name": "app_save_rule"}),
+            ),
+        ] {
+            let saved = check_rule_call(dir, chat, &req(tool, input, None));
+            assert!(saved["stop"].is_null(), "{tool}: {saved}");
+        }
+        assert!(
+            check_rule_call(dir, chat, &req("Glob", serde_json::json!({}), None))["stop"]
+                .is_string()
+        );
+
+        // The commands rule refuses this call once (the blocks above left that turn unspent); the
+        // identical call afterwards passes.
         let kill = || {
             req(
                 "Bash",

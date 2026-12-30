@@ -47,6 +47,8 @@ pub struct RuleEntry {
     pub always: bool,
     /// The header says `helpers: true`: every helper a chat starts gets the rule too.
     pub helpers: bool,
+    /// The header says `off: true`: the rule stays listed and reaches no chat.
+    pub off: bool,
     /// The trigger keys as the header declares them; all empty for a rule with no trigger.
     /// Empty here as well for a rule too large to load.
     pub when: RuleWhen,
@@ -85,8 +87,8 @@ pub fn file_name_of(path: &str) -> io::Result<String> {
 }
 
 /// A rule file's optional header: a `---` line, lines such as `summary: ...`, `always: true` and
-/// `helpers: true`, trigger keys like `folders: …` or `commands: …`, and a closing `---` line. A file without one
-/// is all text.
+/// `helpers: true`, `off: true`, trigger keys like `folders: …` or `commands: …`, and a closing `---`
+/// line. A file without one is all text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Front {
     /// One line saying what the rule is for; the launch lists a long rule by it.
@@ -95,6 +97,8 @@ pub struct Front {
     pub always: bool,
     /// The rule is also meant for the helpers a chat starts, which see none of its other rules.
     pub helpers: bool,
+    /// The rule is switched off: kept and listed, and no chat gets it.
+    pub off: bool,
     /// When the rule reaches a chat and what a matching call does to it. Empty means no trigger:
     /// the rule reaches every chat, as it always has.
     pub when: RuleWhen,
@@ -113,8 +117,9 @@ pub struct RuleWhen {
     /// What the chat gets before a rule with moment conditions fires: `hidden` (nothing) or
     /// `line`. Absent means `hidden`.
     pub otherwise: Option<String>,
-    /// What happens the first time a call matches: `note` (the rule rides along as a note) or
-    /// `stop` (that one call is refused, with the rule as the reason). Absent means `note`.
+    /// What happens when a call matches: `note` (the rule rides along as a note), `stop` (the
+    /// first such call is refused, with the rule as the reason) or `block` (every such call is
+    /// refused). Absent means `note`.
     pub before: Option<String>,
     /// Folders whose work the rule covers: matched by the chat's folder and by paths a call
     /// touches.
@@ -127,8 +132,11 @@ pub struct RuleWhen {
     /// part of a tool name.
     pub tools: Vec<String>,
     /// Commands to watch for, matched at the start of each command segment. May be more than one
-    /// word (`git push`).
+    /// word (`git push`). With a `*` (alone: any words; in a word: any characters) or a final `$`
+    /// (nothing follows) the words are compared one by one.
     pub commands: Vec<String>,
+    /// Globs on the full path of a file a call writes or edits (`*.db`); reads never match.
+    pub edits: Vec<String>,
     /// The kinds of chat the rule reaches: `coding`, `orchestrating` or `household`.
     pub kinds: Vec<String>,
     /// The ways a chat can come in that the rule reaches: `app`, `telegram`, `speakers`, `voice`
@@ -148,7 +156,7 @@ pub struct RuleWhen {
 }
 
 /// Every trigger key, in the order a rewrite writes them and `problems` name them.
-pub const TRIGGER_KEYS: [&str; 14] = [
+pub const TRIGGER_KEYS: [&str; 15] = [
     "show",
     "otherwise",
     "before",
@@ -157,6 +165,7 @@ pub const TRIGGER_KEYS: [&str; 14] = [
     "pcs",
     "tools",
     "commands",
+    "edits",
     "kinds",
     "sources",
     "people",
@@ -177,6 +186,7 @@ impl RuleWhen {
             && self.pcs.is_empty()
             && self.tools.is_empty()
             && self.commands.is_empty()
+            && self.edits.is_empty()
             && self.kinds.is_empty()
             && self.sources.is_empty()
             && self.people.is_empty()
@@ -185,13 +195,21 @@ impl RuleWhen {
             && self.review.is_none()
     }
 
-    /// True when the rule watches a moment (a folder, a machine, a tool or a command) rather
-    /// than only describing the chat it applies to.
+    /// True when the rule refuses every call it matches (`before: block`).
+    pub fn blocks(&self) -> bool {
+        self.before
+            .as_deref()
+            .is_some_and(|b| b.eq_ignore_ascii_case("block"))
+    }
+
+    /// True when the rule watches a moment (a folder, a machine, a tool, a command or a changed
+    /// file) rather than only describing the chat it applies to.
     pub fn has_moment(&self) -> bool {
         !(self.folders.is_empty()
             && self.hosts.is_empty()
             && self.tools.is_empty()
-            && self.commands.is_empty())
+            && self.commands.is_empty()
+            && self.edits.is_empty())
     }
 
     /// Whether the values may become header lines. The reader drops unknown words and malformed
@@ -211,7 +229,10 @@ impl RuleWhen {
         };
         one_of("show", self.show.as_ref(), &["auto", "full", "line"])?;
         one_of("otherwise", self.otherwise.as_ref(), &["hidden", "line"])?;
-        one_of("before", self.before.as_ref(), &["note", "stop"])?;
+        one_of("before", self.before.as_ref(), &["note", "stop", "block"])?;
+        if self.blocks() && !self.has_moment() {
+            return Err("before: block needs tools, commands, edits, folders or hosts".to_owned());
+        }
         for k in &self.kinds {
             let k = k.to_lowercase();
             if !matches!(k.as_str(), "coding" | "orchestrating" | "household") {
@@ -248,6 +269,7 @@ impl RuleWhen {
             ("pcs", &self.pcs),
             ("tools", &self.tools),
             ("commands", &self.commands),
+            ("edits", &self.edits),
             ("sources", &self.sources),
             ("people", &self.people),
         ] {
@@ -293,6 +315,7 @@ impl RuleWhen {
             ("pcs", list(&self.pcs)),
             ("tools", list(&self.tools)),
             ("commands", list(&self.commands)),
+            ("edits", list(&self.edits)),
             ("kinds", list(&self.kinds)),
             ("sources", list(&self.sources)),
             ("people", list(&self.people)),
@@ -323,6 +346,9 @@ impl RuleWhen {
             (false, true) => parts.push(self.tools.join(", ")),
             (true, false) => parts.push(self.commands.join(", ")),
             (true, true) => {}
+        }
+        if !self.edits.is_empty() {
+            parts.push(format!("edits {}", self.edits.join(", ")));
         }
         for list in [&self.kinds, &self.sources, &self.people] {
             if !list.is_empty() {
@@ -384,7 +410,7 @@ fn read_trigger_line(w: &mut RuleWhen, key: &str, value: &str) {
             let allowed: &[&str] = match key {
                 "show" => &["auto", "full", "line"],
                 "otherwise" => &["hidden", "line"],
-                _ => &["note", "stop"],
+                _ => &["note", "stop", "block"],
             };
             if value.is_empty() {
                 return;
@@ -410,7 +436,8 @@ fn read_trigger_line(w: &mut RuleWhen, key: &str, value: &str) {
                 _ => w.before = Some(got),
             }
         }
-        "folders" | "hosts" | "pcs" | "tools" | "commands" | "kinds" | "sources" | "people" => {
+        "folders" | "hosts" | "pcs" | "tools" | "commands" | "edits" | "kinds" | "sources"
+        | "people" => {
             let more = split_list(value);
             match key {
                 "folders" => w.folders.extend(more),
@@ -418,6 +445,7 @@ fn read_trigger_line(w: &mut RuleWhen, key: &str, value: &str) {
                 "pcs" => w.pcs.extend(more),
                 "tools" => w.tools.extend(more),
                 "commands" => w.commands.extend(more),
+                "edits" => w.edits.extend(more),
                 "people" => w.people.extend(more),
                 "sources" => {
                     let (keep, bad): (Vec<String>, Vec<String>) =
@@ -514,6 +542,7 @@ pub fn split_front(text: &str) -> (Front, &str) {
             "summary" if !v.is_empty() => f.summary = Some(v.chars().take(200).collect()),
             "always" => f.always = v.eq_ignore_ascii_case("true"),
             "helpers" => f.helpers = v.eq_ignore_ascii_case("true"),
+            "off" => f.off = v.eq_ignore_ascii_case("true"),
             key if TRIGGER_KEYS.contains(&key) => read_trigger_line(&mut f.when, key, v),
             _ => {}
         }
@@ -616,6 +645,7 @@ fn entry(path: &Path, file: &str) -> Option<(RuleEntry, Option<String>)> {
                 too_large: true,
                 always: false,
                 helpers: false,
+                off: false,
                 when: RuleWhen::default(),
                 when_summary: String::new(),
             },
@@ -640,6 +670,7 @@ fn entry(path: &Path, file: &str) -> Option<(RuleEntry, Option<String>)> {
             when_summary,
             always: front.always,
             helpers: front.helpers,
+            off: front.off,
             when: front.when,
         },
         Some(text),
@@ -718,6 +749,8 @@ pub struct Marks {
     pub always: Option<bool>,
     /// `helpers: true`, see [`Front::helpers`].
     pub helpers: Option<bool>,
+    /// `off: true`, see [`Front::off`].
+    pub off: Option<bool>,
 }
 
 impl Marks {
@@ -727,6 +760,7 @@ impl Marks {
         Self {
             always: mark("always"),
             helpers: mark("helpers"),
+            off: mark("off"),
         }
     }
 }
@@ -782,7 +816,12 @@ pub fn write(
     // A rewritten rule keeps its header (its summary, whether it is always carried); `marks` sets
     // or clears single lines and `when` rewrites the trigger keys, neither disturbing the rest.
     let mut changes: Vec<(&str, Option<String>)> = Vec::new();
-    for (key, mark) in [("always", marks.always), ("helpers", marks.helpers)] {
+    let each = [
+        ("always", marks.always),
+        ("helpers", marks.helpers),
+        ("off", marks.off),
+    ];
+    for (key, mark) in each {
         if let Some(on) = mark {
             changes.push((key, on.then(|| "true".to_owned())));
         }
@@ -1044,6 +1083,45 @@ mod tests {
         let kept = write_marks(None);
         assert!(kept.helpers && kept.always);
         assert!(!write_marks(Some(false)).helpers);
+
+        // A block that watches edits survives the round trip, and `off` is a mark of its own.
+        let guard = RuleWhen {
+            before: Some("block".into()),
+            edits: vec!["*.db".into(), "*/secrets/*".into()],
+            ..Default::default()
+        };
+        let switch = |off: Option<bool>, when: Option<&RuleWhen>| {
+            let marks = Marks {
+                off,
+                ..Default::default()
+            };
+            write(
+                &root,
+                Some(&e.path),
+                "Kill by PID",
+                "Reworded.",
+                None,
+                marks,
+                when,
+                4096,
+            )
+        };
+        let off = switch(Some(true), Some(&guard)).unwrap();
+        assert!(off.off);
+        assert_eq!(off.when, guard);
+        assert!(off.when_summary.contains("edits *.db, */secrets/*"));
+        assert!(switch(None, None).unwrap().off, "a rewrite keeps it off");
+        let on = switch(Some(false), None).unwrap();
+        assert!(!on.off && on.when == guard);
+        // A block with nothing to watch would refuse nothing, so the write says no.
+        let idle = RuleWhen {
+            before: Some("block".into()),
+            kinds: vec!["coding".into()],
+            ..Default::default()
+        };
+        let refused = switch(None, Some(&idle)).unwrap_err().to_string();
+        assert!(refused.contains("block needs"), "{refused}");
+        switch(None, Some(&RuleWhen::default())).unwrap();
 
         // The header disappears once its last known line goes.
         let e = write(

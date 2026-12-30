@@ -154,7 +154,7 @@ function tokenize(src: string): Tok[] {
       const strip = src[i] === "-";
       if (strip) i++;
       while (src[i] === " ") i++;
-      const m = /^(['"]?)([A-Za-z0-9_\-.]+)\1/.exec(src.slice(i));
+      const m = /^\\?(['"]?)([A-Za-z0-9_\-.]+)\1/.exec(src.slice(i));
       if (m) {
         pendingHeredocs.push({ delim: m[2], strip });
         i += m[0].length;
@@ -333,7 +333,8 @@ export function commandWords(words: string[]): string[] {
 function shellString(words: string[]): string | undefined {
   if (!SHELLS_WITH_C.has(baseName(words[0]))) return undefined;
   const args = words.slice(1);
-  const k = args.findIndex((a) => /^(-c|\/c|\/k|-c?ommand)$/i.test(a));
+  // `-lc`, `-ic`: bash takes its flags together.
+  const k = args.findIndex((a) => /^(-[a-z]*c|\/c|\/k|-c?ommand)$/i.test(a));
   return k !== -1 && args[k + 1] !== undefined ? args.slice(k + 1).join(" ") : undefined;
 }
 
@@ -353,6 +354,40 @@ export function commandsIn(line: string, depth = 0): { words: string[]; pipedInt
   }
   for (const s of subs) out.push(...commandsIn(s, depth + 1));
   return out;
+}
+
+/** The words of one command from the one that runs: wrappers skipped, unless that would turn a
+ *  lookup (`command -v env`) or a sourced file (`. "$HOME/.cargo/env"`) into the command itself.
+ *  A command that is nothing but wrappers (a bare `env`) keeps its words. */
+function ruleWords(words: string[]): string[] {
+  const run = commandWords(words);
+  if (!run.length) return words;
+  const skipped = words.slice(0, words.length - run.length);
+  if (skipped.at(-1) === ".") return [".", ...run];
+  const lookup = skipped.some((w, i) => w === "command" && /^-[a-z]*v/i.test(skipped[i + 1] ?? ""));
+  return lookup ? words : run;
+}
+
+/** PowerShell as the POSIX-minded parser can read it: the backslash is a path separator, and its
+ *  here-strings, block comments and backtick escapes are taken out so no text in them reads as a
+ *  command. */
+function fromPowerShell(command: string): string {
+  return command
+    .replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, "''")
+    .replace(/<#[\s\S]*?#>/g, " ")
+    .replace(/`\r?\n/g, " ")
+    .replace(/`./g, "_")
+    .replaceAll("\\", "/");
+}
+
+/** Every command a shell line runs, as words, for the host's rules to match. A line that cannot be
+ *  followed gives none, so no rule fires on a guess. */
+export function callWords(command: string, powershell: boolean): string[][] {
+  try {
+    return commandsIn(powershell ? fromPowerShell(command) : command).map((c) => ruleWords(c.words));
+  } catch {
+    return [];
+  }
 }
 
 function killInWords(words: string[], depth: number): string | undefined {

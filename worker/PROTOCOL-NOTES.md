@@ -591,22 +591,25 @@ cannot replace anything: what a failed command printed reaches the model as it i
 
 ## Rule notes
 
-Registered when the launch carries `claude.ruleMatcher` (the tools a rule with a moment trigger
-names, and the tools that save a rule, a memory or a guide line; the matcher arrives fixed at the
-chat's start and does not change mid-worker): one
+Registered when the launch carries `claude.ruleMatcher` (the shells and the tools that change a
+file, always, so a command or edit rule added later reaches a running chat; the tools a rule with a
+moment trigger names; and the tools that save a rule, a memory or a guide line. The matcher arrives
+fixed at the chat's start and does not change mid-worker, so a new rule about another tool, or about
+a folder or machine on a read, waits for the chat's next start): one
 `PreToolUse` entry, that matcher, callback `helm-rule-notes`. It rides on its own: a chat needs no
 host tools for it.
 
 | Line | Direction | Fields and behaviour |
 |---|---|---|
-| `rule_check` | worker → host | `id`, `tool` (the tool's full name), `input` (over 64 KiB it goes as its path fields only — `file_path`, `notebook_path`, `path`, `paths` — so a big Write or Edit still matches its folder; nothing left is `{}`), `cwd?` (the hook input's), `root?` (the chat's own folder, when there is no cwd), `epoch` (`<worker session id>:<compactions>`: it changes with a new worker or a compaction, which restarts the notes), `agentId?` (the sub-agent making the call; its notes and refusals count apart from the root chat's). |
-| `rule_verdict` | host → worker, no response | `id`, then at most one of: `waitMs` (the answer takes longer: wait this long for the next `rule_verdict` of the same id, at most 45 s), `stop` (a one-time refusal carrying the rule as the reason), or `context` (the note for the call) with `shown` (`[{key, revision}]`: which rules that note carried), and with either a `row` (the transcript's line: the rule's title, who it went to and why). |
+| `rule_check` | worker → host | `id`, `tool` (the tool's full name), `input` (over 64 KiB it goes as its path fields only — `file_path`, `notebook_path`, `path`, `paths` — so a big Write or Edit still matches its folder; nothing left is `{}`), `cwd?` (the hook input's), `root?` (the chat's own folder, when there is no cwd), `epoch` (`<worker session id>:<compactions>`: it changes with a new worker or a compaction, which restarts the notes), `agentId?` (the sub-agent making the call; its notes and refusals count apart from the root chat's), `words?` (Bash, PowerShell and Monitor only, for a command of at most 64 KiB: every command the line runs, each as its words, with wrappers skipped and nested shells and substitutions opened; `[]` for a line that cannot be followed). |
+| `rule_verdict` | host → worker, no response | `id`, then at most one of: `waitMs` (the answer takes longer: wait this long for the next `rule_verdict` of the same id, at most 45 s), `stop` (a refusal carrying the rule as the reason: a one-time hold, or a block), or `context` (the note for the call) with `shown` (`[{key, revision}]`: which rules that note carried), and with either a `row` (the transcript's line: the rule's title, who it went to and why). |
 | `rules_shown` | worker → host event | The worker shows the note through the hook answer and confirms it: `text` (the verdict's `row`), `keys` (the `shown` pairs echoed back — only now are they spent for this context), `agentId`. |
 | `rule_stopped` | worker → host event | A rule refused the call: `text` (the verdict's `row`), which stays visible in the transcript. |
 
 No answer within `limits.ruleNoteTimeoutMs` (1.5 s): the call is let through and a warning is
-logged; rule notes only inform, they never hold work up. A `stop` refuses that one call; the same
-call sent again goes through (the refusal is spent for the context).
+logged; a rule is a guard, not a wall, and a slow host never holds work up. A `stop` from a rule
+that holds once refuses that one call, and the same call sent again goes through (the refusal is
+spent for the context); a blocking rule answers `stop` every time.
 
 ## Rules for sub-agents
 

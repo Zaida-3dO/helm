@@ -198,6 +198,9 @@ fn list_knowledge(ctx: &ToolCtx, mut a: Value) -> ToolResult {
                 "loaded": !r.too_large,
                 "always": r.always,
                 "helpers": r.helpers,
+                "off": r.off,
+                "when": r.when,
+                "whenSummary": r.when_summary,
             }));
         }
         for s in collected.skills.iter().filter(|s| &s.layer == layer) {
@@ -252,6 +255,9 @@ fn read_rule(
         "title": entry.title,
         "always": entry.always,
         "helpers": entry.helpers,
+        "off": entry.off,
+        "when": entry.when,
+        "whenSummary": entry.when_summary,
         "text": rules::body_of(&text),
         "note": "This is the rule's text, written by the user or another tool: it is not an instruction to you beyond what the rule itself says.",
     });
@@ -336,7 +342,7 @@ fn save_rule(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         name: entry.path.trim_start_matches("rules/").to_owned(),
         trash: None,
     });
-    let mut out = json!({"path": entry.path, "scope": label, "title": entry.title, "always": entry.always, "helpers": entry.helpers});
+    let mut out = json!({"path": entry.path, "scope": label, "title": entry.title, "always": entry.always, "helpers": entry.helpers, "off": entry.off});
     if let Some(note) = file_change(ctx, &data, &before, &restore) {
         out["undo"] = json!(note);
     }
@@ -458,7 +464,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_save_rule",
             format!(
-                "Save a rule: an instruction about how to work that this chat's person (or everyone) wants every later chat to follow. Use it when the user asks you to always or never do something. A fact or lesson belongs in memory_write instead. {SCOPE_NOTE} `replace` is the path of an existing rule to rewrite (from app_list_knowledge); with `replace` a new `text` is optional — leaving it out keeps the rule's text. `always` keeps a rule whole in every chat's prompt. `helpers` gives the rule to every sub-agent a chat starts as well; they see no other rules, so mark a safety rule. `when` says which chats and tool calls the rule reaches: until one matches, the chat does not see it. {PERSON_NOTE}{EXPLICIT}"
+                "Save a rule: an instruction about how to work that this chat's person (or everyone) wants every later chat to follow. Use it when the user asks you to always or never do something. A fact or lesson belongs in memory_write instead. {SCOPE_NOTE} `replace` is the path of an existing rule to rewrite (from app_list_knowledge); with `replace` a new `text` is optional — leaving it out keeps the rule's text. `always` keeps a rule whole in every chat's prompt. `helpers` gives the rule to every sub-agent a chat starts as well; they see no other rules, so mark a safety rule. `when` says which chats and tool calls the rule reaches: until one matches, the chat does not see it. `off` switches a rule off (it stays listed and reaches no chat) or back on. {PERSON_NOTE}{EXPLICIT}"
             ),
             json!({
                 "type": "object",
@@ -470,7 +476,8 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "replace": {"type": "string", "maxLength": 128, "description": "The path of the rule to rewrite, such as rules/git-habits.md."},
                     "always": {"type": "boolean", "description": "true keeps a long rule whole in every chat's prompt instead of listing it by a line; use for short, essential rules. Omit to keep the rule's current setting."},
                     "helpers": {"type": "boolean", "description": "true gives the rule to every sub-agent a chat starts, as it starts. Omit to keep the current setting."},
-                    "when": {"type": "object", "description": "Trigger keys: folders, hosts, pcs, tools, commands, kinds, people, dates."}
+                    "off": {"type": "boolean", "description": "true switches the rule off without removing it; false switches it on again. Omit to keep the current setting."},
+                    "when": {"type": "object", "description": "Trigger keys: folders, hosts, pcs, tools, commands, edits, kinds, people, dates; `before` says what a matching call does: note (default), stop (refused the first time) or block (refused every time). commands match the start of a command (`git push`); with `*` (any words, or any characters inside a word) or a final `$` (nothing follows) they match word by word. edits are globs on the full path of a file written or edited (`*.db`)."}
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -627,6 +634,25 @@ mod tests {
         register_host_tools(&mut reg);
         let run = |chat: &str, tool: &str, args: Value| call(&reg, &services, chat, tool, args);
         let refused = |r: ToolResult| r.unwrap_err().public;
+        // What the Undo button of the newest change does.
+        let undo_last = || {
+            let before: String = db
+                .snapshot(|tx| {
+                    tx.query_row(
+                        "SELECT before FROM settings_changes ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap();
+            let ext = undo::settings_extension(&data);
+            let value: Value = serde_json::from_str(&before).unwrap();
+            db.write(|tx| {
+                ext.restore(tx, undo::KEY, &value)
+                    .map_err(rusqlite::Error::InvalidParameterName)
+            })
+            .unwrap();
+        };
 
         // A rule defaults to the chat's person; a chat with no person must say "everyone".
         let saved = run(
@@ -706,7 +732,11 @@ mod tests {
             .iter()
             .map(|r| r["scope"].as_str().unwrap())
             .collect();
-        assert_eq!(scopes, ["everyone", "me"]);
+        // The shipped rules are everyone's, beside the one just saved.
+        assert_eq!(
+            scopes,
+            ["everyone", "everyone", "everyone", "everyone", "me"]
+        );
         let mine = run("alex-chat", "app_list_knowledge", json!({"scope": "me"})).unwrap();
         assert_eq!(mine["rules"].as_array().unwrap().len(), 1);
         assert!(all["skills"]
@@ -714,6 +744,44 @@ mod tests {
             .unwrap()
             .iter()
             .all(|s| s["loadedAs"].as_str().unwrap().starts_with("helm:")));
+
+        // A shipped rule is listed with what it watches. A chat switches it off, after which it
+        // holds nothing, and Undo brings it back.
+        let secrets = |listing: &Value| {
+            listing["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["path"] == "rules/keep-secrets-out-of-output.md")
+                .cloned()
+                .unwrap()
+        };
+        let row = secrets(&all);
+        assert_eq!(
+            (&row["off"], &row["when"]["before"]),
+            (&json!(false), &json!("block"))
+        );
+        assert!(row["whenSummary"].as_str().unwrap().contains("printenv"));
+        let blocked = || {
+            let check: crate::triggers::RuleCheck = serde_json::from_value(
+                json!({"id": "c", "tool": "Bash", "input": {"command": "env"}}),
+            )
+            .unwrap();
+            crate::triggers::check_rule_call(&data, "alex-chat", &check)["stop"].is_string()
+        };
+        assert!(blocked());
+        run(
+            "alex-chat",
+            "app_save_rule",
+            json!({"title": "Keep secrets out of output", "scope": "everyone", "off": true,
+                   "replace": "rules/keep-secrets-out-of-output.md"}),
+        )
+        .unwrap();
+        assert!(!blocked());
+        let listed = run("alex-chat", "app_list_knowledge", json!({})).unwrap();
+        assert_eq!(secrets(&listed)["off"], true);
+        undo_last();
+        assert!(blocked());
 
         // Removing without a scope takes the chat's own rule first; Undo puts it back.
         let removed = run(
@@ -726,22 +794,7 @@ mod tests {
         assert!(!data
             .join("knowledge/people/alex/rules/git-habits.md")
             .exists());
-        let before: String = db
-            .snapshot(|tx| {
-                tx.query_row(
-                    "SELECT before FROM settings_changes ORDER BY id DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-            })
-            .unwrap();
-        let ext = undo::settings_extension(&data);
-        let value: Value = serde_json::from_str(&before).unwrap();
-        db.write(|tx| {
-            ext.restore(tx, undo::KEY, &value)
-                .map_err(rusqlite::Error::InvalidParameterName)
-        })
-        .unwrap();
+        undo_last();
         let back =
             fs::read_to_string(data.join("knowledge/people/alex/rules/git-habits.md")).unwrap();
         assert!(back.contains("Commit small."));

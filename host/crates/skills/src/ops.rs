@@ -106,6 +106,9 @@ struct RuleWriteArgs {
     /// Set or clear the header's mark for the helpers a chat starts; absent keeps it as it is.
     #[serde(default)]
     helpers: Option<bool>,
+    /// Switch the rule off or on; absent keeps it as it is.
+    #[serde(default)]
+    off: Option<bool>,
     /// Rewrite every trigger key to this: `Some` replaces them (an all-empty `RuleWhen` clears
     /// the trigger keys), `None` leaves them alone. Unknown header lines survive either way.
     #[serde(default)]
@@ -417,6 +420,7 @@ fn knowledge_rule_write(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
         rules::Marks {
             always: a.always,
             helpers: a.helpers,
+            off: a.off,
         },
         when.as_ref(),
         rules::MAX_RULE_FILE as usize,
@@ -498,12 +502,21 @@ fn preview_why(w: &rules::RuleWhen, facts: &triggers::Facts) -> String {
             ("hosts", &w.hosts),
             ("tools", &w.tools),
             ("commands", &w.commands),
+            ("edits", &w.edits),
         ] {
             if !list.is_empty() {
                 bits.push(format!("{key}: {}", lower(list)));
             }
         }
-        return format!("waits for one of {}", bits.join(" · "));
+        let names_action =
+            !(w.tools.is_empty() && w.commands.is_empty() && w.edits.is_empty());
+        let names_place = !(w.folders.is_empty() && w.hosts.is_empty());
+        let how = if w.blocks() && names_action && names_place {
+            "waits for one of these in that place"
+        } else {
+            "waits for one of"
+        };
+        return format!("{how} {}", bits.join(" · "));
     }
     "its When fits this chat".to_owned()
 }
@@ -1068,7 +1081,14 @@ mod tests {
         )
         .unwrap();
         assert!(titles(sam).is_empty());
-        assert_eq!(titles("everyone"), [path.as_str()]);
+        // Beside the shipped rules.
+        let mut everyone: Vec<String> = crate::examples::RULES
+            .iter()
+            .map(|(name, _)| format!("rules/{name}.md"))
+            .collect();
+        everyone.push(path.clone());
+        everyone.sort();
+        assert_eq!(titles("everyone"), everyone);
 
         // Delete from the other person's list.
         let left =

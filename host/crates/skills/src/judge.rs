@@ -132,6 +132,10 @@ pub fn entry_of(tool: &str, input: &Value) -> Option<Entry> {
     match name.as_str() {
         "app_save_rule" => {
             let text = text_at(args, "text");
+            // Switching a rule on or off saves no new words, so there is nothing to read first.
+            if text.is_empty() && args.get("off").is_some_and(Value::is_boolean) {
+                return None;
+            }
             let when = match args.get("when").filter(|w| w.is_object()) {
                 Some(w) => w.to_string(),
                 None if args.get("always") == Some(&Value::Bool(true))

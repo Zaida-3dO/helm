@@ -1,4 +1,4 @@
-//! The example agents and skills Helm offers.
+//! The example agents, skills and rules Helm offers.
 //!
 //! The files sit beside this crate in `examples/` and are compiled in. Each is copied into the
 //! Everyone layer once, the first time Helm sees it, and is the user's from then on: edit it, replace
@@ -72,6 +72,22 @@ pub const SKILLS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Rules: the name (also the file name) and the text.
+pub const RULES: &[(&str, &str)] = &[
+    (
+        "stage-only-your-own-files",
+        include_str!("../examples/rules/stage-only-your-own-files.md"),
+    ),
+    (
+        "keep-secrets-out-of-output",
+        include_str!("../examples/rules/keep-secrets-out-of-output.md"),
+    ),
+    (
+        "leave-live-databases-alone",
+        include_str!("../examples/rules/leave-live-databases-alone.md"),
+    ),
+];
+
 /// The texts earlier versions shipped (SHA-256, with `\n` line ends), by path inside a layer. A
 /// change to an example adds the hash of the text it replaces.
 const SHIPPED_BEFORE: &[(&str, &str)] = &[
@@ -99,7 +115,8 @@ fn all() -> impl Iterator<Item = (String, &'static str)> {
     let skills = SKILLS
         .iter()
         .map(|(n, t)| (format!("skills/{n}/SKILL.md"), *t));
-    agents.chain(skills)
+    let rules = RULES.iter().map(|(n, t)| (format!("rules/{n}.md"), *t));
+    agents.chain(skills).chain(rules)
 }
 
 /// Bring copies nobody edited up to the current text. A removed example stays removed.
@@ -111,6 +128,7 @@ fn refresh(root: &Path, before: &[(&str, &str)]) -> io::Result<()> {
         };
         if have != text.as_bytes() && is_one_of(before, &rel, &have) {
             helm_core::privfs::write_atomic(&path, text.as_bytes())?;
+            crate::launch::forget_rules(root);
         }
     }
     Ok(())
@@ -164,7 +182,8 @@ fn try_seed(profile: &Path) -> io::Result<()> {
     let root = crate::layers::Layer::Everyone.root(profile);
     let mut agents = offered(&record, "agents");
     let mut skills = offered(&record, "skills");
-    let before = (agents.len(), skills.len());
+    let mut rules = offered(&record, "rules");
+    let before = (agents.len(), skills.len(), rules.len());
     refresh(&root, SHIPPED_BEFORE)?;
 
     for (name, text) in AGENTS {
@@ -189,9 +208,21 @@ fn try_seed(profile: &Path) -> io::Result<()> {
         }
         skills.insert((*name).to_owned());
     }
+    for (name, text) in RULES {
+        if rules.contains(*name) {
+            continue;
+        }
+        let dest = crate::rules::rules_dir(&root).join(format!("{name}.md"));
+        if !dest.exists() {
+            helm_core::privfs::create_private_dir_all(&crate::rules::rules_dir(&root))?;
+            helm_core::privfs::write_atomic(&dest, text.as_bytes())?;
+            crate::launch::forget_rules(&root);
+        }
+        rules.insert((*name).to_owned());
+    }
 
-    if (agents.len(), skills.len()) != before {
-        let body = json!({ "agents": agents, "skills": skills });
+    if (agents.len(), skills.len(), rules.len()) != before {
+        let body = json!({ "agents": agents, "skills": skills, "rules": rules });
         helm_core::privfs::write_atomic(&path, serde_json::to_vec_pretty(&body)?.as_slice())?;
     }
     Ok(())

@@ -538,12 +538,19 @@ mod tests {
             assert!(text.contains(&format!("name: {name}\n")), "{name}");
         }
 
+        for (name, text) in examples::RULES {
+            let (front, _) = crate::rules::split_front(text);
+            assert!(front.when.has_moment() && !front.off, "{name}");
+        }
+
         examples::seed(p);
+        assert_eq!(crate::rules::list(&root).len(), examples::RULES.len());
         assert_eq!(agents::list(&root).len(), examples::AGENTS.len());
         assert_eq!(list(&root).len(), examples::SKILLS.len());
         assert_eq!(skill_names(p).len(), examples::SKILLS.len());
 
         // A removed example stays removed; an edited one is left alone.
+        crate::rules::remove(&root, "rules/keep-secrets-out-of-output.md").unwrap();
         agents::remove(&root, "coder").unwrap();
         remove(&root, "orchestrate").unwrap();
         let edited = root.join("agents/planner.md");
@@ -553,6 +560,7 @@ mod tests {
         )
         .unwrap();
         examples::seed(p);
+        assert_eq!(crate::rules::list(&root).len(), examples::RULES.len() - 1);
         assert!(!agents::agent_names(&root).contains(&"coder".to_owned()));
         assert!(!skill_names(p).contains(&"orchestrate".to_owned()));
         assert!(fs::read_to_string(&edited).unwrap().contains("my plan"));
