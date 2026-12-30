@@ -17,8 +17,8 @@ use helm_devices::link::{BoxFut, DeviceLink, FrameCb};
 use helm_devices::serve::{ChatPort, ChatState, PortResult, SentFile};
 use helm_devices::wire::{
     AnswerArgs, ArchiveArgs, ConsentDecideArgs, CreateArgs, DeviceInfo, DevicePerson, FastModeArgs,
-    ForkArgs, Frame, Hello, MoveProfileArgs, MuteArgs, OrganizeArgs, RemoteChat, RenameArgs,
-    RollOverArgs, RolloverSizeArgs, SetModelArgs, ShareArgs, SidebarStateArgs,
+    ForkArgs, Frame, Hello, MarkReadArgs, MoveProfileArgs, MuteArgs, OrganizeArgs, RemoteChat,
+    RenameArgs, RollOverArgs, RolloverSizeArgs, SetModelArgs, ShareArgs, SidebarStateArgs,
 };
 use helm_devices::{EventTap, Service};
 use serde_json::Value;
@@ -302,6 +302,9 @@ impl ChatPort for ChannelPort {
     }
     fn mark_unread(&self, chat_id: String) -> BoxFut<'_, PortResult<()>> {
         self.port.mark_unread(chat_id)
+    }
+    fn mark_read(&self, a: MarkReadArgs) -> BoxFut<'_, PortResult<()>> {
+        self.port.mark_read(a)
     }
     fn set_muted(&self, a: MuteArgs) -> BoxFut<'_, PortResult<()>> {
         self.port.set_muted(a)
