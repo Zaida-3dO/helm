@@ -12,7 +12,7 @@ import { MessageImages } from './MessageImages.tsx';
 import { MessageRefs } from './MessageRefs.tsx';
 import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
-import { HelmLine, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
+import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
 import { helmLine, senderOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
@@ -198,6 +198,14 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
   const common = { 'data-testid': 'transcript-row', 'data-status': row.status, 'data-role': row.role, 'data-row-id': row.id };
   const place = `${afterTool ? ' after-tool' : ''}${final ? ' final-answer' : ''}${indent ? ' indented' : ''}${afterFold ? ' after-fold' : ''}${beforeTool ? ' before-tool' : ''}`;
   if (row.role === 'user') {
+    // A roll-over's own words: one quiet line too, the text behind it.
+    if (row.details?.kind === 'roll-over') {
+      return (
+        <div className={`row${place}`} {...common}>
+          <RolloverLine row={row} ctx={ctx} />
+        </div>
+      );
+    }
     // Helm's note to the agent: one quiet line, not a message to the person.
     if (helmLine(row)) {
       return (
@@ -279,6 +287,13 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
   }
   if (row.role === 'context') {
     const kind = row.details?.contextKind ?? 'notice';
+    if (kind === 'rollover') {
+      return (
+        <div className={`row row-context row-rollover${place}`} {...common} role={noticeLive ? 'status' : undefined}>
+          <RolloverNotice row={row} />
+        </div>
+      );
+    }
     // A checked stop that was legitimate stands on its own line: the class word (Blocker, Plan
     // limit, Failure, Stopped to ask) on a chip, with the one-line reason Helm filed.
     const stop = stopKindLabel(kind);

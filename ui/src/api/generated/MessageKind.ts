@@ -8,4 +8,4 @@
  * one, and neither does any send that is none of these: where a kind is asked for, a word
  * outside the set is refused, and one already stored reads back as none.
  */
-export type MessageKind = "initial-prompt" | "steer" | "nudge" | "update" | "user-action" | "completed" | "wait-finished" | "request-expired";
+export type MessageKind = "initial-prompt" | "steer" | "nudge" | "update" | "user-action" | "completed" | "wait-finished" | "request-expired" | "roll-over";

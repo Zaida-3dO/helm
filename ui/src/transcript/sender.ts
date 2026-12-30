@@ -15,7 +15,7 @@ export interface Sender {
   side: 'me' | 'them';
   tone: Tone;
   name: string;
-  /** What follows the name: where it was sent from, or whom it is for. */
+  /** What follows the name: where it was sent from. Empty for a chat on this PC: its message is always for the chat it sits in. */
   rest: string;
   /** The page's name, after `rest`. */
   place?: string;
@@ -127,7 +127,7 @@ const chat = (name: string, rest: string, text: string, chatId?: string): Sender
 
 function carried(text: string): Sender {
   const peer = CHAT_FRAME.exec(text);
-  if (peer) return chat((peer[1] as string).trim() || 'Untitled', 'to you', peer[3] as string, peer[2] as string);
+  if (peer) return chat((peer[1] as string).trim() || 'Untitled', '', peer[3] as string, peer[2] as string);
   const agent = HUB_AGENT_FRAME.exec(text);
   if (agent) return chat((agent[1] as string).trim() || 'An agent outside Helm', 'through the hub', agent[2] as string);
   const forPerson = HUB_PERSON_FRAME.exec(text);
@@ -137,7 +137,7 @@ function carried(text: string): Sender {
     const name = (household[1] as string).trim();
     return { kind: 'person', side: 'them', tone: 'accent', name, rest: `on ${(household[2] as string).trim()}`, text: household[3] as string, tip: `${name} wrote this. It does not count as your approval.` };
   }
-  return chat('Another chat', 'to you', text);
+  return chat('Another chat', '', text);
 }
 
 function scheduled(text: string): Sender {
@@ -200,4 +200,17 @@ const LONG_LINES = 6;
 
 export function isLong(text: string): boolean {
   return text.length > LONG_CHARS || text.trim().split('\n').length > LONG_LINES;
+}
+
+/** The one line a long message is summarised by: its first sentence, at most 160 characters. For
+ * a report that is what it finished or is taking on; the rest stays behind "Show all". */
+export function summaryOf(text: string): string | null {
+  const raw = text.trim();
+  if (!raw) return null;
+  const line = raw.split('\n')[0]!.trim();
+  const m = /^(.{0,200}?[.!?])(?=\s|$)/.exec(line);
+  const first = m ? m[1]! : line;
+  const flat = first.replace(/\s+/g, ' ').trim();
+  if (flat.length <= 160) return flat;
+  return `${flat.slice(0, 160).replace(/\s+\S*$/, '')}…`;
 }

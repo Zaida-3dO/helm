@@ -209,8 +209,8 @@ fn send_cascades(rt: &ChatRuntime, parent: &ChatRecord, children: &[CascadeChild
                 text: &cascade_request(&parent.title, &c.doc),
                 origin: SubmissionOrigin::App,
                 page: None,
-                // An instruction into a chat that is working: a steer.
-                kind: Some(MessageKind::Steer),
+                // Roll-over's own words: the transcript folds them under one collapsed line.
+                kind: Some(MessageKind::RollOver),
                 wait: None,
             },
         ) {
@@ -235,7 +235,7 @@ fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild], help
             text: &cascade_heads_up(children, helpers),
             origin: SubmissionOrigin::App,
             page: None,
-            kind: Some(MessageKind::Update),
+            kind: Some(MessageKind::RollOver),
             wait: None,
         },
     ) {
@@ -768,7 +768,7 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             "There is nothing to hand over yet: this chat has no replies.",
         ));
     }
-    start(&rt, &ctx, &chat, target_model, target_effort)?;
+    start(&rt, &ctx, &chat, target_model, target_effort, None)?;
     Ok(json!({"started": true}))
 }
 
@@ -778,17 +778,23 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 /// validated. What the old chat or its children are told happens here, before the background
 /// part starts, so `started: true` means the notices are in. With no working children or helpers
 /// that includes the hand-off ask itself; with them it waits, and a failed ask travels
-/// as a `chat_roll_over_failed` event.
+/// as a `chat_roll_over_failed` event. `auto_tokens` is set when Helm starts it by itself: the
+/// context the chat reached, for the notice.
 fn start(
     rt: &Arc<ChatRuntime>,
     ctx: &OpCtx,
     chat: &ChatRecord,
     model: Option<String>,
     effort: Option<String>,
+    auto_tokens: Option<u64>,
 ) -> Result<(), ApiError> {
     let Some(mut in_flight) = InFlight::take(&chat.id) else {
         return Err(refuse("A roll over for this chat is already running."));
     };
+    // Before anything is asked, so the notice stands above the request it explains.
+    if let Some(n) = auto_tokens {
+        leave_notice(rt, &chat.id, n);
+    }
     let children = cascade_targets(rt, chat);
     let helpers = crate::windup::helpers(rt, &chat.id);
     let nothing_runs = children.is_empty() && helpers.is_empty();
@@ -813,7 +819,7 @@ fn start(
                 text: &handoff_request(&handoff_dir(rt, &stack), false),
                 origin: SubmissionOrigin::App,
                 page: None,
-                kind: None,
+                kind: Some(MessageKind::RollOver),
                 wait: None,
             },
         )?;
@@ -836,6 +842,25 @@ fn start(
     });
     in_flight.disarm();
     Ok(())
+}
+
+/// The line an automatic roll over leaves in the old chat. It is one sentence; the numbers behind it
+/// ride in the row: the context reached, the size the chat rolls over at and the window its model
+/// holds, each left out when it is not known.
+fn leave_notice(rt: &ChatRuntime, chat_id: &str, tokens: u64) {
+    let text = crate::autoroll::note();
+    match crate::autoroll::size_of(&rt.sh, chat_id) {
+        Some(s) => rt.add_rollover_row(
+            chat_id,
+            &text,
+            crate::types::RollInfo {
+                tokens,
+                at: s.at,
+                window: crate::autoroll::model_window(&rt.sh, chat_id),
+            },
+        ),
+        None => rt.add_context_row(chat_id, ContextKind::Notice, &text),
+    }
 }
 
 /// The hand-off request as it went out.
@@ -906,7 +931,7 @@ async fn carry_past_handoff(
                     text: &handoff_request(&handoff_dir(rt, &stack), !children.is_empty()),
                     origin: SubmissionOrigin::App,
                     page: None,
-                    kind: None,
+                    kind: Some(MessageKind::RollOver),
                     wait: None,
                 },
             )
@@ -1035,20 +1060,15 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
             }
             // Nor is there one when the agent ended the turn without writing text.
             _ => {
-                if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort) {
+                if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort, None) {
                     log::warn!("roll over of {chat_id}: {}", e.message);
                 }
             }
         }
         return;
     }
-    match start(&rt, &seam.ctx, &chat, None, None) {
-        Ok(()) => {
-            if let Some(n) = auto_tokens {
-                rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note(n));
-            }
-        }
-        Err(e) => log::warn!("auto roll over of {chat_id}: {}", e.message),
+    if let Err(e) = start(&rt, &seam.ctx, &chat, None, None, auto_tokens) {
+        log::warn!("auto roll over of {chat_id}: {}", e.message);
     }
 }
 
@@ -1293,8 +1313,9 @@ async fn carry_on(
             context: None,
             page_title: None,
             page_overview: None,
-            // The successor's brief is Helm's own continuation word: no chat-to-chat kind.
-            kind: None,
+            // The successor's brief is Helm's own continuation word: the kind marks it as roll-over's
+            // own, so the transcript folds it under one collapsed line.
+            kind: Some(MessageKind::RollOver),
         },
         None,
     );
@@ -2032,8 +2053,8 @@ mod tests {
             h.col(&format!(
                 "SELECT kind FROM submission_meta WHERE submission_id = '{notice_sid}'"
             )),
-            ["steer"],
-            "the notice carries its kind as well"
+            ["roll-over"],
+            "the notice carries the roll-over kind, so the transcript folds it"
         );
         let doc = handoff_dir(&h.rt, &parent).join(format!("{child}.md"));
         let notice_text = notice["text"].as_str().unwrap().to_owned();

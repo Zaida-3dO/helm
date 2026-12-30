@@ -132,7 +132,7 @@ export function SenderCard({ anchor, onHold, onLeave, onDismiss, testId, title, 
       // A click on the card itself, or on a line that owns a card, is that line's business: it
       // pins its own card (replacing this one) or opens what it opens. Everywhere else closes
       // this one.
-      if (panel.current?.contains(t) || t.closest?.('.sender-line[data-card="true"], .helm-line[data-card="true"]')) return;
+      if (panel.current?.contains(t) || t.closest?.('[data-card="true"]')) return;
       onDismiss();
     };
     document.addEventListener('mousedown', down);

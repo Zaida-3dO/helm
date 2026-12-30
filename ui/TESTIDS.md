@@ -76,7 +76,11 @@ breaks those checks, so change them only together with the checks. Everything el
 | `work-fold-open` | The "Worked for …" row of a turn the reader has opened (click to fold again); the closed row keeps `work-fold` | |
 | `progress-line` | The one progress line an agent declared with `app_progress`: a quiet single line under the turn's work group; when superseded it folds into the group as an ordinary row, and one kept above a mid-turn message marks where the agent was | `data-pinned` = `true` on the marker above the person's mid-turn message |
 | `work-failed` | The "N failed" count on a "Worked for" row | |
-| `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("Earlier session · <title> · rolled over <date>") | |
+| `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("New session starts here · rolled over <date>") | |
+| `session-divider-date` | The divider's date part; its hover says the full time and date | |
+| `rollover-notice-text` / `rollover-card` | The one sentence an automatic roll-over leaves, and the card it opens on hover or click: the context reached, the size the chat rolls over at, the most its model can hold, and why | |
+| `rollover-collapse` / `rollover-collapse-toggle` / `rollover-collapse-body` | A roll-over's own words as one quiet line (the hand-off request in the old session, the brief that opens the new one), the button that opens it, and the text | |
+| `bubble-summary` | The one line a long carried message from another chat shows in place of its text (its first sentence), until "Show all" | |
 | `tool-status` / `tool-box` / `result-grid` | A tool row's trailing status, its opened output or diff box, and the key/value grid for host and MCP results | `tool-card` also carries `data-source` (`host` `mcp` `native`) |
 | `thinking` | The Thinking disclosure of a reply | |
 | `ask-over` | The open ask card at the foot of the chat: an approval, a question, a plan, or choices a reply ends on | the card inside has `data-settled` = `true` once its buttons count (a click before that does nothing) |

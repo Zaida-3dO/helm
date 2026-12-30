@@ -1,0 +1,188 @@
+{
+  "description": "An automatic roll-over, for the roll-over display's capture (checks/e2e/rollover-capture.ts): the first prompt is answered with a reply whose reported context is past the roll-over size, so Helm rolls the chat over by itself and leaves the notice; the hand-off ask and the successor's brief are answered plainly.",
+  "steps": [
+    {
+      "repeat": [
+        {
+          "await": {
+            "type": "user"
+          },
+          "as": "p"
+        },
+        {
+          "init": {}
+        },
+        {
+          "if": {
+            "saved": "p",
+            "contains": "being rolled over"
+          },
+          "then": [
+            {
+              "text": "Goal: finish it. Done: the first part. Left to do: the second part. Key files and branches: none. Open problems and decisions: none."
+            },
+            {
+              "result": ""
+            }
+          ],
+          "else": [
+            {
+              "if": {
+                "saved": "p",
+                "contains": "first message"
+              },
+              "then": [
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "message_start",
+                      "message": {
+                        "id": "msg_big",
+                        "model": "claude-fake",
+                        "content": [],
+                        "usage": {
+                          "input_tokens": 60000,
+                          "output_tokens": 0,
+                          "cache_read_input_tokens": 0,
+                          "cache_creation_input_tokens": 0
+                        }
+                      }
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "content_block_start",
+                      "index": 0,
+                      "content_block": {
+                        "type": "text",
+                        "text": ""
+                      }
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "content_block_delta",
+                      "index": 0,
+                      "delta": {
+                        "type": "text_delta",
+                        "text": "Built part one."
+                      }
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "content_block_stop",
+                      "index": 0
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "message_delta",
+                      "delta": {
+                        "stop_reason": "end_turn"
+                      },
+                      "usage": {
+                        "output_tokens": 3
+                      }
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "stream_event",
+                    "event": {
+                      "type": "message_stop"
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "assistant",
+                    "message": {
+                      "id": "msg_big",
+                      "model": "claude-fake",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Built part one."
+                        }
+                      ],
+                      "usage": {
+                        "input_tokens": 60000,
+                        "output_tokens": 3,
+                        "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 0
+                      }
+                    },
+                    "parent_tool_use_id": null,
+                    "session_id": "fake-session"
+                  }
+                },
+                {
+                  "emit": {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": false,
+                    "result": "Built part one.",
+                    "session_id": "fake-session",
+                    "usage": {
+                      "input_tokens": 60000,
+                      "output_tokens": 3,
+                      "cache_read_input_tokens": 0,
+                      "cache_creation_input_tokens": 0
+                    },
+                    "total_cost_usd": 0.001,
+                    "modelUsage": {
+                      "claude-fake": {
+                        "inputTokens": 60000,
+                        "outputTokens": 3,
+                        "cacheReadInputTokens": 0,
+                        "cacheCreationInputTokens": 0,
+                        "costUSD": 0.001
+                      }
+                    },
+                    "duration_ms": 5,
+                    "num_turns": 1
+                  }
+                }
+              ],
+              "else": [
+                {
+                  "text": "Carried on."
+                },
+                {
+                  "result": ""
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

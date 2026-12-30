@@ -815,6 +815,38 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
         h.col(&format!("SELECT archived FROM chats WHERE id = '{chat}'")) == ["1"]
     })
     .await;
+    // The notice the old chat is left with: one sentence on screen, and the numbers the reader
+    // hovers for ride in the row — the context it reached, the size it rolls over at, and its
+    // model's window: the full window, not the cap compaction leaves under it.
+    h.until("the roll-over notice", |h| {
+        h.col(&format!(
+            "SELECT count(*) FROM messages WHERE chat_id = '{chat}' AND role = 'context' \
+             AND json_extract(details, '$.roll.tokens') IS NOT NULL"
+        )) == ["1"]
+    })
+    .await;
+    assert_eq!(
+        h.col(&format!(
+            "SELECT text || ' | ' || json_extract(details, '$.contextKind') || ' ' || \
+             json_extract(details, '$.roll.tokens') || ' ' || \
+             json_extract(details, '$.roll.at') || ' ' || \
+             json_extract(details, '$.roll.window') \
+             FROM messages WHERE chat_id = '{chat}' AND role = 'context'"
+        )),
+        [
+            "Helm is rolling this chat over to prevent long running sessions. | rollover 462 100 1000000"
+        ],
+        "the notice carries the context reached, the size it rolls over at and the model's window"
+    );
+    // It stands above the hand-off request it explains.
+    assert_eq!(
+        h.col(&format!(
+            "SELECT role FROM messages WHERE chat_id = '{chat}' \
+             AND (role = 'context' OR json_extract(details, '$.kind') = 'roll-over') \
+             ORDER BY timestamp, sequence, id"
+        )),
+        ["context", "user"]
+    );
 }
 
 /// The automatic trigger, one pass over every case that leaves a chat alone: the setting off,

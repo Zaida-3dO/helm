@@ -451,6 +451,7 @@ button.danger {
   right: 0;
   bottom: 0;
   display: flex;
+  align-items: center;
   gap: 2px;
   color: var(--muted);
   opacity: 0;
@@ -571,6 +572,25 @@ button.danger {
 }
 .context-notice-text {
   color: var(--text);
+}
+
+/* The roll-over notice: one sentence under a rule that marks where the roll-over began. The dotted
+ * underline says a card stands behind it. */
+.row-rollover {
+  margin-top: 12px;
+  padding-bottom: 12px;
+  border-top-style: solid;
+}
+.rollover-text {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--text);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: var(--cursor-pointer);
 }
 
 .retry-row {
@@ -1180,6 +1200,13 @@ button.danger {
   content: '';
   flex: 1;
   border-top: 1px solid var(--line);
+}
+
+/* The divider's date: its hover says the full time and date. */
+.session-date {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
 }
 
 .fold-chevron {

@@ -91,6 +91,7 @@ export type { QueueServer } from './QueueServer.ts';
 export type { QueueSummary } from './QueueSummary.ts';
 export type { RetryInfo } from './RetryInfo.ts';
 export type { RetryState } from './RetryState.ts';
+export type { RollInfo } from './RollInfo.ts';
 export type { RunSummary } from './RunSummary.ts';
 export type { SendAction } from './SendAction.ts';
 export type { SendBehavior } from './SendBehavior.ts';

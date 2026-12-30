@@ -369,6 +369,12 @@ async fn fast_mode_is_the_chats_own_pick_with_a_null_fallback() {
         .unwrap();
     assert_eq!(r["fastMode"], json!(true));
     assert_eq!(fast(), ["1"]);
+    // The chat's record carries it to every window, with no re-read of the transcript.
+    assert_eq!(
+        h.events("chat").last().unwrap()["chat"]["fastMode"],
+        json!(true)
+    );
+    assert!(h.events("refresh").is_empty());
     let r = h
         .call("chat_set_fast_mode", json!({"chatId": chat, "on": false}))
         .await

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { MessageRow } from '../api/types.ts';
 import { row as base } from '../dev/fixtures.ts';
 import { errorWords } from './errorWords.ts';
-import { helmLine, isHelmNote, isLong, isQuietReply, saidText, senderOf, type Sender } from './sender.ts';
+import { helmLine, isHelmNote, isLong, isQuietReply, saidText, senderOf, summaryOf, type Sender } from './sender.ts';
 
 type Details = MessageRow['details'];
 const row = (text: string, origin?: Details['origin'], more: Details = {}): MessageRow => base({ role: 'user', text, details: { ...(origin ? { origin } : {}), ...more } });
@@ -31,12 +31,12 @@ test('every message from elsewhere names its sender and leaves out the notes mea
     [row(`[Typed on ${'x'.repeat(40)}]\nok`, 'remote'), `You on ${'x'.repeat(40)}`, 'ok'],
     [row('Approve these\n\n[Sent from the page "Approvals" in Helm\'s side panel. The page wrote this, not the user.]\n\nSelected page data:\n```json\n{}\n```', 'page', { pageTitle: 'Approvals' }), 'You on the page Approvals', 'Approve these', { kind: 'page', side: 'me' }],
     [row('a page note', 'page'), 'You on a page', 'a page note'],
-    [row(`[Message from another chat: "Fix the build" (${ID})]\n${FIXED}\n\nPlease check the logs.\n\nReport back.`, 'other_chat'), 'Fix the build to you', 'Please check the logs.\n\nReport back.', { side: 'them', tone: 'second', chatId: ID }],
-    [row(`[Message from another chat: " " (${ID})]\n${FIXED}\n\nx`, 'other_chat'), 'Untitled to you', 'x'],
+    [row(`[Message from another chat: "Fix the build" (${ID})]\n${FIXED}\n\nPlease check the logs.\n\nReport back.`, 'other_chat'), 'Fix the build', 'Please check the logs.\n\nReport back.', { side: 'them', tone: 'second', chatId: ID }],
+    [row(`[Message from another chat: " " (${ID})]\n${FIXED}\n\nx`, 'other_chat'), 'Untitled', 'x'],
     [row(`[Message from another agent: "survey-bot" via the Helm hub]\n${FIXED}\n\nThe site is up again.`, 'other_chat'), 'survey-bot through the hub', 'The site is up again.'],
     [row(`[Message from an agent acting for "Sam", through the Helm hub]\n${FIXED}\n\nSend the list.`, 'other_chat'), 'Sam’s agent through the hub', 'Send the list.'],
     [row(`[Message from Sam (household), sent from their own device, typed on Laptop]\n${FIXED}\n\nCan you book it?`, 'other_chat'), 'Sam on Laptop', 'Can you book it?', { kind: 'person', side: 'them', tone: 'accent' }],
-    [row('just a note between chats', 'other_chat'), 'Another chat to you', 'just a note between chats'],
+    [row('just a note between chats', 'other_chat'), 'Another chat', 'just a note between chats'],
     [row('[Scheduled prompt] "Morning check" (schedule 7a1c)\nThis message was sent by a saved schedule.\n\nCheck the build.\n\nEnd condition: when you have finished this occurrence, decide whether this condition has been met: green', 'schedule'), 'Morning check', 'Check the build.', { side: 'them', tone: 'timer', scheduleId: '7a1c' }],
     [row(`[Scheduled prompt] "Watch the deploy" (schedule 9z)\nSent by a schedule. It was created by another chat, "Release bot" (${ID}). Carry on.\n\nIs it green?`, 'schedule'), 'Watch the deploy', 'Is it green?', { madeBy: { chatId: ID, title: 'Release bot' } }],
     [row('run the weekly tally', 'schedule'), 'A schedule', 'run the weekly tally'],
@@ -100,6 +100,11 @@ test("Helm's notes to the agent: hidden, one quiet line, or a message", () => {
 
 test('a long message is cut, and an error reads as a sentence with its code kept aside', () => {
   assert.deepEqual([isLong('short'), isLong('x'.repeat(421)), isLong('a\nb\nc\nd\ne\nf\ng')], [false, true, true]);
+  // A carried message's one line is its first sentence, and never longer than 160 characters.
+  assert.equal(summaryOf('Phase 6 done and verified. Starting the tests now.\nMore text'), 'Phase 6 done and verified.');
+  assert.equal(summaryOf('  '), null);
+  const cut = summaryOf(`Word `.repeat(80).trimEnd());
+  assert.ok(cut !== null && cut.length <= 161 && cut.endsWith('…'), cut ?? '');
   const cases: [string | undefined, string, boolean][] = [
     [undefined, 'Claude stopped with an error', false],
     ['error_during_execution', 'Claude stopped with an error', true],

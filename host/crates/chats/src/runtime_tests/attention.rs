@@ -594,6 +594,13 @@ async fn sidebar_state_follows_the_chat() {
     let r = set(json!({"v": 1, "openCards": [42]})).await.unwrap();
     assert_eq!(r["sidebarState"]["openCards"], json!([42]));
     assert_eq!(col(), ["{\"v\":1,\"openCards\":[42]}"]);
+    // Every window hears it from the chat's own record. No refresh: that would re-read the newest
+    // page and drop the older ones a reader has scrolled up through.
+    assert_eq!(
+        h.events("chat").last().unwrap()["chat"]["sidebarState"]["openCards"],
+        json!([42])
+    );
+    assert!(h.events("refresh").is_empty());
     // The sidebar's toggle merges: expanding keeps the opened cards...
     set(json!({"v": 1, "expanded": true})).await.unwrap();
     assert_eq!(col(), ["{\"v\":1,\"expanded\":true,\"openCards\":[42]}"]);

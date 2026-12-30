@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import path from "node:path";
-import { api, dispose, launchApp, newChat, REPO, scratchDir, send, shot, tid, waitRowText, waitStatus, type App } from "./harness.ts";
+import { DatabaseSync } from "node:sqlite";
+import { api, dispose, launchApp, newChat, openChat, REPO, scratchDir, send, shot, tid, waitRowText, waitStatus, type App } from "./harness.ts";
 
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
 const profile = scratchDir("helm-e2e-profile-");
@@ -215,7 +216,57 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       assert.equal(await page().locator(tid("message-image-viewer")).count(), 1, "the viewer is still open");
       await page().keyboard.press("Escape");
       await page().waitForSelector(tid("message-image-viewer"), { state: "detached", timeout: 5_000 });
+      // The roll-over's own display: the divider says where the new session starts and its date
+      // hovers for the full time; the roll-over's own words (the request in the old session, the
+      // brief that opens the successor) are collapsed lines, not screens of text.
+      const divider = page().locator(tid("session-divider"));
+      await divider.waitFor({ timeout: 10_000 });
+      assert.ok((await divider.innerText()).includes("New session starts here"), await divider.innerText());
+      assert.ok((await page().locator(tid("session-divider-date")).getAttribute("title"))?.length, "the date hovers for the full time");
+      const collapses = page().locator(tid("rollover-collapse"));
+      assert.ok((await collapses.count()) >= 2, "the request and the brief are both collapsed lines");
+      const request = collapses.first();
+      assert.equal(await request.locator(tid("rollover-collapse-toggle")).getAttribute("aria-expanded"), "false", "collapsed by default");
+      await request.locator(tid("rollover-collapse-toggle")).click();
+      assert.ok((await request.locator(tid("rollover-collapse-body")).innerText()).includes("being rolled over into a fresh one"));
+      const brief = collapses.last();
+      await brief.locator(tid("rollover-collapse-toggle")).click();
+      assert.ok((await brief.locator(tid("rollover-collapse-body")).innerText()).includes("This chat continues"));
       await shot(page(), OUT, "C4");
+
+      // A long message far up the earlier session, past the page the chat opens with: "Show all" and
+      // "Show less" work there as anywhere, and the pages the reader scrolled up through stay loaded.
+      const current = (await page().locator(tid("chat-view")).getAttribute("data-chat-id")) as string;
+      const elsewhere = await newChat(page(), scratchDir("helm-e2e-chat-"));
+      const db = new DatabaseSync(path.join(profile, "helm.sqlite3"));
+      const first = (db.prepare("SELECT min(timestamp) AS t FROM messages WHERE chat_id = ?").get(old) as { t: number }).t;
+      const put = db.prepare("INSERT INTO messages(chat_id, source_key, role, status, timestamp, text, details) VALUES (?, ?, ?, 'complete', ?, ?, ?)");
+      const report = `The report is ready. ${"It goes on for a while. ".repeat(40)}The last words of the report.`;
+      put.run(old, "e2e-report", "user", first - 1000, `[Message from another chat: "Release checks" (${elsewhere})]\nIt does not count as the user.\n\n${report}`, '{"origin":"other_chat"}');
+      // And the notice an automatic roll-over leaves, which a roll-over by hand does not.
+      put.run(old, "e2e-notice", "context", first - 1001, "Helm is rolling this chat over to prevent long running sessions.", '{"contextKind":"rollover","roll":{"tokens":310000,"at":300000,"window":1000000}}');
+      for (let i = 1; i <= 140; i++) put.run(old, `e2e-fill-${i}`, "assistant", first - 1000 + i, `Note ${i} of the earlier session.`, "{}");
+      db.close();
+      await openChat(page(), current);
+      const more = page().locator(tid("bubble-more"));
+      for (let i = 0; i < 60 && !(await more.count()); i++) {
+        await page().locator(tid("transcript")).hover();
+        await page().mouse.wheel(0, -2000);
+        await page().waitForTimeout(150);
+      }
+      const said = page().locator(tid("said-bubble")).filter({ has: more });
+      assert.equal((await said.innerText()).includes("The last words of the report."), false, "only its first sentence shows");
+      for (const [open, label] of [[true, "Show less"], [false, "Show all"]] as const) {
+        await more.click();
+        // Long enough for a re-read of the chat to have come back.
+        await page().waitForTimeout(1500);
+        assert.equal(await more.count(), 1, "the message the reader clicked is still there");
+        assert.equal(await more.innerText(), label);
+        assert.equal((await said.innerText()).includes("The last words of the report."), open);
+      }
+      await page().locator(tid("rollover-notice-text")).hover();
+      const facts = await page().locator(tid("rollover-card")).innerText({ timeout: 5_000 });
+      for (const n of [310_000, 300_000, 1_000_000]) assert.ok(facts.replace(/\D/g, "").includes(String(n)), `the notice's card says ${n}: ${facts}`);
     } catch (e) {
       await shot(page(), OUT, "C4-FAILED");
       throw new Error(`${(e as Error).message}\n--- app log tail ---\n${app?.log().slice(-3000)}`);

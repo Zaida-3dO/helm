@@ -386,6 +386,7 @@ pub fn apply(
         timestamp: helm_core::now_ms(),
         kind: ContextKind::Edit,
         text: "Message edited and sent again; the earlier version is kept in the history.".into(),
+        roll: None,
     });
     log.append_with_parent(&mut marker, parent)
         .map_err(|e| internal(e.to_string()))?;

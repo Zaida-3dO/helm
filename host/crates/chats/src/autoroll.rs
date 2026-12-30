@@ -154,6 +154,35 @@ pub(crate) fn size_of(sh: &Shared, chat_id: &str) -> Option<RollSize> {
         .flatten()
 }
 
+/// The window the chat's model holds — the figure its model works in — for the roll-over notice's
+/// hover: a local chat's reported window ([`window_of`]), a Claude chat's reported window or its
+/// model's figure ([`crate::turn_usage::chat_window`]). `None` when a local server does not say.
+pub(crate) fn model_window(sh: &Shared, chat_id: &str) -> Option<u64> {
+    if let Some(w) = window_of(sh, chat_id) {
+        return Some(w.tokens);
+    }
+    sh.db
+        .snapshot(|tx| -> rusqlite::Result<Option<u64>> {
+            let row: Option<(String, bool)> = tx
+                .query_row(
+                    &format!(
+                        "SELECT COALESCE({}, 'default'), c.provider IS NOT NULL
+                         FROM chats c WHERE c.id = ?1",
+                        crate::local::MODEL_ID_SQL
+                    ),
+                    [chat_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((model, local)) = row else {
+                return Ok(None);
+            };
+            Ok((!local).then(|| crate::turn_usage::chat_window(tx, chat_id, &model)))
+        })
+        .ok()
+        .flatten()
+}
+
 /// Store the chat's own size (0 for never), or `None` to follow the usual one again. The caller
 /// has put it within the chat's range.
 pub fn set_own(tx: &Connection, chat_id: &str, tokens: Option<u64>) -> rusqlite::Result<()> {
@@ -290,12 +319,11 @@ pub(crate) fn over_the_line(
         .filter(|n| *n >= line))
 }
 
-/// The line the old chat gets when Helm starts the roll over by itself.
-pub(crate) fn note(tokens: u64) -> String {
-    format!(
-        "Helm is rolling this chat over: its context reached {} tokens. The agent is writing a hand-off and the work carries on in a new chat; this one will be archived.",
-        tokens
-    )
+/// The line the old chat gets when Helm starts the roll over by itself: one sentence on screen.
+/// The numbers the reader hovers for (the context reached, the size it rolls over at, the window
+/// its model holds) ride in the row's `roll` ([`crate::types::RollInfo`]), not in the words.
+pub(crate) fn note() -> String {
+    "Helm is rolling this chat over to prevent long running sessions.".to_owned()
 }
 
 #[cfg(test)]
