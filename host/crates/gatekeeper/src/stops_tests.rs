@@ -280,7 +280,10 @@ fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
     assert!(!t.held("no-such-chat", "r2"));
 
     t.say(&c, "All done. The tests pass.");
-    assert!(!t.held(&c, "r3"), "a message that does not ask");
+    assert!(
+        t.held(&c, "r3"),
+        "a message that does not ask is looked at too"
+    );
     t.say(&c, STOPPING);
     assert!(t.held(&c, "r4"));
     let now = helm_core::now_ms();
@@ -365,6 +368,54 @@ fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
         "and its turn end leaves no record"
     );
     assert!(t.sent().is_empty());
+}
+
+/// A turn end that says nothing about stopping is looked at by a local model first, acted on only
+/// for work surely left, and leaves no record when the chat is let finish.
+#[test]
+fn a_turn_end_in_any_words_gets_a_light_look() {
+    let t = t();
+    t.mode(Some(workmode::Mode::Run));
+    t.say(&t.chat, "Two words are left; DAMSON is next.");
+    let answer = |class: &str, confidence: f64| {
+        json!({"class": class, "question": "One word is left", "default": "Say it",
+               "reason": "r", "confidence": confidence})
+    };
+    let finish = |run: &str, said: Result<Value, String>| {
+        t.fake.answers.lock().unwrap().push_back(said);
+        let Offered::Hold(h) = t.gate.begin(&t.chat, &T::end(run)) else {
+            panic!("{run} was not held");
+        };
+        t.gate.finish(*h);
+    };
+    // (the model's word on it: none of these is acted on)
+    for (run, said) in [
+        ("done", Ok(answer("done", 0.9))),
+        ("guessed", Ok(answer("asked_by_user", 0.9))),
+        ("unsure", Ok(answer("unfinished", 0.2))),
+        ("garbled", Ok(json!({"class": "?"}))),
+    ] {
+        finish(run, said);
+        assert_eq!(t.last_verdict(), StopOutcome::Done { line: None }, "{run}");
+        assert!(t.all().is_empty(), "{run}: no record");
+    }
+    assert!(t.flag().is_none() && t.sent().is_empty());
+    assert_eq!(t.fake.jobs.lock().unwrap()[0]["onLocal"], true);
+
+    // With no local model to ask, the chat's own judge is; work left is carried on with.
+    t.fake
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Err("no local model is set up".into()));
+    finish("left", Ok(answer("unfinished", 0.9)));
+    assert_eq!(t.last_verdict(), StopOutcome::Continue);
+    assert_eq!(
+        t.fake.jobs.lock().unwrap().last().unwrap()["onLocal"],
+        false
+    );
+    assert_eq!(t.sent().len(), 1);
+    assert_eq!(t.ask("left").verdict, "decided");
 }
 
 #[test]
@@ -713,15 +764,19 @@ fn a_chat_that_wakes_itself_gets_no_new_nudges_and_no_second_flag() {
         }
     );
 
-    // A turn that ends plainly finishes the work as well, without a look from the judge: what
-    // another chat hands over after it starts a new count, and what came before does not.
+    // A turn that ends plainly and is judged done finishes the work as well: what another chat
+    // hands over after it starts a new count, and what came before does not.
     let t = self::t();
     t.mode(Some(workmode::Mode::Run));
     t.run("p0", ask("Start step one?"));
     t.user_says("other_chat", helm_core::now_ms());
     assert_eq!(t.chain(), 1);
     t.say(&t.chat, "Phase two is merged and the tests pass.");
-    assert!(!t.held(&t.chat, "p1"));
+    t.fake.answers.lock().unwrap().push_back(done().unwrap());
+    let Offered::Hold(h) = t.gate.begin(&t.chat, &T::end("p1")) else {
+        panic!("p1 was not held");
+    };
+    t.gate.finish(*h);
     assert_eq!(t.chain(), 1, "the count itself stays");
     t.user_says("other_chat", helm_core::now_ms() + 60_000);
     assert_eq!(t.chain(), 0);

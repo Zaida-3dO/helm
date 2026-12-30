@@ -608,6 +608,15 @@ pub fn note_stop(
     Ok(())
 }
 
+/// Forget a stop record: a light look that found nothing keeps none.
+pub fn drop_ask(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM gate_asks WHERE id = ?1 AND channel = 'stop'",
+        [id],
+    )?;
+    Ok(())
+}
+
 /// The chat finished its work, and the user was told how many nudges it took. Work handed over
 /// from now on starts a new count.
 pub fn note_done(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<()> {

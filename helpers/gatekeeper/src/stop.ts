@@ -1,7 +1,6 @@
 // The stop judge. The host starts this same helper with a job whose kind is "stop" when a chat
-// ends a clean turn in a working mode that runs to completion, and the turn looks like it may be
-// about to wait for the user: a question, a "Stopped:" line, one of a few phrases. The host holds
-// the turn end, asks this helper what the end of the turn is, and decides from its own facts.
+// ends a clean turn in a working mode that runs to completion: it may be about to wait for the
+// user, or to stop with work left. The host holds the turn end, asks this helper what the end of the turn is, and decides from its own facts.
 //
 // - The job carries the chat's title, its last few turns (each user turn says where it came
 //   from), the tail of the chat's last message, and the facts the host read from its own
@@ -102,7 +101,7 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
     );
   } else {
     parts.push(
-      "A coding-assistant chat has ended a turn and looks like it is about to stop and wait for its user. The user set Helm to run to completion, so unless stopping truly is right Helm will tell the chat to carry on with a sensible default and record the choice for the user to review. Classify this end of turn.",
+      "A coding-assistant chat has ended a turn, and may be about to stop and wait for its user or to leave work undone. The user set Helm to run to completion, so unless stopping truly is right Helm will tell the chat to carry on with a sensible default and record the choice for the user to review. Classify this end of turn.",
       'Classify it as exactly one of:',
       '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done". So is a chat that is collecting a list from the user (requests, feedback) and says it is waiting for the rest, or for the user to say the list is complete: there is no step to carry on with, and starting on half a list would be wrong.',
       '- "continue": the chat stopped only to ask permission for its next step, or raised a question of its own that the user never asked to be consulted on (such as which of two ways to build something), and a reasonable, easy-to-undo default exists. Name what it was about to ask ("question") and the default to take instead ("default").',

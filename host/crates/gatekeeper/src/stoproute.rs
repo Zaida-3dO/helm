@@ -1,7 +1,8 @@
 //! The stop judge's decision table, kept pure so one table can test all of it.
 //!
-//! A chat ends a turn and may be about to wait for the user. [`pre_model`] says which turn ends
-//! the judge never looks at (nothing is asked of a model for them), [`parse_answer`] checks what
+//! A chat ends a turn and may be about to wait for the user, or to stop with work left.
+//! [`pre_model`] says which turn ends the judge never looks at (nothing is asked of a model for
+//! them), [`reads_like_stop`] which of the rest say so themselves, [`parse_answer`] checks what
 //! the model said, and [`route`] turns that into what Helm does, with the facts it can check for
 //! itself:
 //!
@@ -22,6 +23,14 @@ use serde_json::Value;
 pub const STOP_CAPS: Caps = Caps {
     running: 1,
     waiting: 10,
+    per_hour: 60,
+};
+
+/// The same for turn ends that do not read like a stop, counted apart so they never use up the
+/// judgements of those that do.
+pub const QUIET_CAPS: Caps = Caps {
+    running: 1,
+    waiting: 3,
     per_hour: 60,
 };
 
@@ -92,9 +101,15 @@ pub fn tail(text: &str, max: usize) -> String {
     text.chars().skip(n.saturating_sub(max)).collect()
 }
 
+/// Whether the end of a message itself says the chat may be stopping short: it reads like a stop
+/// or names work left. A turn end that does neither is looked at too, more lightly: the judge acts
+/// on it only when it finds work left.
+pub fn reads_like_stop(last: &str) -> bool {
+    looks_like_stop(last) || leaves_work(last)
+}
+
 /// Whether a chat's last message reads like a stop: a question mark near the end, a "Stopped:"
-/// line, or one of a fixed list of phrases. A cheap test that keeps most turn ends away from the
-/// model; a miss is today's behaviour.
+/// line, or one of a fixed list of phrases.
 pub fn looks_like_stop(last: &str) -> bool {
     let end = tail(last, TAIL_CHARS);
     if end.contains('?') {
@@ -212,7 +227,8 @@ pub enum Skip {
     CheckIn,
     SideChat,
     LiveConversation,
-    NotAStop,
+    /// It asks nothing, and what it names as left went to the chat it reported to.
+    HandedOver,
     /// It is collecting a list from the user, and the list is not finished.
     Gathering,
     OpenWait,
@@ -228,8 +244,8 @@ pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
         Some(Skip::SideChat)
     } else if p.live_conversation {
         Some(Skip::LiveConversation)
-    } else if !(looks_like_stop(p.last) || (leaves_work(p.last) && !p.handed_over)) {
-        Some(Skip::NotAStop)
+    } else if p.handed_over && !looks_like_stop(p.last) {
+        Some(Skip::HandedOver)
     } else if is_gathering(p.last) {
         Some(Skip::Gathering)
     } else if p.open_wait {
@@ -681,7 +697,7 @@ mod tests {
                     p.last = "Reported. The remaining step is the release chat's.";
                     p.handed_over = true
                 },
-                Some(Skip::NotAStop),
+                Some(Skip::HandedOver),
             ),
             ("a side chat", |p| p.side_chat = true, Some(Skip::SideChat)),
             (
@@ -690,9 +706,9 @@ mod tests {
                 Some(Skip::LiveConversation),
             ),
             (
-                "a message that does not ask",
-                |p| p.last = "All done. The tests pass.",
-                Some(Skip::NotAStop),
+                "a message that does not ask is looked at too",
+                |p| p.last = "Two words are left; DAMSON is next.",
+                None,
             ),
             (
                 "a declared wait",

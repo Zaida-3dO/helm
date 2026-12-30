@@ -3,10 +3,14 @@
 //!
 //! The chat runtime offers each turn end it may hand over ([`StopJudge::offer`], on the chat's
 //! actor, answered at once). Most never get further: the pure table in [`crate::stoproute`]
-//! passes gather-only chats, check-in chats, side chats, live phone conversations, messages that
-//! neither look like a stop nor name work left, and chats with a declared wait. The rest are held,
-//! and the judging runs on a thread of its own. A chat on a local model is judged by a local model
-//! only, so its words stay on this PC:
+//! passes gather-only chats, check-in chats, side chats, live phone conversations, handed-over
+//! chats that ask nothing, and chats with a declared wait. Every other turn end is held, and the
+//! judging runs on a thread of its own. A chat on a local model is judged by a local model only,
+//! so its words stay on this PC.
+//!
+//! A turn end that does not read like a stop ([`crate::stoproute::reads_like_stop`]) gets a light
+//! look: a local model is asked first, within limits of its own, the judge acts only when it is
+//! sure work is left, and a turn end it lets stop leaves no record. Otherwise:
 //!
 //! 1. a chat that already needs the user (a pending permission, a flag, a card) is simply let
 //!    stop, and so is one whose own background jobs still run: they wake it when they end (a job
@@ -24,7 +28,7 @@
 //! finds nothing, and then nothing else happens — no nudge, no flag. A nudge is a message from
 //! Helm (never the user's own words), sent only after its verdict was applied.
 //!
-//! Every held turn end leaves one `gate_asks` row (channel `stop`): a nudge is a decision made
+//! Every other held turn end leaves one `gate_asks` row (channel `stop`): a nudge is a decision made
 //! for the user, a stop is an escalation with its class, a finished chat is a pass. A stop is
 //! also flagged, so it reaches Needs attention, the badge and the away alerts.
 
@@ -32,7 +36,7 @@ use crate::route::{self, Slot};
 use crate::scrub;
 use crate::service::Gate;
 use crate::settings::GateSettings;
-use crate::stoproute::{self, Answer, Facts, Nudge, Pre, Route, Skip, Usage};
+use crate::stoproute::{self, Answer, Class, Facts, Nudge, Pre, Route, Skip, Usage};
 use crate::store::{self, StopRecord};
 use crate::workmode::{self, Mode};
 use helm_chats::runtime::{ChatRuntime, Judge, GATEKEEPER_TIMEOUT};
@@ -48,6 +52,9 @@ use std::time::Duration;
 
 /// How much of the last message the helper reads.
 const LAST_CHARS: usize = 6_000;
+
+/// The time a light look gets, so a busy local model does not hold a finished chat for long.
+const QUIET_MS: u64 = 20_000;
 
 /// How long a background job counts as something the chat waits for. A test run or a build ends
 /// and wakes the chat; a dev server or a watcher never does, and must not keep the judge away.
@@ -150,6 +157,8 @@ pub struct StopGate {
     events: Arc<dyn EventSink>,
     host: Arc<dyn Host>,
     gate: Arc<Gate>,
+    /// The light looks' own limits.
+    quiet: Arc<Gate>,
 }
 
 /// A held turn end on its way to the judging thread.
@@ -160,6 +169,8 @@ pub(crate) struct Held {
     slot: Slot,
     settings: GateSettings,
     started: i64,
+    /// It does not read like a stop: a light look.
+    quiet: bool,
 }
 
 enum Offered {
@@ -173,6 +184,7 @@ struct Seen {
     settings: GateSettings,
     title: String,
     skip: Option<Skip>,
+    quiet: bool,
 }
 
 impl StopGate {
@@ -190,6 +202,7 @@ impl StopGate {
             events,
             host,
             gate: Arc::new(Gate::with_caps(stoproute::STOP_CAPS)),
+            quiet: Arc::new(Gate::with_caps(stoproute::QUIET_CAPS)),
         })
     }
 
@@ -220,6 +233,7 @@ impl StopGate {
                         settings,
                         title,
                         skip: Some(Skip::GatherOnly),
+                        quiet: false,
                     }));
                 }
                 // A chat in check-in mode is never looked at further: stop reading here.
@@ -229,6 +243,7 @@ impl StopGate {
                         settings,
                         title,
                         skip: Some(Skip::CheckIn),
+                        quiet: false,
                     }));
                 }
                 let last = last_message(tx, chat_id)?;
@@ -247,6 +262,7 @@ impl StopGate {
                     settings,
                     title,
                     skip: stoproute::pre_model(&pre),
+                    quiet: !stoproute::reads_like_stop(&last),
                 }))
             })
             .ok()
@@ -263,14 +279,20 @@ impl StopGate {
         if let Some(skip) = seen.skip {
             // It ended without asking for anything: what it had is finished, so work handed to it
             // from now on starts a new count.
-            if skip == Skip::NotAStop {
+            if seen.quiet && matches!(skip, Skip::HandedOver | Skip::Gathering | Skip::OpenWait) {
                 let _ = self.db.write(|tx| store::note_end(tx, chat_id, now));
             }
             return Offered::Pass;
         }
         let ask_id = uuid::Uuid::new_v4().to_string();
-        let slot = match self.gate.lock().admit(now) {
+        let gate = self.gate_for(seen.quiet);
+        let admitted = gate.lock().admit(now);
+        let slot = match admitted {
             Ok(s) => s,
+            Err(_) if seen.quiet => {
+                let _ = self.db.write(|tx| store::note_end(tx, chat_id, now));
+                return Offered::Pass;
+            }
             Err(why) => {
                 let reason = match why {
                     route::PassReason::Paused => "paused",
@@ -304,7 +326,7 @@ impl StopGate {
         });
         if !matches!(opened, Ok(true)) {
             // The record could not be opened, or this run already has one.
-            self.gate.release(slot);
+            gate.release(slot);
             return Offered::Pass;
         }
         Offered::Hold(Box::new(Held {
@@ -314,15 +336,28 @@ impl StopGate {
             slot,
             settings: seen.settings,
             started: now,
+            quiet: seen.quiet,
         }))
+    }
+
+    fn gate_for(&self, quiet: bool) -> &Gate {
+        if quiet {
+            &self.quiet
+        } else {
+            &self.gate
+        }
     }
 
     /// Judge one held turn end, and answer for it. Runs on a thread of its own.
     pub(crate) fn finish(&self, held: Held) {
         let mut slot = held.slot;
-        let decided = self.decide(&held, &mut slot);
+        let mut decided = self.decide(&held, &mut slot);
         // The helper is done: the next waiting judgement may start while this one settles.
-        self.gate.release(slot);
+        self.gate_for(held.quiet).release(slot);
+        if held.quiet && matches!(decided.call, Call::Failed) {
+            // Nothing said it was stopping short: it finishes as it would have.
+            decided = Decided::quiet("unchecked");
+        }
         self.apply(&held, decided);
     }
 
@@ -375,7 +410,8 @@ impl StopGate {
             .unless_repeated(&read.chain);
         }
         // The helper runs only when a slot is free, within the time the hold leaves it.
-        if !self.gate.wait_to_run(*slot, self.host.wait_for_slot()) {
+        let gate = self.gate_for(h.quiet);
+        if !gate.wait_to_run(*slot, self.host.wait_for_slot()) {
             log::info!("the stop judge was busy too long for chat {}", h.chat_id);
             return failed();
         }
@@ -399,9 +435,19 @@ impl StopGate {
         });
         if let Some(ms) = self.host.helper_ms() {
             job["timeoutMs"] = json!(ms);
+        } else if h.quiet {
+            job["timeoutMs"] = json!(QUIET_MS);
         }
         let mut by = Judge::Claude;
-        let answer = match self.host.run_helper(&job, read.local) {
+        let ran = if h.quiet && !read.local {
+            // A local model is enough for a light look; the chat's own judge stands in for it.
+            self.host
+                .run_helper(&job, true)
+                .or_else(|_| self.host.run_helper(&job, false))
+        } else {
+            self.host.run_helper(&job, read.local)
+        };
+        let answer = match ran {
             Ok((v, judge)) => {
                 by = judge;
                 let a = stoproute::parse_answer(&v);
@@ -426,12 +472,19 @@ impl StopGate {
             // A local model too busy to answer says nothing about the judge of the other chats.
             if !read.local
                 && !self.host.shutting_down()
-                && self.gate.lock().note_failure(helm_core::now_ms())
+                && gate.lock().note_failure(helm_core::now_ms())
             {
                 log::warn!("the stop judge paused itself after repeated failures");
             }
             return failed();
         };
+        // A turn end that does not read like a stop is acted on only for work surely left: any
+        // other word on it would be the model's guess about a chat that asked for nothing.
+        let left = matches!(answer.class, Class::Continue | Class::Unfinished)
+            && answer.confidence >= h.settings.bar();
+        if h.quiet && !left && answer.class != Class::Done {
+            return Decided::quiet("not_asked");
+        }
         let call = match stoproute::route(&answer, &facts) {
             Route::Continue(n) => Call::Continue(n),
             Route::Stop { kind, line } => Call::Stop {
@@ -493,6 +546,10 @@ impl StopGate {
     fn apply(&self, h: &Held, d: Decided) {
         let now = helm_core::now_ms();
         let chat = h.chat_id.as_str();
+        if h.quiet && matches!(d.call, Call::Done) {
+            self.let_finish(h, &d, now);
+            return;
+        }
         let scrubbed =
             |s: &str, max: usize| -> String { scrub::scrub(s).chars().take(max).collect() };
         let (reason, confidence) = match &d.answer {
@@ -579,17 +636,7 @@ impl StopGate {
                 applied
             }
             Call::Done => {
-                let line = (d.nudges > 0).then(|| {
-                    format!(
-                        "Run finished: {} {} made for you on the way.",
-                        d.nudges,
-                        if d.nudges == 1 {
-                            "choice was"
-                        } else {
-                            "choices were"
-                        }
-                    )
-                });
+                let line = finished_line(d.nudges);
                 let applied = self
                     .host
                     .verdict(chat, &h.run_id, StopOutcome::Done { line });
@@ -615,6 +662,31 @@ impl StopGate {
         // Helm did not make as one it did.
         rec.state = if applied { "open" } else { "withdrawn" };
         self.write_record(h, d.by, &rec, now);
+    }
+
+    /// A light look found nothing to act on: the turn finishes, and no record stays of it.
+    fn let_finish(&self, h: &Held, d: &Decided, now: i64) {
+        let chat = h.chat_id.as_str();
+        // Only a model that called the work done has seen it finished.
+        let done = d.pass_reason.is_none();
+        let line = done.then(|| finished_line(d.nudges)).flatten();
+        let applied = self
+            .host
+            .verdict(chat, &h.run_id, StopOutcome::Done { line });
+        let _ = self.db.write(|tx| {
+            if applied && done {
+                store::note_done(tx, chat, now)?;
+            } else if applied {
+                store::note_end(tx, chat, now)?;
+            }
+            store::drop_ask(tx, &h.ask_id)
+        });
+        self.events.emit(
+            AppEvent::new("gate")
+                .with("askId", h.ask_id.clone())
+                .with("chatId", h.chat_id.clone())
+                .with("what", "passed".to_owned()),
+        );
     }
 
     fn write_record(&self, h: &Held, by: &str, rec: &Rec, now: i64) {
@@ -715,6 +787,7 @@ impl StopGate {
             events: self.events.clone(),
             host: self.host.clone(),
             gate: self.gate.clone(),
+            quiet: self.quiet.clone(),
         }
     }
 }
@@ -771,6 +844,18 @@ impl Decided {
             _ => self,
         }
     }
+}
+
+/// What the chat's transcript says of the choices made for the user in a finished run.
+fn finished_line(nudges: i64) -> Option<String> {
+    (nudges > 0).then(|| {
+        let made = if nudges == 1 {
+            "choice was"
+        } else {
+            "choices were"
+        };
+        format!("Run finished: {nudges} {made} made for you on the way.")
+    })
 }
 
 /// What a stop is recognised by when it comes back: its question, or its line when it has none.
