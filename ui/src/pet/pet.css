@@ -150,34 +150,32 @@ html[data-theme='dark'] .pet-preview {
   transform-origin: 32px 38.2px;
 }
 .pet-retriever .pet-eyes {
-  transform-origin: 32px 20.5px;
+  transform-origin: 49.4px 19px;
 }
 
-/* The retriever: a low head when down or asleep, a tilted head and a lifted paw while it waits,
-   ears flying when it celebrates, a tucked tail after a failure. */
-.pet-retriever.pet-pose-failed .pet-head,
+/* The retriever: a hung head when down or asleep, a raised head while it waits (its drawing also
+   lifts a front paw), the ear flying when it celebrates. A light rim keeps its "z"s readable on dark. */
+.pet-retriever.pet-pose-failed .pet-head {
+  transform: translate(-1.5px, 4px) rotate(9deg);
+  transform-origin: 40px 34px;
+}
 .pet-retriever.pet-pose-sleeping .pet-head {
-  transform: translateY(2px);
+  transform: translate(-1px, 3.5px) rotate(8deg);
+  transform-origin: 40px 34px;
 }
 .pet-retriever.pet-pose-waiting .pet-head {
   transform: rotate(-8deg);
-  transform-origin: 32px 34px;
-}
-.pet-retriever.pet-pose-waiting .pet-paw-r {
-  transform: rotate(-32deg);
-  transform-origin: 36px 47px;
+  transform-origin: 42px 34px;
 }
 .pet-retriever.pet-pose-celebrate .pet-ear-l {
-  transform: rotate(20deg);
-  transform-origin: 22px 14px;
+  transform: rotate(30deg);
+  transform-origin: 43px 15px;
 }
-.pet-retriever.pet-pose-celebrate .pet-ear-r {
-  transform: rotate(-20deg);
-  transform-origin: 42px 14px;
-}
-.pet-retriever.pet-pose-failed .pet-tail {
-  transform: translate(-3px, 3px) rotate(22deg);
-  transform-origin: 44px 53px;
+.pet-retriever .pet-z {
+  stroke: var(--pet-light);
+  stroke-width: 0.8px;
+  stroke-linejoin: round;
+  paint-order: stroke;
 }
 
 .pet-puffin.pet-pose-failed .pet-head {
@@ -458,7 +456,7 @@ html[data-theme='dark'] .pet-preview {
 [data-pet-motion='on'] .pet-retriever.pet-pose-working .pet-tail,
 [data-pet-motion='on'] .pet-retriever.pet-pose-waiting .pet-tail,
 [data-pet-motion='on'] .pet-retriever.pet-pose-celebrate .pet-tail {
-  transform-origin: 44px 53px;
+  transform-origin: 14px 40px;
   animation: pet-sway 1.8s ease-in-out infinite alternate;
 }
 [data-pet-motion='on'] .pet-retriever.pet-pose-working .pet-tail {
