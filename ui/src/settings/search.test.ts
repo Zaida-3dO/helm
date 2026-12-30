@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchesQuery, searchTerms } from './search.ts';
+import { matchesQuery, rowText, searchTerms } from './search.ts';
 import { settingsParts } from './settingsText.ts';
 
 test('search words must all appear, in any order, ignoring case', () => {
@@ -15,6 +15,9 @@ test('search words must all appear, in any order, ignoring case', () => {
   ];
   for (const [text, q, want] of rows) assert.equal(matchesQuery(text, q), want, `${q} in ${text}`);
   assert.deepEqual(searchTerms('  Send  Key '), ['send', 'key']);
+  // Help that only shows in a tooltip is searched with its row.
+  const row = { textContent: 'Archive finished chats', querySelectorAll: () => [{ getAttribute: () => 'Pinned chats are left alone.' }] };
+  assert.ok(matchesQuery(rowText(row as unknown as Element), 'archive pinned'));
 });
 
 test('every pane is searchable by its own words, whichever group it lives in', () => {

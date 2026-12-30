@@ -91,6 +91,14 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
     onClose();
     it.onSelect?.();
   };
+  // A submenu sits outside the scrolling part, so it is not cut off there: level with its item, and
+  // no lower than the window.
+  const placeSub = (node: HTMLDivElement | null) => {
+    const menu = el.current?.getBoundingClientRect();
+    const slot = node?.parentElement?.getBoundingClientRect();
+    if (!node || !menu || !slot) return;
+    node.style.top = `${Math.min(slot.top - 5, innerHeight - 8 - node.offsetHeight) - menu.top}px`;
+  };
   const disabled = items.map((i) => !!(i.disabled || i.heading !== undefined));
   const hint = (it: MenuItem) => (it.command !== undefined ? keys.chordFor(it.command) : it.shortcut);
   const runs = menuRuns(items);
@@ -119,7 +127,7 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
         {it.submenu && <Icon name="chevron-right" size={12} />}
       </button>
       {it.submenu && sub === i && (
-        <div className="ui-menu ui-submenu" role="menu">
+        <div ref={placeSub} className="ui-menu ui-submenu" role="menu">
           {it.submenu.map((s) => (
             <button
               key={s.id}
@@ -156,7 +164,9 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            setActive(nextIndex(active, e.key === 'ArrowDown' ? 1 : -1, disabled));
+            const next = nextIndex(active, e.key === 'ArrowDown' ? 1 : -1, disabled);
+            setActive(next);
+            el.current?.querySelector(`[data-item="${CSS.escape(items[next]?.id ?? '')}"]`)?.scrollIntoView({ block: 'nearest' });
           } else if ((e.key === 'Enter' || e.key === ' ') && active >= 0) {
             e.preventDefault();
             const it = items[active];
@@ -170,17 +180,19 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
           }
         }}
       >
-        {runs.map((run, ri) =>
-          run.head ? (
-            <div key={run.head.id} role="group" aria-labelledby={`${uid}-g${ri}`} className="ui-menu-group">
-              {run.head.separator && <div className="ui-menu-sep" role="separator" />}
-              <div id={`${uid}-g${ri}`} className="ui-menu-heading">{run.head.heading}</div>
-              {run.items.map(({ it, i }) => slot(it, i))}
-            </div>
-          ) : (
-            <Fragment key={`run-${ri}`}>{run.items.map(({ it, i }) => slot(it, i))}</Fragment>
-          ),
-        )}
+        <div className="ui-menu-scroll" onScroll={() => setSub(null)}>
+          {runs.map((run, ri) =>
+            run.head ? (
+              <div key={run.head.id} role="group" aria-labelledby={`${uid}-g${ri}`} className="ui-menu-group">
+                {run.head.separator && <div className="ui-menu-sep" role="separator" />}
+                <div id={`${uid}-g${ri}`} className="ui-menu-heading">{run.head.heading}</div>
+                {run.items.map(({ it, i }) => slot(it, i))}
+              </div>
+            ) : (
+              <Fragment key={`run-${ri}`}>{run.items.map(({ it, i }) => slot(it, i))}</Fragment>
+            ),
+          )}
+        </div>
       </div>
     </>,
     document.body,

@@ -2,7 +2,8 @@
 // ready-made ones. The time is the biggest thing on a row and a switch turns one on or off; the rest
 // of its actions sit in More. The editor opens one level down inside the place and always shows the
 // next two run times. Every change goes to the host; the list follows its `schedules` event.
-// Settings → Schedules only says where they are and what time zone they run in.
+// The line on top says when they run and in which time zone; Settings → Schedules only says where
+// they are.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Run, Schedule, Template } from '../../schedules/api.ts';
@@ -31,7 +32,7 @@ import './schedules-pane.css';
 
 const DAY = 86_400_000;
 
-/** The machine's time zone, e.g. "Europe/London (UTC+01:00)". */
+/** The machine's time zone, e.g. "Europe/London, UTC+01:00". */
 function timeZoneText(): string {
   const name = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const off = -new Date().getTimezoneOffset();
@@ -82,11 +83,10 @@ export function SchedulesSettings() {
   );
 }
 
-/** The last run of each listed schedule, so a failed one can say why on its row. Read once per
- *  schedule and again when the schedule moves. */
+/** The last run of each listed schedule, so a failed one can say why on its row. Read again with
+ *  every new list: a run can end in failure without the schedule itself changing. */
 function useLastRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<string, Run | null> {
   const [runs, setRuns] = useState<Map<string, Run | null>>(new Map());
-  const key = (list ?? []).map((s) => `${s.id}:${s.revision}`).join(',');
   useEffect(() => {
     const wanted = (list ?? []).filter((s) => s.state === 'active' || s.state === 'paused');
     if (wanted.length === 0) {
@@ -109,8 +109,7 @@ function useLastRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<st
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, key]);
+  }, [store, list]);
   return runs;
 }
 
@@ -293,6 +292,9 @@ export function SchedulesPane() {
           <ScheduleEditor start={editing} chats={chats} projects={projects} boards={boards} now={now} onSave={save} onClose={() => setEditing(null)} />
         ) : (
           <>
+            <p className="sched-fine" data-testid="schedule-zone">
+              Schedules run while Helm is open and this computer is awake. Missed runs are made once. Times are {timeZoneText()}.
+            </p>
             {error && <LoadFailed what="Schedules" why={error} onRetry={() => void store.refresh()} />}
             {!error && !list && <LoadingItems rows={3} />}
             {!error && list && reminders.length > 0 && (
@@ -464,6 +466,8 @@ function ScheduleRow({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const inactive = s.state === 'completed' || s.state === 'cancelled';
+  // The host refuses every change to a cancelled one; a finished one can still be given a new time.
+  const cancelled = s.state === 'cancelled';
   // A schedule that finished by itself can be switched back on (the same as Undo on its notice).
   const ended = s.state === 'completed' && !!s.endedReason;
   const ends = endSummary(s.definition, s.runCount);
@@ -476,11 +480,11 @@ function ScheduleRow({
       (r) => live && setRuns(r.runs),
       (e) => live && toast.show({ kind: 'error', text: errorText(e) }),
     );
-    // Re-read when the schedule moves (a run was claimed).
+    // Re-read with every new list: a run was claimed, or one ended.
     return () => {
       live = false;
     };
-  }, [open, store, s.id, s.revision]);
+  }, [open, store, s]);
 
   const act = async (f: () => Promise<unknown>) => {
     setBusy(true);
@@ -497,7 +501,7 @@ function ScheduleRow({
   const Glyph = failed ? IconWarning : s.definition.kind === 'reminder' ? IconRemind : s.definition.kind === 'script' ? IconTerminal : IconSend;
   const status = s.state !== 'active' || needsApproval(s) || s.nextRunAt == null || s.nextRunAt <= now ? statusText(s, now) : null;
 
-  const actions: ItemAction[] = [{ id: 'edit', icon: <IconEdit size={15} />, label: 'Edit', onClick: onEdit, testId: `schedule-${s.id}-edit`, disabled: busy }];
+  const actions: ItemAction[] = cancelled ? [] : [{ id: 'edit', icon: <IconEdit size={15} />, label: 'Edit', onClick: onEdit, testId: `schedule-${s.id}-edit`, disabled: busy }];
   const more: () => MenuItem[] = () => [
     ...(needsApproval(s) ? [{ id: 'approve', label: maker ? 'Open the chat that asks' : 'Type the program', icon: <IconTerminal size={14} />, onSelect: () => (maker ? onOpenChat(maker) : onEdit()) }] : []),
     ...(ended ? [{ id: 'reopen', label: 'Reopen', icon: <IconRestart size={14} />, onSelect: () => void act(async () => { const out = await store.reopen(s); if (out.note) toast.show({ kind: 'info', text: out.note }); }) }] : []),
@@ -524,7 +528,8 @@ function ScheduleRow({
           }),
         ),
     },
-    { id: 'delete', label: 'Delete schedule', icon: <IconTrash size={14} />, danger: true, onSelect: () => setConfirmDelete(true) },
+    // Deleting is cancelling: on one that is already over it would change nothing on screen.
+    ...(inactive ? [] : [{ id: 'delete', label: 'Delete schedule', icon: <IconTrash size={14} />, danger: true, onSelect: () => setConfirmDelete(true) }]),
   ];
 
   return (
@@ -546,7 +551,7 @@ function ScheduleRow({
       sub={failed && lastRun?.error ? `Last run failed: ${lastRun.error.split('\n')[0]}` : `${timingText(s.definition.timing)} · ${destinationText(s)}`}
       twoLines
       meta={status ? <span data-testid={`schedule-${s.id}-status`}>{status}</span> : undefined}
-      onOpen={onEdit}
+      onOpen={cancelled ? undefined : onEdit}
       actions={actions}
       more={more}
       end={

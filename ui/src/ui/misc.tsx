@@ -1,6 +1,6 @@
 // Pill tabs, the custom tooltip and the notice box.
 
-import { useRef, useState, type ReactNode } from 'react';
+import { isValidElement, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from './controls.tsx';
 import { IconInfo, IconWarning, IconX } from './icons.tsx';
@@ -68,8 +68,23 @@ export function Tooltip({ text, children, delayMs = 400 }: { text: ReactNode; ch
     clearTimeout(timer.current);
     setAt(null);
   };
+  // An info mark has nothing of its own to focus and its words are nowhere else: the host takes the
+  // focus and the name. `data-tip` is what the settings search reads.
+  const help = isValidElement(children) && children.type === IconInfo;
+  const words = typeof text === 'string' ? text : undefined;
   return (
-    <span ref={host} className="ui-tooltip-host" onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide}>
+    <span
+      ref={host}
+      className="ui-tooltip-host"
+      tabIndex={help ? 0 : undefined}
+      role={help ? 'img' : undefined}
+      aria-label={help ? words : undefined}
+      data-tip={words}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+    >
       {children}
       {at &&
         createPortal(

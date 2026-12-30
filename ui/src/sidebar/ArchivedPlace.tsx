@@ -47,6 +47,8 @@ function OpenArchived({ startOver }: { startOver: () => void }) {
   const [now] = useState(() => Date.now());
 
   useEffect(() => void data.loadProjects(), [data]);
+  // Follow the host while open, so a chat archived or restored elsewhere shows.
+  useEffect(() => data.connect(shell.bus), [data, shell.bus]);
 
   const paging = snap.paging.archived;
   const rows = useMemo(() => {

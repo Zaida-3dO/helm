@@ -1,7 +1,8 @@
 // The settings frame: a centred dialog with a 200 px list on the left — search on top, then the
 // four groups, one icon and name per page — and the chosen page beside it. Under 760 wide the list
-// comes first and the page follows it, with a way back. A search lists every matching row from
-// every pane under its pane's name, whatever its group (see search.ts). Panes come from the
+// comes first and the page follows it, with a way back; asking for a page opens it straight away. A
+// search lists every matching row from every pane under its pane's name, whatever its group (see
+// search.ts), under the search box when there is only room for one column. Panes come from the
 // registry; each pane decides whether it saves per control or with a Save.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -51,7 +52,7 @@ function SettingsBody({ close }: { close: () => void }) {
   // Under 760 the list comes first and the page follows it; picking a page opens it over the list.
   const gridRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
-  const [pageOpen, setPageOpen] = useState(false);
+  const [pageOpen, setPageOpen] = useState(() => peekRequestedPane() !== null);
   useEffect(() => {
     const el = gridRef.current;
     if (!el) return;
@@ -61,9 +62,12 @@ function SettingsBody({ close }: { close: () => void }) {
     watch.observe(el);
     return () => watch.disconnect();
   }, []);
+  // Switching between the list and a page removes what had the focus; keep it inside the dialog.
   useEffect(() => {
-    if (!narrow) setPageOpen(false);
-  }, [narrow]);
+    const grid = gridRef.current;
+    if (!narrow || !grid || (document.activeElement && document.activeElement !== document.body)) return;
+    (grid.querySelector<HTMLElement>('.settings-back') ?? grid.querySelector<HTMLElement>('[aria-current]') ?? grid.querySelector('input'))?.focus();
+  }, [narrow, pageOpen]);
   // Filter the rendered rows after every render and whenever a pane changes its own content
   // (data arriving late), so a search never shows a stale list.
   useLayoutEffect(() => {
@@ -197,13 +201,10 @@ function SettingsBody({ close }: { close: () => void }) {
   );
   return (
     <Dialog title="Settings" onClose={close} testId="settings" className="settings-dialog" footer={footer}>
-      <div className="settings-grid" ref={gridRef} data-narrow={narrow || undefined}>
-        {narrow && !pageOpen ? list : (
-          <>
-            {!narrow && list}
-            {page}
-          </>
-        )}
+      <div className="settings-grid" ref={gridRef} data-narrow={narrow || undefined} data-searching={(narrow && searching) || undefined}>
+        {/* Two fixed places, so the search box stays mounted while results appear under it. */}
+        {(!narrow || !pageOpen) && list}
+        {(!narrow || pageOpen || searching) && page}
       </div>
     </Dialog>
   );

@@ -63,6 +63,7 @@ import {
   mutedKindLabel,
   mutedRows,
   parseDelayMinutes,
+  priorityFor,
   RESUME_TEXT,
   snoozeChoices,
   triageKindFor,
@@ -320,6 +321,7 @@ function StuckRow({ row, summary, busy, ops, onOpen, act }: { row: InboxRow; sum
     testId: 'attention-clear',
     disabled: busy,
   });
+  const priority = row.group === 'flagged' ? priorityFor(summary, row.chatId) : null;
   return (
     <Item
       testId="attention-card"
@@ -328,7 +330,20 @@ function StuckRow({ row, summary, busy, ops, onOpen, act }: { row: InboxRow; sum
       lead={<Tile icon={<IconFlag size={15} />} tone="warn" />}
       title={row.title || 'Untitled'}
       titleText={row.title}
-      sub={row.reason}
+      sub={
+        <>
+          {row.project && `${row.project} · `}
+          {priority && (
+            <>
+              <span data-testid="triage-priority" data-priority={priority}>
+                {priority === 'high' ? 'High priority' : 'Normal priority'}
+              </span>
+              {' · '}
+            </>
+          )}
+          {row.reason}
+        </>
+      }
       twoLines
       onOpen={() => onOpen(row.chatId)}
       actions={actions}

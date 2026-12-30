@@ -351,8 +351,9 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
 
 /**
  * One quiet line in the flow with its text behind it: a mark in the timeline, not a message. A
- * click opens the text in the flow. With a `card`, hover shows it as a preview only: the click
- * belongs to the text below, so there is nothing for a click to pin.
+ * click opens the text in the flow. With a `card`, hover shows it as a preview only while folded:
+ * the click belongs to the text below, so there is nothing for a click to pin, and it takes the
+ * preview away.
  */
 function QuietLine({
   rowId,
@@ -380,10 +381,19 @@ function QuietLine({
       data-testid={testId}
       data-count={count}
       data-card={card ? 'true' : undefined}
-      onMouseEnter={card ? (e) => line.hover(rectOf(e.currentTarget)) : undefined}
+      onMouseEnter={card && !open ? (e) => line.hover(rectOf(e.currentTarget)) : undefined}
       onMouseLeave={card ? line.leave : undefined}
     >
-      <button type="button" className="helm-line-head" data-testid={`${testId}-toggle`} onClick={toggle} aria-expanded={open}>
+      <button
+        type="button"
+        className="helm-line-head"
+        data-testid={`${testId}-toggle`}
+        onClick={() => {
+          line.dismiss();
+          toggle();
+        }}
+        aria-expanded={open}
+      >
         <Glyph name="chevron" size={11} className="helm-line-chevron" />
         {head}
       </button>

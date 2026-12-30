@@ -1458,6 +1458,16 @@ dd {
 .settings-grid[data-narrow] {
   grid-template-columns: minmax(0, 1fr);
 }
+/* One column and a search: the box on top, what matched under it. */
+.settings-grid[data-searching] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.settings-grid[data-searching] .settings-list {
+  border-right: 0;
+}
+.settings-grid[data-searching] .settings-list-scroll {
+  display: none;
+}
 .settings-list {
   display: flex;
   flex-direction: column;

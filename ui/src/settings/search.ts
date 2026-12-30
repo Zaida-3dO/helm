@@ -1,7 +1,7 @@
 // Settings search. Every pane stays mounted while the search box has text; this file decides
 // which rows (and which panes) stay on screen and marks the matched words. It works on the
 // rendered rows, so a pane needs no search code of its own: any `.setting-row` (and the keyboard and MCP server rows) is searchable by
-// its title, description and control text.
+// its title, description, control text and the help behind its info marks.
 
 /** The words of a query: lower-cased, split on spaces. */
 export function searchTerms(query: string): string[] {
@@ -12,6 +12,12 @@ export function searchTerms(query: string): string[] {
 export function matchesQuery(text: string, query: string): boolean {
   const lower = text.toLowerCase();
   return searchTerms(query).every((t) => lower.includes(t));
+}
+
+/** What a row is searched by: its words, and those of its tooltips, which are not in the page. */
+export function rowText(row: Pick<Element, 'textContent' | 'querySelectorAll'>): string {
+  const tips = Array.from(row.querySelectorAll('[data-tip]'), (el) => el.getAttribute('data-tip'));
+  return [row.textContent, ...tips].join(' ');
 }
 
 /** The elements that count as one searchable row, and the text inside them that gets the match marks. */
@@ -47,7 +53,7 @@ export function applySearch(root: HTMLElement, query: string): number {
       continue;
     }
     const rows = Array.from(section.querySelectorAll(ROW));
-    const keep = new Set(rows.filter((r) => matchesQuery(r.textContent ?? '', query)));
+    const keep = new Set(rows.filter((r) => matchesQuery(rowText(r), query)));
     if (keep.size === 0) {
       section.setAttribute(HIDE_ATTR, '');
       continue;

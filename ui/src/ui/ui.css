@@ -518,8 +518,11 @@ button.ui-chip-main:hover {
   box-shadow: var(--elev-2);
   outline: none;
 }
-.ui-menu-slot {
-  position: relative;
+/* A menu taller than the window scrolls. Its slots stay unpositioned so a submenu is placed against
+   the menu, outside what scrolls. */
+.ui-menu-scroll {
+  max-height: calc(100vh - 18px - 10 * var(--ui-unit));
+  overflow-y: auto;
 }
 .ui-submenu {
   position: absolute;
@@ -547,7 +550,7 @@ button.ui-chip-main:hover {
   border-top: 1px solid var(--line);
   padding-top: calc(6 * var(--ui-unit));
 }
-.ui-menu > .ui-menu-group:first-child > .ui-menu-heading {
+.ui-menu-scroll > .ui-menu-group:first-child > .ui-menu-heading {
   margin-top: 0;
   border-top: 0;
 }
@@ -905,7 +908,9 @@ button.ui-chip-main:hover {
   font-weight: 500;
   line-height: 1.35;
   pointer-events: none;
-  white-space: nowrap;
+  /* A long help text wraps instead of running off a narrow window. */
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
   animation: ui-appear 120ms ease-out;
 }
 
