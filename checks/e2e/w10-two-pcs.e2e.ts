@@ -556,7 +556,7 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
 });
 
 // Two people's PCs. A Telegram message for the one whose PC is off is answered by the other.
-describe("a PC of the household takes a person's Telegram while theirs is off", { timeout: 5 * 60_000 }, () => {
+describe("a PC of the household takes a person's Telegram while theirs is off", { timeout: 8 * 60_000 }, () => {
   const ROBIN = 4242;
   let hub: ChildProcess | undefined;
   let tg: Awaited<ReturnType<typeof startFakeTelegram>> | undefined;
@@ -610,7 +610,12 @@ describe("a PC of the household takes a person's Telegram while theirs is off", 
 
     await dispose(laptop.app);
     await sleep(5000);
+    const before = tg.sent.length;
     tg.message(ROBIN, "second marten");
-    await until(`an answer with their PC off (the bot said: ${JSON.stringify(tg.sent.slice(-3).map((c) => c.text))})`, () => wrote(desk, "second marten") && said("second marten"), 60_000);
+    // The hub hands it over only once their PC has been gone for two minutes.
+    const since = Date.now();
+    await until("an answer with their PC off", () => wrote(desk, "second marten") && said("second marten"), 210_000).finally(() =>
+      console.log(`stand-in after ${Math.round((Date.now() - since) / 1000)}s; the bot said: ${JSON.stringify(tg!.sent.slice(before).map((c) => c.text))}`),
+    );
   });
 });
