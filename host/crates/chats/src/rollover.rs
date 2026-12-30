@@ -83,6 +83,8 @@ const HANDOFF_ASKS: u32 = 2;
 /// that the roster marks the straggler and the roll over proceeds.
 pub const CASCADE_WAIT: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_millis(250);
+/// How often the last save of a roll over is tried before the successor is taken back.
+const END_TRIES: u32 = 3;
 /// The hand-off is cut here, on a character boundary, before it is sent on.
 const MAX_HANDOFF_BYTES: usize = 60 * 1024;
 /// One message the user sent while the hand-off was being written is cut here on its way to the
@@ -847,13 +849,14 @@ fn from_the_user(origin: &str) -> bool {
     }
 }
 
-/// What the old chat was handed of the user's from `since` on, quoted for the successor: the
-/// hand-off was written before the agent had dealt with it, or without it. `None` when there was
-/// nothing. What was still waiting moves over as it is ([`carry_unread`]).
+/// What the old chat was handed from `since` on, quoted for the successor: the hand-off was
+/// written before the agent had dealt with it, or without it. The user's messages stand apart from
+/// what other chats, schedules, pages and Helm's own notes sent. `None` when there was nothing.
+/// What was still waiting moves over as it is ([`carry_unread`]).
 fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
     let rows = rt.db().snapshot(|tx| {
         let mut st = tx.prepare(
-            "SELECT s.text, COALESCE(m.origin, 'typed'),
+            "SELECT s.text, COALESCE(m.origin, 'typed'), m.kind,
                     EXISTS(SELECT 1 FROM chat_attachments a WHERE a.submission_id = s.id)
                     OR EXISTS(SELECT 1 FROM chat_attachment_refs r WHERE r.submission_id = s.id)
              FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
@@ -865,20 +868,26 @@ fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, bool>(2)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, bool>(3)?,
             ))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     });
     let rows = rows.unwrap_or_else(|e| {
-        log::warn!("roll over of {chat}: the user's later messages were not read: {e}");
+        log::warn!("roll over of {chat}: the later messages were not read: {e}");
         Vec::new()
     });
-    let mut out = String::new();
-    for (text, origin, attached) in rows {
-        if !from_the_user(&origin) {
+    let (mut user, mut others) = (String::new(), String::new());
+    for (text, origin, kind, attached) in rows {
+        if about_the_old_session(&origin, kind.as_deref()) {
             continue;
         }
+        let out = if from_the_user(&origin) {
+            &mut user
+        } else {
+            &mut others
+        };
         out.push('\n');
         let text = cut(
             text.trim(),
@@ -893,13 +902,32 @@ fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
             out.push_str("\n(It came with pictures or files, which are in the old chat.)");
         }
     }
-    (!out.is_empty()).then(|| {
-        format!(
-            "## Sent by the user while the hand-off was being written (added by Helm)\n\
-             Oldest first. The hand-off may not cover these, and the old chat may already have \
-             answered some: read its last messages with app_read_chat, then do what is left.{out}"
-        )
-    })
+    let sections = [
+        ("Sent by the user", "Oldest first.", user),
+        (
+            "Also arrived",
+            "Not from the user: other chats, schedules and Helm. Oldest first.",
+            others,
+        ),
+    ];
+    let out: Vec<String> = sections
+        .into_iter()
+        .filter(|(_, _, quoted)| !quoted.is_empty())
+        .map(|(title, from, quoted)| {
+            format!(
+                "## {title} while the hand-off was being written (added by Helm)\n\
+                 {from} The hand-off may not cover these, and the old chat may already have \
+                 answered some: read its last messages with app_read_chat, then do what is left.{quoted}"
+            )
+        })
+        .collect();
+    (!out.is_empty()).then(|| out.join("\n\n"))
+}
+
+/// Helm's messages without a kind, and the roll over's own, were about the old session.
+fn about_the_old_session(origin: &str, kind: Option<&str>) -> bool {
+    (SubmissionOrigin::parse(origin) == SubmissionOrigin::App && kind.is_none())
+        || kind == Some(MessageKind::RollOver.as_str())
 }
 
 /// `chat_roll_over {chatId, model?, effort?}:` the successor runs on the chat's own model and
@@ -1605,7 +1633,7 @@ async fn carry_on(
     let _ = crate::titles::rename(rt, &new_id, &successor_title);
     // Archived while the new chat was being made: it holds nothing yet, so it goes again.
     if let Err(halt) = halt_if_archived(rt, &chat.id) {
-        discard(ctx, &new_id).await;
+        discard(ctx, rt, &new_id).await;
         return Err(halt);
     }
     // Read last, so a message sent a moment ago is in it too.
@@ -1648,22 +1676,11 @@ async fn carry_on(
     );
     if let Err(e) = sent {
         // The successor never got its brief: remove it and leave the old chat as it was.
-        discard(ctx, &new_id).await;
+        discard(ctx, rt, &new_id).await;
         return Err(Halt::Failed(format!(
             "The new chat could not be started ({}). Nothing was changed.",
             e.message
         )));
-    }
-    // The successor stands where the old chat stood, and keeps what it was (muted or not, and
-    // who made it): its place in the sidebar, and the chats started under the old one.
-    match rt
-        .db()
-        .write(|tx| take_place(tx, &chat.id, &new_id, helm_core::now_ms()))
-    {
-        Ok(changed) => ctx
-            .events
-            .emit(AppEvent::new("sidebar").with("chatIds", json!(changed))),
-        Err(e) => log::warn!("roll over of {}: the successor kept no place: {e}", chat.id),
     }
     // Stop first: the old chat should be idle, but never archive over a working one.
     if !settled(rt, &chat.id) {
@@ -1675,23 +1692,53 @@ async fn carry_on(
             )
             .await;
     }
-    // The stack links on both rows, the succession row and the old chat's archive are one
-    // transaction: a finished roll over has its whole end state — both sessions linked, the old
-    // chat archived — or none of it. The succession row went in before the successor's first
-    // message (the project's startup carry-on reads it while that message is on its way); it is
-    // written here too so this transaction stands on its own.
-    let now = helm_core::now_ms();
+    // The successor's place, the stack links on both rows, the succession row and the old chat's
+    // archive are one transaction: a finished roll over has its whole end state or none of it. The
+    // succession row went in before the successor's first message (the project's startup carry-on
+    // reads it while that message is on its way); it is written here too so this transaction
+    // stands on its own.
     let stack = chat.stack_id.clone().unwrap_or_else(|| chat.id.clone());
-    let (archived, unread) = rt
-        .db()
-        .write(|tx| end_roll_over(tx, &chat.id, &new_id, &stack, now))
-        .map_err(|e| e.to_string())?
-        .map_err(|r| {
-            format!(
-                "The new chat is started but the old one was not archived: {}",
-                r.message
-            )
-        })?;
+    let mut tries = 1;
+    let (changed, ended) = loop {
+        let now = helm_core::now_ms();
+        let wrote = rt.db().write(|tx| {
+            // The successor stands where the old chat stood, and keeps what it was (muted or not,
+            // and who made it): its place in the sidebar, and the chats started under the old one.
+            let changed = take_place(tx, &chat.id, &new_id, now)?;
+            let ended = end_roll_over(tx, &chat.id, &new_id, &stack, now)?;
+            Ok::<_, rusqlite::Error>((changed, ended))
+        });
+        match wrote {
+            Ok(done) => break done,
+            Err(e) if tries < END_TRIES => {
+                log::warn!("roll over of {}: the last save failed: {e}", chat.id);
+                tries += 1;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            // Two chats must not carry on the same work: the old one keeps it.
+            Err(e) => {
+                let _ = rt
+                    .ask(
+                        &new_id,
+                        |reply| Cmd::StopNoResend { reply },
+                        rt.limits().stop + Duration::from_secs(5),
+                    )
+                    .await;
+                discard(ctx, rt, &new_id).await;
+                return Err(Halt::Failed(format!(
+                    "The new chat could not take over ({e}), so it was removed. Nothing was changed."
+                )));
+            }
+        }
+    };
+    ctx.events
+        .emit(AppEvent::new("sidebar").with("chatIds", json!(changed)));
+    let (archived, unread) = ended.map_err(|r| {
+        format!(
+            "The new chat is started but the old one was not archived: {}",
+            r.message
+        )
+    })?;
     for sid in unread {
         if let Err(e) = rt.command(&new_id, Cmd::Dispatch(sid)) {
             log::warn!(
@@ -1749,9 +1796,15 @@ async fn carry_on(
     Ok(())
 }
 
-/// Remove a successor that never got its first message: the normal archive and delete ops, so the
-/// sidebar hears about it.
-async fn discard(ctx: &OpCtx, new_id: &str) {
+/// Remove a successor that is not taking over: its succession row, so nothing is sent on to it,
+/// and the chat by the normal archive and delete ops, so the sidebar hears about it.
+async fn discard(ctx: &OpCtx, rt: &ChatRuntime, new_id: &str) {
+    if let Err(e) = rt
+        .db()
+        .write(|tx| tx.execute("DELETE FROM chat_succession WHERE chat_id = ?1", [new_id]))
+    {
+        log::warn!("roll over: the removed chat {new_id} stayed recorded as a successor: {e}");
+    }
     let (ctx, args) = (ctx.clone(), json!({"chatId": new_id}));
     let _ = tokio::task::spawn_blocking(move || {
         crate::manage::chat_archive(&ctx, args.clone())
@@ -1857,8 +1910,8 @@ fn carry_composer(
 }
 
 /// Move the messages Claude never read (the user's, other chats', schedules', pages' and Helm's own
-/// notices) to the successor, and return them oldest first for it to be handed. Helm's messages
-/// without a kind, and the roll over's own, were about the old session, so those stay.
+/// notices) to the successor, and return them oldest first for it to be handed. What was
+/// [`about_the_old_session`] stays.
 fn carry_unread(
     tx: &rusqlite::Transaction<'_>,
     old: &str,
@@ -1881,8 +1934,7 @@ fn carry_unread(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut moved = Vec::new();
     for (id, origin, kind) in rows {
-        let own = SubmissionOrigin::parse(&origin) == SubmissionOrigin::App && kind.is_none();
-        if own || kind.as_deref() == Some(MessageKind::RollOver.as_str()) {
+        if about_the_old_session(&origin, kind.as_deref()) {
             continue;
         }
         // It follows the brief, so it is read in the turn the brief opens. Its time moves past
@@ -2700,6 +2752,119 @@ mod tests {
         echo(&sw, first["submissionId"].as_str().unwrap()).await;
         let then = sw.expect("prompt").await;
         assert_eq!(then["submissionId"], json!(later), "and is read there");
+    }
+
+    /// A chat that asked to roll itself over writes the hand-off in the turn that asked, and
+    /// what arrives then is read by the old chat alone: the successor is given it, the user's
+    /// words apart from another chat's.
+    #[tokio::test(start_paused = true)]
+    async fn what_arrives_while_a_chat_hands_itself_off_is_quoted_to_the_successor() {
+        use crate::runtime_tests::{ack, echo, harness, reply};
+        let mut h = harness();
+        h.rt.attach_host(crate::hostcalls::HostSeam {
+            ctx: h.api.ctx().clone(),
+            tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(
+                helm_hosttools::HostToolRegistry::new(),
+            ))),
+            lines: Arc::new(helm_hosttools::WorkerLines::new()),
+        });
+        let chat = h.create().await;
+        let (sid, _) = h.send(&chat, "build the thing", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        tool_request(&h.rt, &chat, None, None);
+        reply(&h, &w, "msg_1", "Goal: a.\nDone: b.\nLeft to do: c.").await;
+        let other = uuid::Uuid::new_v4().to_string();
+        crate::submit::host_send(
+            &h.rt,
+            crate::submit::HostSend {
+                chat_id: &chat,
+                submission_id: &other,
+                text: "[Message from another chat] the build moved",
+                origin: SubmissionOrigin::OtherChat,
+                page: None,
+                kind: Some(MessageKind::Steer),
+                wait: None,
+            },
+        )
+        .unwrap();
+        let steer = w.expect("prompt").await;
+        ack(&w, &steer).await;
+        w.emit(json!({"type": "submission_delivered", "submissionId": other}))
+            .await;
+        h.until("it was read", |h| h.state(&other) == "delivered")
+            .await;
+        let (typed, _) = h.send(&chat, "and the phone app", "default").await;
+        let steer = w.expect("prompt").await;
+        ack(&w, &steer).await;
+        w.emit(json!({"type": "submission_delivered", "submissionId": typed}))
+            .await;
+        h.until("it was read", |h| h.state(&typed) == "delivered")
+            .await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        let mut sw = h.worker().await;
+        sw.ready().await;
+        let first = sw.expect("prompt").await;
+        let brief = first["text"].as_str().unwrap();
+        let at = |part: &str| {
+            brief
+                .find(part)
+                .unwrap_or_else(|| panic!("{part}: {brief}"))
+        };
+        assert!(
+            at("## Sent by the user") < at("> and the phone app")
+                && at("> and the phone app") < at("## Also arrived")
+                && at("## Also arrived") < at("> [Message from another chat] the build moved"),
+            "{brief}"
+        );
+    }
+
+    /// The successor has started when the last save of the roll over fails: it is taken back, so
+    /// only the old chat carries on.
+    #[tokio::test(start_paused = true)]
+    async fn a_roll_over_whose_last_save_fails_leaves_only_the_old_chat() {
+        use crate::runtime_tests::{ack, echo, harness, reply};
+        let mut h = harness();
+        let chat = h.create().await;
+        let (sid, _) = h.send(&chat, "build the thing", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        reply(&h, &w, "msg_1", "Started.").await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("idle", |h| h.status(&chat) == "idle").await;
+        h.db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER full BEFORE UPDATE OF next_session_id ON chats
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+            )
+        })
+        .unwrap();
+        h.call("chat_roll_over", json!({"chatId": chat}))
+            .await
+            .unwrap();
+        let ask = w.expect("prompt").await;
+        ack(&w, &ask).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, ask["submissionId"].as_str().unwrap()).await;
+        w.emit(json!({"type": "message_end", "message": {"id": "msg_2", "role": "assistant", "content": [{"type": "text", "text": "Goal: a.\nDone: b.\nLeft to do: c."}], "status": "complete"}}))
+            .await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("the roll over is over", |_| !in_flight(&chat))
+            .await;
+        assert_eq!(h.col("SELECT id FROM chats WHERE archived = 0"), [&*chat]);
+        assert_eq!(h.col("SELECT count(*) FROM chat_succession"), ["0"]);
+        assert_eq!(h.events("chat_roll_over_failed").len(), 1);
     }
 
     /// The old chat can still be busy when its successor starts, and is stopped then. What
