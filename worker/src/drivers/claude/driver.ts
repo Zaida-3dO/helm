@@ -22,6 +22,7 @@ import { SHARE_HOOK_ID, SHARE_MATCHER, ShareGuard } from "./shareguard.ts";
 import { HELPER_STOP_HOOK_ID, HelperWaits, helperStopHook, MOVED_COMMAND_HOOK_ID } from "./longcmd.ts";
 import { dangerLine } from "./dangerlog.ts";
 import { RULE_NOTES_HOOK_ID, RuleNotes } from "./rulenotes.ts";
+import { OutputRedactor, PLACEHOLDER_HOOK_ID, PLACEHOLDER_MATCHER, REDACT_OUTPUT_HOOK_ID, REDACT_OUTPUT_MATCHER } from "./outputredact.ts";
 import { SelfArchiveHold } from "./selfarchive.ts";
 import { agentsArg, appendMode, cliVersion } from "./cliversion.ts";
 import { assertNotShim, resolveClaude, type Resolved } from "./resolve.ts";
@@ -234,6 +235,7 @@ export class ClaudeDriver implements Driver {
   private readonly subagentTools = new Map<string, string>();
   private readonly backgroundTasks = new Map<string, BackgroundTask>();
   /** Sub-agents that wait for a command of theirs that was moved to the background. */
+  private readonly outputRedactor = new OutputRedactor();
   private readonly helperWaits = new HelperWaits(
     (id) => this.backgroundTasks.has(id),
     (id) => this.subagentTools.get(id),
@@ -424,9 +426,13 @@ export class ClaudeDriver implements Driver {
     if (this.subagentModel) preToolUse.push({ matcher: SUBAGENT_MODEL_MATCHER, hookCallbackIds: [SUBAGENT_MODEL_HOOK_ID] });
     // A local model that cannot view pictures: a Read of a picture file is refused before it runs.
     if (this.launch.claude?.local?.vision === false) preToolUse.push(imageReadHook());
+    preToolUse.push({ matcher: PLACEHOLDER_MATCHER, hookCallbackIds: [PLACEHOLDER_HOOK_ID] });
     const hooks: Json = {
       PreToolUse: preToolUse,
-      PostToolUse: [{ matcher: SHELL_TOOLS_MATCHER, hookCallbackIds: [MOVED_COMMAND_HOOK_ID] }],
+      PostToolUse: [
+        { matcher: SHELL_TOOLS_MATCHER, hookCallbackIds: [MOVED_COMMAND_HOOK_ID] },
+        { matcher: REDACT_OUTPUT_MATCHER, hookCallbackIds: [REDACT_OUTPUT_HOOK_ID] },
+      ],
       SubagentStop: [helperStopHook()],
     };
     // The turn-end checks: a chat that owes its project's startup, and the end-of-turn check of the
@@ -1017,6 +1023,12 @@ export class ClaudeDriver implements Driver {
       return this.controlReply(requestId, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
     }
     if (req.callback_id === MOVED_COMMAND_HOOK_ID) return this.controlReply(requestId, this.helperWaits.afterCall(input));
+    if (req.callback_id === REDACT_OUTPUT_HOOK_ID) return this.controlReply(requestId, this.outputRedactor.afterCall(input));
+    if (req.callback_id === PLACEHOLDER_HOOK_ID) {
+      const cwd = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : this.launch.cwd || undefined;
+      const reason = this.outputRedactor.beforeWrite(input, cwd);
+      return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
+    }
     if (req.callback_id === HELPER_STOP_HOOK_ID) {
       void this.helperWaits.beforeStop(String(input.agent_id ?? "")).then((r) => this.controlReply(requestId, r));
       return;

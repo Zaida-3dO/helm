@@ -583,10 +583,11 @@ read or 30 minutes after its call finished. Running calls are never dropped, so 
 are running calls the next slow call simply stays in the foreground. Nothing is pushed to the
 agent when a call finishes: it asks.
 
-What cannot be done: Claude Code's built-in tools (Read, Bash, Grep and the rest) produce their
-output inside the CLI. A `PostToolUse` hook may add context but, per the hook documentation, can
-only replace the output of MCP tools (`updatedMCPToolOutput`), not of built-in ones. So built-in
-tool output is not capped by Helm; the CLI's own limits apply.
+Claude Code's built-in tools (Read, Bash, Grep and the rest) produce their output inside the CLI,
+so Helm does not cap it; the CLI's own limits apply. A `PostToolUse` hook can replace it
+(`updatedToolOutput`, in the tool's own shape), which Helm uses to take secrets out of it
+(`worker/src/drivers/claude/outputredact.ts`). A failed call goes to `PostToolUseFailure`, which
+cannot replace anything: what a failed command printed reaches the model as it is.
 
 ## Rule notes
 

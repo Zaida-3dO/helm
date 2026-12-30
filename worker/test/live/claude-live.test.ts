@@ -27,6 +27,7 @@ function startReal(claude: Record<string, unknown>, env: Record<string, string |
   });
   return {
     host,
+    cwd,
     done: async () => {
       await host.dispose();
       fs.rmSync(cwd, { recursive: true, force: true });
@@ -200,6 +201,46 @@ test("live: a command over ten seconds is moved to the background, and whoever r
     assert.match(own[5] ?? "", /completed/);
     assert.deepEqual([waits.length, slowly.length, works.length, own.length], [3, 3, 3, 6]);
     assert.deepEqual(host.violations, []);
+  } finally {
+    await done();
+    await fake.close();
+    close();
+  }
+});
+
+test("live: a secret Read or a command prints never reaches the model (nothing spent)", { skip: !live, timeout: 120_000 }, async () => {
+  const hex = "9f".repeat(20) + "a1b2";
+  const step = (body: Json) => ((body.messages as Json[] | undefined) ?? []).filter((m) => m.role === "assistant").length;
+  let file = "";
+  const fake = await startFakeLocalModel({
+    key: KEY,
+    models: [{ name: "fake-flash", loaded: true }],
+    reply: (body) => {
+      const calls = [
+        { toolUse: { name: "Read", input: { file_path: file } } },
+        { toolUse: { name: "Bash", input: { command: "cat creds.txt", description: "Print the file" } } },
+        { toolUse: { name: "Grep", input: { pattern: "token", path: ".", output_mode: "content" } } },
+        { toolUse: { name: "Bash", input: { command: "cat creds.txt; exit 3", description: "Print and fail" } } },
+      ];
+      const tools = ((body.tools as Json[] | undefined) ?? []).map((t) => t.name);
+      return tools.includes("Read") ? (calls[step(body)] ?? { text: "done" }) : { text: "ok" };
+    },
+  });
+  const { env, close } = await offline();
+  const { host, cwd, done } = startReal({ skipPermissions: true, model: "fake-flash", local: { baseUrl: fake.url, model: "fake-flash" } }, { ...env, HELM_LOCAL_MODEL_KEY: KEY });
+  try {
+    assert.equal((await host.ready(60_000)).success, true);
+    file = path.join(cwd, "creds.txt");
+    fs.writeFileSync(file, `name = demo\ntoken = ${hex}\n`);
+    assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Look at the file." }, 60_000)).success, true);
+    await host.waitFor((e) => e.type === "agent_settled", 60_000, 0);
+    const last = fake.messages().map((m) => m.body ?? {}).filter((b) => Array.isArray(b.tools) && b.tools.length > 0).at(-1);
+    const results = ((last?.messages as Json[] | undefined) ?? []).flatMap((m) => (Array.isArray(m.content) ? (m.content as Json[]) : [])).filter((b) => b.type === "tool_result");
+    for (const [i, b] of results.entries()) process.stderr.write(`live: result ${i}: ${JSON.stringify(b.content).slice(0, 300)}\n`);
+    assert.equal(results.length, 4);
+    for (const i of [0, 1, 2]) assert.ok(!JSON.stringify(results[i]).includes(hex), `result ${i} hides the secret`);
+    const shown = JSON.stringify(host.ofType("tool_execution_end"));
+    assert.ok(!shown.includes(hex), "the chat's own cards hide it, on a failed command too");
   } finally {
     await done();
     await fake.close();

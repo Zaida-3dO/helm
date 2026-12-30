@@ -155,13 +155,17 @@ function redactLateRuns(text: string): string {
     .join("\n");
 }
 
-/** Redacts secret-looking runs by shape (see the rule above). */
-export function redactShapes(text: string): string {
+/**
+ * Redacts secret-looking runs by shape (see the rule above). `mixedOnly`, for output that is often
+ * source code, leaves a run glued to its keyword alone unless it holds both letters and digits, so
+ * a long identifier stays readable.
+ */
+export function redactShapes(text: string, { mixedOnly = false }: { mixedOnly?: boolean } = {}): string {
   return redactLateRuns(
     text
-      .replace(KEYWORD_RUN, (_m, auth: string, credBearer: string, cred: string) => {
+      .replace(KEYWORD_RUN, (m, auth: string, credBearer: string, cred: string) => {
         const name = auth ?? credBearer ?? cred ?? "";
-        return `${name}${REDACTED}`;
+        return mixedOnly && !mixed(m.slice(name.length)) ? m : `${name}${REDACTED}`;
       })
       .replace(PREFIXED, REDACTED),
   );

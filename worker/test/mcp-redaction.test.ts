@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { startHttpFake } from "../../fakes/mcp-server/server.ts";
+import { OutputRedactor } from "../src/drivers/claude/outputredact.ts";
 import { generatedName, Redactor } from "../src/mcp/index.ts";
 import type { Json, ResolvedServer } from "../src/mcp/types.ts";
 import { harness, httpServer, stdioServer, text } from "./mcp-helpers.ts";
@@ -207,4 +208,27 @@ test("the broker's lease key survives redaction; every other server's is redacte
   // Nor is a kept string that is only part of a secret.
   const red3 = new Redactor([`prefix-${LEASE}-suffix`]);
   assert.ok(!red3.text(`token ${LEASE}`, [LEASE]).includes(LEASE), "a keep inside a secret is shape-redacted like any other run");
+});
+
+test("Claude's own tool results are redacted in their own shape, and the placeholder is not written back", () => {
+  const r = new OutputRedactor();
+  const hex = "9f".repeat(20) + "a1b2";
+  const long = "readTheCurrentSessionTokenFromTheKeyStore";
+  const read = (content: string) => r.afterCall({ tool_response: { type: "text", file: { filePath: `/a/token/${hex}`, content, numLines: 1 } } });
+  // A long name in source is not a secret, and a result with none is left as the CLI made it.
+  assert.deepEqual(read(`const token = ${long}();`), {});
+  assert.deepEqual(r.afterCall({ tool_response: { stdout: `token=${hex}`, isImage: true } }), {});
+  assert.equal(r.beforeWrite({ tool_input: { file_path: "x", content: "[redacted]" } }, "."), undefined);
+
+  const out = read(`token = ${hex}`).hookSpecificOutput as Json;
+  assert.deepEqual(out.updatedToolOutput, { type: "text", file: { filePath: `/a/token/${hex}`, content: "token = [redacted]", numLines: 1 } });
+  const shell = r.afterCall({ tool_response: { stdout: "ok", stderr: `Authorization: Bearer ${hex}`, interrupted: false } }).hookSpecificOutput as Json;
+  assert.deepEqual(shell.updatedToolOutput, { stdout: "ok", stderr: "Authorization: Bearer [redacted]", interrupted: false });
+
+  // Once per file, and never for a file that already holds the word.
+  const write = { tool_input: { file_path: "new.env", content: "token = [redacted]" } };
+  assert.match(r.beforeWrite(write, ".") ?? "", /destroy the real value/);
+  assert.equal(r.beforeWrite(write, "."), undefined);
+  const own = { tool_input: { file_path: "src/mcp/redact.ts", old_string: "a", new_string: '"[redacted]"' } };
+  assert.equal(r.beforeWrite(own, "."), undefined);
 });

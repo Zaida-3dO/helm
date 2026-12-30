@@ -3,6 +3,7 @@
 
 import type { ContentBlock, Json, RetryEndState, SettleOutcome } from "../../protocol/types.ts";
 import { toolSource } from "../../hosttools/source.ts";
+import { hideInCard } from "./outputredact.ts";
 
 interface LiveMessage {
   id: string;
@@ -417,11 +418,12 @@ export class StreamTranslator {
       this.openTools.delete(toolCallId);
       const text = resultText(b.content);
       const images = resultImages(b.content);
+      const toolName = this.toolNames.get(toolCallId) ?? "";
       this.h.emit({
         type: "tool_execution_end",
         toolCallId,
-        toolName: this.toolNames.get(toolCallId) ?? "",
-        result: { text, content: Array.isArray(b.content) ? convertContent(b.content) : undefined, ...(images.length > 0 ? { images } : {}) },
+        toolName,
+        result: hideInCard(toolName, { text, content: Array.isArray(b.content) ? convertContent(b.content) : undefined, ...(images.length > 0 ? { images } : {}) }),
         isError: b.is_error === true,
       });
       this.onSubagentToolResult(toolCallId, text, b.is_error === true);

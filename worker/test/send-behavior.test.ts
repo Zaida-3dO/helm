@@ -186,8 +186,12 @@ describe("shell commands", () => {
         PreToolUse: [
           { matcher: "Bash|PowerShell", hookCallbackIds: ["helm-kill-by-name"] },
           ...(process.platform === "win32" ? [{ matcher: "Bash|PowerShell|Grep|Glob", hookCallbackIds: ["helm-network-share"] }] : []),
+          { matcher: "Write|Edit|MultiEdit|NotebookEdit", hookCallbackIds: ["helm-redacted-write"] },
         ],
-        PostToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-moved-command"] }],
+        PostToolUse: [
+          { matcher: "Bash|PowerShell", hookCallbackIds: ["helm-moved-command"] },
+          { matcher: "Read|Bash|PowerShell|Grep", hookCallbackIds: ["helm-redact-output"] },
+        ],
         SubagentStop: [{ hookCallbackIds: ["helm-helper-stop"], timeout: 10_800 }],
       });
       await prompt(s.host, "run the tests with a helper");
