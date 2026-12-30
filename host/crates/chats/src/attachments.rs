@@ -567,6 +567,17 @@ fn resolve_ref(
                     r.get(0)
                 })
                 .optional()?;
+            // A chat that runs on another PC is known here by its copy.
+            let title = title.or_else(|| {
+                tx.query_row(
+                    "SELECT record FROM mirror_chats WHERE chat_id = ?1",
+                    [target],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok())
+                .and_then(|v| v["title"].as_str().map(str::to_owned))
+            });
             match title {
                 Some(t) => Ok(Ok(("chat".to_owned(), target.to_owned(), t))),
                 None => Ok(Err(Refusal::new(

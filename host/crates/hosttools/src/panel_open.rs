@@ -98,6 +98,11 @@ async fn open_panel(ctx: ToolCtx, a: Value) -> ToolResult {
                     "That is a folder: give a file inside it.",
                 ));
             }
+            // A PC watching this chat reads only its project folder, and what it showed.
+            if let Some(db) = ctx.services.get::<helm_core::db::Database>() {
+                // Without the record the file still opens here; only a watching PC is refused.
+                let _ = db.write(|tx| helm_core::shown_files::record(tx, &ctx.caller_chat_id, abs));
+            }
             let mut opened = json!({"kind": "file", "path": abs});
             let mut event = AppEvent::new("panel_open")
                 .with("chatId", ctx.caller_chat_id.clone())

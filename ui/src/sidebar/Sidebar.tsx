@@ -28,7 +28,7 @@ import { otherDevices, remoteProfileChoices, remoteShareChoices, shownRemoteGrou
 import { MoveChatHost } from '../devices/MoveChatDialog.tsx';
 import { movesStoreFor } from '../devices/moves.ts';
 import { useSelection, useShell } from '../shell/context.ts';
-import { ConfirmDialog, ContextMenu, projectColour, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
+import { ConfirmDialog, ContextMenu, projectColour, useBinding, toast, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
 import { panelStore } from '../panel/registry.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
 import { SidebarData, errorText } from './data.ts';
@@ -490,7 +490,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           cost: () => setCost({ chatId: row.chatId }),
           exportMarkdown: () => void exportChatMarkdown(api, row.chatId, setError),
           moveTo: (id) => void act.moveTo(row, id),
-          moveToProfile: (id) => void devStore.ops.moveProfile({ chatId: row.chatId, profileId: id }).catch(remoteFail),
+          moveToProfile: (id) => void devStore.ops.moveProfile({ chatId: row.chatId, profileId: id }).catch((e) => toast.show({ kind: 'error', text: `Could not move the chat: ${String((e as Error)?.message ?? e)}` })),
           shareWith: (id) => void devStore.ops.shareChat({ chatId: row.chatId, personId: id, shared: !(record.sharedWithPeople ?? []).includes(id) }).catch(remoteFail),
           moveToPc,
           nestUnder: (id) => {
@@ -657,7 +657,9 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     data.row(chatId) ?? other.rows.find((r) => r.chatId === chatId);
   const startDrag = (e: ReactPointerEvent, src: DragSource, title: string) => {
     // A chat on another device drags within that device's list: the mirror carries the move.
-    if (e.button !== 0 || e.ctrlKey || e.pointerType === 'touch' || currentView === 'activity') return;
+    if (e.button !== 0 || e.ctrlKey || e.pointerType === 'touch') return;
+    // Activity has no order to change; a chat can still be dragged into the composer.
+    if (currentView === 'activity' && src.kind !== 'chat') return;
     // Projects on another device are not ours to reorder here.
     if (src.kind === 'project' && remoteProjectIds.has(src.projectId)) return;
     setDrag({ src, title, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, active: false, target: null });
@@ -665,6 +667,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   useEffect(() => {
     if (!drag) return;
     const targetAt = (x: number, y: number): DropTarget | null => {
+      if (currentView === 'activity') return null;
       const el = document.elementFromPoint(x, y) as HTMLElement | null;
       const header = el?.closest<HTMLElement>('[data-testid="sidebar-group"]');
       const chat = el?.closest<HTMLElement>('.sb-chat-wrap');

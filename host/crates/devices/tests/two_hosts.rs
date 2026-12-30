@@ -2768,6 +2768,44 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         .await
         .unwrap();
     assert_eq!(page["messages"].as_array().unwrap().len(), 3);
+    // A rolled-over chat keeps "older" open while the earlier session cannot be read, and a
+    // copy with no messages says why instead of answering with an empty chat.
+    b.db.write(|tx| {
+        tx.execute_batch(
+            "UPDATE mirror_chats SET record = json_set(record, '$.prevSessionId', 'c0') WHERE chat_id = 'c1';",
+        )
+    })
+    .unwrap();
+    let page = api
+        .call_host("transcript_page", json!({"chatId": "c1", "stack": true}))
+        .await
+        .unwrap();
+    assert_eq!(page["hasOlder"], true);
+    let e = api
+        .call_host(
+            "transcript_page",
+            json!({"chatId": "c1", "stack": true, "before": page["olderCursor"]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "offline");
+    b.db.write(|tx| {
+        tx.execute_batch(
+            "UPDATE mirror_chats SET record = json_remove(record, '$.prevSessionId') WHERE chat_id = 'c1';
+             CREATE TEMP TABLE held AS SELECT * FROM mirror_rows;
+             DELETE FROM mirror_rows;",
+        )
+    })
+    .unwrap();
+    let e = api
+        .call_host("transcript_page", json!({"chatId": "c1"}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "offline");
+    b.db.write(|tx| {
+        tx.execute_batch("INSERT INTO mirror_rows SELECT * FROM held; DROP TABLE held;")
+    })
+    .unwrap();
     api.call_host(
         "draft_save",
         json!({"chatId": "c1", "text": "note", "revision": 5}),
@@ -3088,6 +3126,23 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
     let e = view(
         "file_stat",
         json!({ "chatId": "panel-1", "paths": [out.clone()] }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "refused");
+    // A file the chat showed the person is read from anywhere on that PC; only that chat's.
+    let shown = away.join("notes.txt");
+    std::fs::write(&shown, "for you").unwrap();
+    let shown = shown.to_string_lossy().into_owned();
+    db.write(|tx| helm_core::shown_files::record(tx, "panel-1", &shown))
+        .unwrap();
+    let got = view("file_read", json!({ "chatId": "panel-1", "path": shown }))
+        .await
+        .unwrap();
+    assert_eq!(got["text"], "for you");
+    let e = view(
+        "file_read",
+        json!({ "chatId": "panel-1", "path": out.clone() }),
     )
     .await
     .unwrap_err();

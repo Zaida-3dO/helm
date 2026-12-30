@@ -288,13 +288,11 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           setError('A message can carry at most 20 attachments.');
           return;
         }
-        // A chat on another PC cannot point at a chat that runs on this one yet; files can.
-        if (remote && kind === 'chat') {
-          setError('A chat on another device cannot reference a chat on this PC yet.');
-          continue;
-        }
         try {
-          if (staged) {
+          if (staged && kind === 'chat') {
+            const r = await devOps.attach({ chatId: chat.id, kind: 'chat', name: '', text: t });
+            refsRef.current = addRef(refsRef.current, { id: r.attachmentId, kind: 'chat', name: r.name ?? 'Chat', target: t });
+          } else if (staged) {
             const name = pathName(t);
             const r = await devOps.attach({ chatId: chat.id, kind: 'file', name, path: t });
             refsRef.current = addRef(refsRef.current, { id: r.attachmentId, kind: 'file', name, target: t });

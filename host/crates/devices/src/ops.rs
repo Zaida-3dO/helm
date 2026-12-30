@@ -584,8 +584,46 @@ async fn devices_attach(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
                 }
             }
         }
+        "chat" => {
+            // A pointer at another chat: nothing to carry, the send writes its link.
+            let target = a
+                .text
+                .filter(|t| uuid::Uuid::parse_str(t).is_ok())
+                .ok_or_else(|| ApiError::bad_args("A chat reference names the chat's id."))?;
+            if target == a.chat_id {
+                return Err(ApiError::bad_args("A chat cannot reference itself."));
+            }
+            let title = db
+                .snapshot(|tx| {
+                    let here: Option<String> = tx
+                        .query_row("SELECT title FROM chats WHERE id = ?1", [&target], |r| {
+                            r.get(0)
+                        })
+                        .optional()
+                        .unwrap_or(None);
+                    Ok::<_, rusqlite::Error>(here.or_else(|| {
+                        mirror::chat_value(tx, &target)
+                            .ok()
+                            .flatten()
+                            .and_then(|c| c["title"].as_str().map(str::to_owned))
+                    }))
+                })
+                .map_err(|e| ApiError::internal(e.to_string()))?
+                .ok_or_else(|| ApiError::new("not_found", "That chat no longer exists."))?;
+            let spec = Staged {
+                id: &id,
+                chat_id: &a.chat_id,
+                kind: "chat",
+                name: &title,
+                mime: "",
+                target: &target,
+                bytes: 0,
+            };
+            stage_row(&db, &spec)?;
+            Ok(json!({ "attachmentId": id, "name": title }))
+        }
         other => Err(ApiError::bad_args(format!(
-            "kind must be image, file or text, not {other}."
+            "kind must be image, file, text or chat, not {other}."
         ))),
     }
 }
@@ -760,7 +798,10 @@ async fn devices_move_profile(ctx: OpCtx, args: Value) -> Result<Value, ApiError
     let a: MoveProfileArgs =
         serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
     let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
-    mirror.move_profile(&a.chat_id, &a.profile_id).await?;
+    mirror
+        .move_profile(&a.chat_id, &a.profile_id)
+        .await
+        .inspect_err(|e| log::warn!("devices: chat {} was not moved: {e:?}", a.chat_id))?;
     Ok(json!({}))
 }
 

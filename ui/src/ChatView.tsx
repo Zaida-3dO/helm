@@ -622,7 +622,11 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         queue={queue}
         onLoadOlder={async () => {
           if (!view.olderCursor) return;
-          store.page(await ops.page(chatId, { before: view.olderCursor, stack: true }), 'older');
+          try {
+              store.page(await ops.page(chatId, { before: view.olderCursor, stack: true }), 'older');
+            } catch (e) {
+              setNotice(`Could not load older messages: ${String((e as Error).message ?? e)}`);
+            }
         }}
         onJumpLatest={async () => {
           setJumpTo(null);

@@ -366,6 +366,17 @@ impl Mirror {
                     "A file sent to another device is at most 25 MB.",
                 ));
             }
+            // A chat reference has no file: the send writes its link into the words.
+            if kind == "chat" {
+                files.push(StagedFile {
+                    kind,
+                    name,
+                    mime,
+                    target,
+                    bytes: Vec::new(),
+                });
+                continue;
+            }
             // A picture or a pasted text was saved here when it was attached; a file stays
             // where it is and is read anew, so it crosses as it stands when the message goes.
             let path = if kind == "image" || kind == "text" {
@@ -1675,10 +1686,13 @@ impl RemoteChats for Mirror {
                 ));
             }
             let device = m.device_of(&a.chat_id)?;
+            let stack = a.stack == Some(true);
+            // The sessions before a rolled-over one are only held by the PC that runs it.
+            let earlier = stack && m.chat_json(&a.chat_id)?["prevSessionId"].is_string();
             // A stack page belongs wholly to the PC that runs the chat: this copy only ever
             // holds the one opened session, so while that PC is up it answers the stack
             // itself — it is also the only side that can walk forward or centre a jump.
-            if a.stack == Some(true) && m.inner.device_up(&device) {
+            if stack && m.inner.device_up(&device) {
                 let mut ask = json!({ "chatId": a.chat_id, "stack": true, "limit": PAGE_ROWS });
                 if let Some(id) = a
                     .before
@@ -1699,7 +1713,14 @@ impl RemoteChats for Mirror {
                 }
                 match m.inner.rpc.call(&device, "page", ask).await {
                     Ok(v) => return Ok(v),
-                    Err(e) => log::info!("devices: a stack page was not read: {e}"),
+                    Err(e) => {
+                        log::info!("devices: a stack page was not read: {e}");
+                        // A scroll or a jump that fails is tried again; answering it from this
+                        // copy would say the history ends here.
+                        if earlier && set > 0 {
+                            return Err(m.failed(&device, e, "those rows"));
+                        }
+                    }
                 }
             }
             let local = m
@@ -1720,33 +1741,42 @@ impl RemoteChats for Mirror {
             let live = m.inner.device_up(&device);
             let mut page = local.page;
             let have = page["messages"].as_array().map_or(0, Vec::len);
-            if let Some(before) = a.before.as_deref() {
-                // The copy ran out before the page was full, or never held that row: the
-                // device has the older rows.
-                let wanted = live
-                    && (local.cursor_unknown
-                        || (have < PAGE_ROWS as usize && local.older_on_device));
-                if let (true, Ok(id)) = (wanted, before.trim().parse::<i64>()) {
-                    let asked = m
-                        .inner
-                        .rpc
-                        .call(
-                            &device,
-                            "page",
-                            json!({ "chatId": a.chat_id, "beforeMessageId": id, "limit": PAGE_ROWS }),
-                        )
-                        .await;
-                    match asked {
+            // What the copy cannot answer: nothing held at all, or a page that ran out before
+            // it was full or never held the row asked from.
+            let ask = if set == 0 {
+                (have == 0).then(|| json!({ "chatId": a.chat_id, "limit": PAGE_ROWS }))
+            } else {
+                a.before
+                    .as_deref()
+                    .filter(|_| {
+                        local.cursor_unknown
+                            || (have < PAGE_ROWS as usize && local.older_on_device)
+                    })
+                    .and_then(|c| c.trim().parse::<i64>().ok())
+                    .map(|id| {
+                        json!({ "chatId": a.chat_id, "beforeMessageId": id, "limit": PAGE_ROWS })
+                    })
+            };
+            if let Some(ask) = ask {
+                if live {
+                    match m.inner.rpc.call(&device, "page", ask).await {
                         Ok(v) => return Ok(v),
-                        Err(e) => log::info!("devices: an older page was not read: {e}"),
+                        Err(e) => {
+                            log::info!("devices: a page was not read: {e}");
+                            // An empty page would read as a chat with nothing in it.
+                            if have == 0 {
+                                return Err(m.failed(&device, e, "those rows"));
+                            }
+                        }
                     }
+                } else if have == 0 {
+                    let gone = WireError::new(code::OFFLINE, "");
+                    return Err(m.failed(&device, gone, "those rows"));
                 }
-            } else if a.after.is_none()
-                && live
-                && local.older_on_device
-                && page["hasOlder"] != json!(true)
-            {
-                // The copy starts here, but the device has more before it.
+            }
+            // The copy starts here, but the device has more before it.
+            let more = earlier || (live && local.older_on_device);
+            if a.after.is_none() && more && page["hasOlder"] != json!(true) {
                 if let Some(first) = page["messages"]
                     .get(0)
                     .and_then(|r| r.get("id"))
@@ -1754,6 +1784,9 @@ impl RemoteChats for Mirror {
                 {
                     page["hasOlder"] = json!(true);
                     page["olderCursor"] = json!(first.to_string());
+                } else if earlier && a.before.is_some() {
+                    let gone = WireError::new(code::OFFLINE, "");
+                    return Err(m.failed(&device, gone, "those rows"));
                 }
             }
             Ok(page)
@@ -1802,7 +1835,16 @@ impl RemoteChats for Mirror {
             // arrived under. A refused upload stops here, before any words move.
             let staged = m.staged_attachments(&a.chat_id, &ids)?;
             let mut uploads = Vec::new();
+            let mut text = a.text.clone();
             for f in &staged {
+                if f.kind == "chat" {
+                    let title = f.name.replace(['[', ']'], "");
+                    text = format!(
+                        "{text}\n\nReferenced chat: [{title}](helm://chats/{})",
+                        f.target
+                    );
+                    continue;
+                }
                 let upload_id = uuid::Uuid::new_v4().to_string();
                 m.upload_file(&device, &a.chat_id, f, &upload_id, &act)
                     .await?;
@@ -1811,7 +1853,7 @@ impl RemoteChats for Mirror {
             let mut args = json!({
                 "chatId": a.chat_id,
                 "clientId": a.submission_id,
-                "text": a.text,
+                "text": text,
                 "mode": if steer { "steer" } else { "queue" },
             });
             if !uploads.is_empty() {
@@ -1853,7 +1895,7 @@ impl RemoteChats for Mirror {
             let mut submission = json!({
                 "id": a.submission_id,
                 "chatId": a.chat_id,
-                "text": a.text,
+                "text": text,
                 "mode": if steer { "steer" } else { "prompt" },
                 "state": "accepted",
                 "origin": if a.origin.unwrap_or_default() == SendOrigin::Page { "page" } else { "typed" },

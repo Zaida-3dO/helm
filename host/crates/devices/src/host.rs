@@ -504,6 +504,38 @@ impl HostPort {
         Ok(path)
     }
 
+    /// [`Self::confine`], or a file this chat showed the person from elsewhere on this PC: the
+    /// same gates, without the folder.
+    fn reach(
+        &self,
+        chat_id: &str,
+        folder: &PortResult<std::path::PathBuf>,
+        raw: &str,
+    ) -> PortResult<std::path::PathBuf> {
+        let refused = match folder {
+            Ok(f) => match self.confine(f, raw) {
+                Ok(p) => return Ok(p),
+                Err(e) => e,
+            },
+            Err(e) => e.clone(),
+        };
+        let roots = helm_panel::ops::private_roots(self.dispatcher.ctx());
+        match helm_panel::viewer::admit(raw, &roots) {
+            Ok(p) if self.was_shown(chat_id, &p) && Self::not_secret(&p).is_ok() => Ok(p),
+            _ => Err(refused),
+        }
+    }
+
+    fn was_shown(&self, chat_id: &str, path: &std::path::Path) -> bool {
+        let path = path.to_string_lossy();
+        self.db().is_ok_and(|db| {
+            db.snapshot(|tx| {
+                Ok::<_, rusqlite::Error>(helm_core::shown_files::was_shown(tx, chat_id, &path))
+            })
+            .unwrap_or(false)
+        })
+    }
+
     fn not_secret(path: &std::path::Path) -> PortResult<()> {
         if secrets::secret_path(path) {
             return Err(WireError::new(
@@ -715,8 +747,8 @@ impl HostPort {
         if let Some(raw) = &r.file {
             // The panel's own rules: inside the chat's project folder, no links along the way,
             // never a private folder or a file that holds credentials.
-            let folder = self.project_folder(chat_id)?;
-            let path = self.confine(&folder, raw)?;
+            let folder = self.project_folder(chat_id);
+            let path = self.reach(chat_id, &folder, raw)?;
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1710,6 +1742,11 @@ impl ChatPort for HostPort {
                 json!({ "chatIds": [a.chat_id], "profileId": a.profile_id }),
             )
             .await?;
+            log::info!(
+                "devices: chat {} moved to profile {} from another PC",
+                a.chat_id,
+                a.profile_id
+            );
             Ok(())
         })
     }
@@ -1935,7 +1972,7 @@ impl ChatPort for HostPort {
                 .unwrap_or_default()
                 .to_owned();
             self.here(&chat_id)?;
-            let folder = self.project_folder(&chat_id)?;
+            let folder = self.project_folder(&chat_id);
             let mut args = args;
             match a.local_op {
                 // The resolver takes the forms a reply writes (`src/a.ts`, `~/x`); only its
@@ -1947,7 +1984,7 @@ impl ChatPort for HostPort {
                         let kept: Vec<String> = hints
                             .iter()
                             .filter_map(Value::as_str)
-                            .filter_map(|h| self.confine(&folder, h).ok())
+                            .filter_map(|h| self.reach(&chat_id, &folder, h).ok())
                             .map(|p| p.to_string_lossy().into_owned())
                             .collect();
                         args["hints"] = json!(kept);
@@ -1959,7 +1996,7 @@ impl ChatPort for HostPort {
                         .and_then(Value::as_str)
                         .ok_or_else(|| WireError::bad_args("The read names a path."))?
                         .to_owned();
-                    let path = self.confine(&folder, &raw)?;
+                    let path = self.reach(&chat_id, &folder, &raw)?;
                     args["path"] = json!(path.to_string_lossy());
                 }
                 "file_stat" => {
@@ -1976,13 +2013,16 @@ impl ChatPort for HostPort {
                     let admitted: Vec<String> = paths
                         .iter()
                         .map(|p| {
-                            self.confine(&folder, p)
+                            self.reach(&chat_id, &folder, p)
                                 .map(|p| p.to_string_lossy().into_owned())
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     args["paths"] = json!(admitted);
                 }
-                _ => {}
+                // Every other read is of the folder itself.
+                _ => {
+                    folder.clone()?;
+                }
             }
             let out = self.op(a.local_op, args).await?;
             // A resolved path must still be inside the folder: the op knows `~` and drives,
@@ -1994,7 +2034,9 @@ impl ChatPort for HostPort {
                     .unwrap_or_default()
                     .to_owned();
                 let resolved = std::path::Path::new(&resolved);
-                if !inside(&folder, resolved) || secrets::secret_path(resolved) {
+                let held = folder.as_ref().is_ok_and(|f| inside(f, resolved));
+                let shown = || self.was_shown(&chat_id, resolved);
+                if !(held || shown()) || secrets::secret_path(resolved) {
                     return Err(WireError::new(code::NOT_FOUND, "Not found."));
                 }
             }

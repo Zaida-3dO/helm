@@ -34,6 +34,7 @@ pub mod recovery;
 pub mod revisions;
 pub mod scope;
 pub mod secrets;
+pub mod shown_files;
 pub mod trail;
 
 /// Milliseconds since the Unix epoch.
