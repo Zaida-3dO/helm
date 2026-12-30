@@ -906,6 +906,13 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
   };
   const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shareHosts: [], shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
+  // The Health page's services on this PC.
+  const fakeServices: { name: string; health?: string; task?: string }[] = [
+    { name: 'Speech helper', health: 'http://127.0.0.1:8000/health' },
+    { name: 'Model server', health: 'http://127.0.0.1:8001/health' },
+    { name: 'Nightly backup', task: 'Nightly backup' },
+  ];
+
   // Settings → Runtime's repositories.
   const leaving = new Set<string>();
   const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; pushGuard?: boolean; worktreesOutside?: { root: string; paths: string[] }; locations: { id: string; path: string }[] }[] = [
@@ -1449,6 +1456,15 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       problems: [],
     }),
     runtime_settings_get: () => ({ ...runtimeSettings }),
+    local_services_status: () => ({
+      services: fakeServices,
+      looks: fakeServices.map((s, i) => (s.task ? { name: s.name, task: { state: 'Ready', lastResult: 0, lastRunMs: Date.now() - 3_600_000 } } : { name: s.name, up: i === 0, ...(i === 0 ? { pid: 4242, ramBytes: 912_000_000, cpuPercent: 1.4, gpuBytes: 5_400_000_000 } : { detail: 'health did not answer' }) })),
+      problem: null,
+    }),
+    local_services_save: (args: Record<string, unknown>) => {
+      fakeServices.splice(0, fakeServices.length, ...(args.services as { name: string; task?: string }[]));
+      return { services: fakeServices };
+    },
     runtime_settings_save: (a) => {
       const { profileId: _profileId, ...patch } = a;
       if (typeof patch.model === 'string' && patch.model.startsWith('image/')) throw { code: 'bad_args', message: 'A picture model cannot be the default for new chats: pick a text model.' };

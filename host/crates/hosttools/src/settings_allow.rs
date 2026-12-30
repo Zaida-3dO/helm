@@ -69,6 +69,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("scheduleTools", Access::Direct),
     ("hiddenClaudeSkills", Access::Direct),
     ("shareHosts", Access::Direct),
+    ("localServices", Access::Direct),
     ("schedulePrograms", Access::Direct),
     ("chatEndChecks", Access::Direct),
     ("subagentLimits", Access::Direct),

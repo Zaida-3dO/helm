@@ -10,3 +10,41 @@
 .health .ui-item-end [data-tone] {
   color: var(--t);
 }
+.health-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.health-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 8px);
+  padding: var(--space-3);
+  font-size: var(--type-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.health-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+  color: var(--text);
+}
+
+.health-card [data-tone] { color: var(--t); }
+
+.health-edit textarea {
+  width: 100%;
+  font-family: var(--mono, monospace);
+}
+
+.health-problem {
+  color: var(--danger);
+}
+
+[data-testid='health-group-services'] {
+  margin-bottom: var(--space-4);
+}

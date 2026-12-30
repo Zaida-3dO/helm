@@ -46,6 +46,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_dictation::register_ops(reg);
     helm_desktop::register_ops(reg);
     helm_memindex::register_ops(reg);
+    helm_services::register_ops(reg);
     // Settings -> Hub's launcher switch: window-only, no agent tool reaches it.
     helm_launcher::register_ops(reg);
 }
@@ -238,6 +239,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         extensions.push(helm_chats::runtime_ext::settings_extension(
             profile.dir.clone(),
         ));
+        // The background services shown on the Health page (services.json).
+        extensions.push(helm_services::settings_extension(profile.dir.clone()));
         // A chat's edits to the rules and skills, which Undo puts back.
         extensions.push(helm_skills::undo::settings_extension(&profile.dir));
     }

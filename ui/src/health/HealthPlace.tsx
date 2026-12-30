@@ -19,6 +19,7 @@ import { SETTINGS_DIALOG } from '../settings/index.ts';
 import { Button, GroupHead, Item, ItemList, LoadingItems, Tile } from '../ui/index.ts';
 import type { Tone } from '../ui/index.ts';
 import { IconAlert, IconBolt, IconHealth, IconLink, IconMail, IconMic, IconPaperPlane, IconRefresh, IconSchedules, IconServer, IconSettings, IconSpeaker } from '../ui/icons.tsx';
+import { LocalServices } from './LocalServices.tsx';
 import { hubRows, modelRows, scheduleRows, toolRows, type HealthRow, type Look } from './health.ts';
 import './health.css';
 
@@ -137,6 +138,7 @@ function OpenHealth() {
         <div className="health-when" data-testid="health-checked">
           {checkedAt ? `Looked at ${timeText(checkedAt)}` : 'Looking…'}
         </div>
+        <LocalServices looked={checkedAt} />
         {!looks ? (
           <LoadingItems rows={4} />
         ) : (
