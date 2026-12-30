@@ -33,7 +33,7 @@ import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
 import { IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal } from "./imageread.ts";
 import { decideStop, STARTUP_STOP_HOOK_ID, startupWanted, stopHook } from "./startupstop.ts";
-import { decideEndCheck, endCheckHook, END_CHECK_ENV, END_CHECK_HOOK_ID, type EndCheckStop } from "./endcheck.ts";
+import { askEndCheck, CHECK_TIMEOUT_MS, decideEndCheck, endCheckHook, END_CHECK_HOOK_ID, type EndCheckStop } from "./endcheck.ts";
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
@@ -262,12 +262,12 @@ export class ClaudeDriver implements Driver {
   private readonly ruleMatcher: string | undefined;
   /** The channel the Stop hook asks on, while the chat owes its project's startup (startupstop.ts). */
   private readonly stopChannel: RequestChannel | undefined;
-  /** The end-of-turn check command the chat's job declares (endcheck.ts); empty when none. */
-  private readonly endCheckCommand: string;
+  /** The channel the end-of-turn check's command is asked for on (endcheck.ts). */
+  private readonly checkChannel: RequestChannel | undefined;
   /** Ends the end-of-turn check that runs now, when one does. */
   private stopEndCheck: EndCheckStop | undefined;
-  /** The check has sent the running turn back once. */
-  private endCheckBlocked = false;
+  /** The command of the check that has sent the running turn back once. */
+  private endCheckBlocked: string | undefined;
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -281,7 +281,6 @@ export class ClaudeDriver implements Driver {
     this.ch = channel;
     this.deps = deps;
     this.limits = { ...DEFAULTS, maxRecordBytes: MAX_RECORD_BYTES, ...stripUndefined(launch.limits ?? {}) };
-    this.endCheckCommand = (deps.env[END_CHECK_ENV] ?? "").trim();
     const c = launch.claude ?? {};
     this.model = c.model;
     this.effort = isEffort(c.effort) ? c.effort : DEFAULT_EFFORT;
@@ -325,6 +324,7 @@ export class ClaudeDriver implements Driver {
         hostRequest: (operation, args, o) => channel.call(operation, args, { limitBytes: o.limitBytes ?? 8 * 1024, timeoutMs: o.timeoutMs, mutating: o.mutating === true, caller: { child: false } }),
       });
       if (startupWanted(deps.env)) this.stopChannel = channel;
+      this.checkChannel = channel;
       this.hostTools = new HostToolServer({
         bridge: asHostToolBridge(this.mcp),
         hostTools: launch.hostTools,
@@ -429,11 +429,11 @@ export class ClaudeDriver implements Driver {
       PostToolUse: [{ matcher: SHELL_TOOLS_MATCHER, hookCallbackIds: [MOVED_COMMAND_HOOK_ID] }],
       SubagentStop: [helperStopHook()],
     };
-    // The turn-end checks: a chat that owes its project's startup, and the end-of-turn check
-    // of a chat whose job declares one.
+    // The turn-end checks: a chat that owes its project's startup, and the end-of-turn check of the
+    // chat's job. The second is always registered, since a job can be given one at any time.
     const stops: Json[] = [];
     if (this.stopChannel) stops.push(stopHook());
-    if (this.endCheckCommand) stops.push(endCheckHook());
+    if (this.checkChannel) stops.push(endCheckHook());
     if (stops.length > 0) hooks.Stop = stops;
     if (this.launch.claude?.helperRules) hooks.SubagentStart = [helperRulesHook()];
     initRequest.hooks = hooks;
@@ -970,16 +970,28 @@ export class ClaudeDriver implements Driver {
       void decideStop(this.stopChannel, input).then((r) => this.controlReply(requestId, r));
       return;
     }
-    if (req.callback_id === END_CHECK_HOOK_ID) {
+    if (req.callback_id === END_CHECK_HOOK_ID && this.checkChannel) {
       const notice = (text: string) => this.ch.emit({ type: "notice", text });
       // A stop that follows no block is a new turn's first.
-      if (input.stop_hook_active !== true) this.endCheckBlocked = false;
-      let own: EndCheckStop | undefined;
-      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, notice, { blocked: this.endCheckBlocked, running: (stop) => (this.stopEndCheck = own = stop) }).then((r) => {
-        if (this.stopEndCheck === own) this.stopEndCheck = undefined;
-        if ((r as { decision?: string }).decision === "block") this.endCheckBlocked = true;
-        this.controlReply(requestId, r);
-      });
+      if (input.stop_hook_active !== true) this.endCheckBlocked = undefined;
+      // A turn stopped while the host is still being asked runs no check.
+      let stopped = false;
+      let own: EndCheckStop = () => (stopped = true);
+      this.stopEndCheck = own;
+      const asked = Date.now();
+      void askEndCheck(this.checkChannel, notice)
+        .then(async (command) => {
+          if (stopped || !command) return {};
+          // The question's time comes off the check's, so the two stay inside the hook's window.
+          const limitMs = CHECK_TIMEOUT_MS - (Date.now() - asked);
+          const r = await decideEndCheck(input, command, this.launch.cwd, notice, { limitMs, blocked: this.endCheckBlocked === command, running: (stop) => (this.stopEndCheck = own = stop) });
+          if ((r as { decision?: string }).decision === "block") this.endCheckBlocked = command;
+          return r;
+        })
+        .then((r) => {
+          if (this.stopEndCheck === own) this.stopEndCheck = undefined;
+          this.controlReply(requestId, r);
+        });
       return;
     }
     if (req.callback_id === DUPLICATE_MCP_HOOK_ID) {

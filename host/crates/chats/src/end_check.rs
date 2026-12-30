@@ -4,15 +4,19 @@
 //! The value maps a chat's id to the command its job is checked with, which the chat's worker runs
 //! through a shell at the end of every turn, outside Claude Code's permission prompts. So a chat
 //! stages setting or changing one and the user approves it on a card that shows the whole command;
-//! clearing one is a chat's own to do.
+//! clearing one is a chat's own to do. The worker asks for the command at each turn end
+//! ([`QUESTION_TOOL`]), so a change counts at once, with no new worker.
 
-use helm_hosttools::{JsonKey, SettingsExtension, StagedPart};
+use helm_core::db::Database;
+use helm_hosttools::{JsonKey, SettingsExtension, StagedPart, ToolCtx, ToolError, ToolResult};
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const KEY: &str = "chatEndChecks";
+/// The worker's own question, never listed to an agent.
+pub const QUESTION_TOOL: &str = "app_end_check_command";
 /// The longest command (characters).
 pub const MAX: usize = 2000;
 
@@ -57,6 +61,18 @@ pub fn get(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Option<String>>
         })
         .optional()?
         .flatten())
+}
+
+/// The answer to [`QUESTION_TOOL`]: the calling chat's command, or null.
+pub(crate) fn question(ctx: &ToolCtx, _args: Value) -> ToolResult {
+    let db = ctx
+        .services
+        .get::<Database>()
+        .ok_or_else(|| ToolError::refused("The database is not open."))?;
+    let command = db
+        .snapshot(|tx| get(tx, &ctx.caller_chat_id))
+        .map_err(|e| ToolError::refused(format!("The check could not be read: {e}")))?;
+    Ok(json!({"command": command}))
 }
 
 fn all(tx: &Transaction<'_>) -> rusqlite::Result<BTreeMap<String, String>> {

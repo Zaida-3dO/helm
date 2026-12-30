@@ -3200,33 +3200,6 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
         env.launch(&c1, &cwd).env,
         [(crate::launch::STARTUP_GATE_ENV.to_owned(), "1".to_owned())]
     );
-    // The job's own check command rides the same launch, and leaves it when cleared.
-    env.db
-        .write(|tx| {
-            tx.execute(
-                "UPDATE chats SET end_check = ?1 WHERE id = ?2",
-                rusqlite::params![Some("node check.mjs".to_owned()), &c1],
-            )
-        })
-        .unwrap();
-    let launched = env.launch(&c1, &cwd).env;
-    assert!(
-        launched.contains(&(
-            crate::launch::END_CHECK_ENV.to_owned(),
-            "node check.mjs".to_owned()
-        )),
-        "{launched:?}"
-    );
-    env.db
-        .write(|tx| tx.execute("UPDATE chats SET end_check = NULL WHERE id = ?1", [&c1]))
-        .unwrap();
-    assert!(
-        !env.launch(&c1, &cwd)
-            .env
-            .iter()
-            .any(|(k, _)| k == crate::launch::END_CHECK_ENV),
-        "a cleared check leaves the launch alone"
-    );
     let end = env.call("app_startup_turn_end", &c1, json!({})).unwrap();
     assert_eq!(
         end,

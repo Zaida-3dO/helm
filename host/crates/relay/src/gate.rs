@@ -67,6 +67,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_create_schedule", Class::Denied(SCHEDULES)),
     ("app_delete_library_item", Class::Denied(LIBRARY)),
     ("app_edit_mcp_server", Class::Denied(MCP)),
+    ("app_end_check_command", Class::Denied(LOCAL)),
     ("app_end_schedule", Class::Denied(SCHEDULES)),
     ("app_feedback", Class::Denied(LOCAL)),
     ("app_feedback_summary", Class::Denied(LOCAL)),

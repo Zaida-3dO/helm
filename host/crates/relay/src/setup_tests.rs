@@ -74,7 +74,10 @@ fn env_with(own_hub_ok: bool) -> Env {
     }
     let rules = crate::pref_rules::pref_rules(&s, &events);
     s.insert(Arc::new(helm_hosttools::PrefRules(rules)));
-    let mut extensions = vec![crate::settings_extension(&profile.dir)];
+    let mut extensions = vec![
+        crate::settings_extension(&profile.dir),
+        helm_chats::end_check::settings_extension(),
+    ];
     extensions.extend(helm_profiles::settings_keys::settings_extensions(
         &Services::new(),
     ));
@@ -694,6 +697,44 @@ fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
     assert!(
         lines[1].contains('\u{23ce}'),
         "the break is shown: {lines:?}"
+    );
+}
+
+/// A card that would be cut is not filed: the user would approve lines they cannot see.
+#[test]
+fn a_card_too_long_to_show_whole_is_staged_in_parts() {
+    let e = env();
+    let ids: Vec<String> = (0..6).map(|i| format!("job{i}")).collect();
+    e.db.write(|tx| {
+        for id in &ids {
+            tx.execute(
+                "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES (?1, 'p', 1, 1)",
+                [id],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let command = "x".repeat(helm_chats::end_check::MAX);
+    let checks = |ids: &[String]| {
+        let map: serde_json::Map<String, Value> =
+            ids.iter().map(|id| (id.clone(), json!(command))).collect();
+        json!({"chatEndChecks": map})
+    };
+    let why = e.stage("home", checks(&ids)).unwrap_err();
+    assert!(
+        why.contains("app_stage_settings again with fewer changes"),
+        "{why}"
+    );
+    let filed: i64 =
+        e.db.snapshot(|tx| tx.query_row("SELECT COUNT(*) FROM consent_requests", [], |r| r.get(0)))
+            .unwrap();
+    assert_eq!(filed, 0, "nothing was staged");
+    let answer = e.stage("home", checks(&ids[..2])).unwrap();
+    let shown = answer["changes"].to_string();
+    assert!(
+        shown.matches('x').count() >= 2 * command.len(),
+        "both commands whole"
     );
 }
 

@@ -56,6 +56,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_chat",
             "app_update_chat",
             "app_fork_chat",
+            "app_end_check_command",
             "app_set_chat_archived",
             "app_roll_over",
             "app_queue_status",

@@ -1,33 +1,48 @@
-// The end-of-turn check of a chat whose job declares one: the host carries the command in the
-// launch's environment (HELM_END_CHECK), and this hook runs it at the end of every turn. The
-// point is to prove a job finished. A check that fails sends the turn back once, with the
-// check's own output and a correction for the one way a local model fails to run a step (the
-// call written as message text instead of a tool call). A stop that already follows a block is
-// never blocked again: the second failure ends the turn with a notice saying the job is not
-// proven, so a job that cannot pass its check is flagged, not looped on.
+// The end-of-turn check of a chat whose job declares one: at every turn end this hook asks the host
+// for the chat's command (so a changed or cleared one counts at once) and runs it. The point is to
+// prove a job finished. A check that fails sends the turn back once, with the check's own output and
+// a correction for the one way a local model fails to run a step (the call written as message text
+// instead of a tool call). A stop that already follows a block is never blocked again: the second
+// failure ends the turn with a notice saying the job is not proven, so a job that cannot pass its
+// check is flagged, not looped on.
 
 import { spawn } from "node:child_process";
 
+import type { RequestChannel } from "../../hosttools/channel.ts";
 import { treeKill } from "../../process/kill.ts";
 import type { Json } from "../../protocol/types.ts";
 import { buildClaudeEnv } from "./env.ts";
 
-export const END_CHECK_ENV = "HELM_END_CHECK";
 export const END_CHECK_HOOK_ID = "helm-end-check";
+export const END_CHECK_OPERATION = "app_end_check_command";
+const ANSWER_TIMEOUT_MS = 5_000;
 // Kept under a minute: a Stop hook that outlives the CLI's own hook window is read as a pass.
-const CHECK_TIMEOUT_MS = 55_000;
+export const CHECK_TIMEOUT_MS = 55_000;
 // A program the check left behind (a build server) keeps the output open after the command ends.
 const LINGER_MS = 1_000;
 const TAIL_CHARS = 8_192;
 
-/** The launch carries a check command for this chat's job. */
-export function checkWanted(env: Record<string, string | undefined>): boolean {
-  return (env[END_CHECK_ENV] ?? "").trim() !== "";
-}
-
 /** The Stop registration. */
 export function endCheckHook(): Json {
   return { hookCallbackIds: [END_CHECK_HOOK_ID] };
+}
+
+/**
+ * The command the chat's job is checked with now; empty when none. A question the host cannot
+ * answer lets the turn end, with a notice, so that a check never goes missing unseen.
+ */
+export async function askEndCheck(channel: Pick<RequestChannel, "call">, emit: (text: string) => void): Promise<string> {
+  try {
+    const r = await channel.call(END_CHECK_OPERATION, {}, { limitBytes: 32 * 1024, timeoutMs: ANSWER_TIMEOUT_MS, mutating: false, caller: { child: false } });
+    if (r.ok) {
+      const command = (r.result as Json | undefined)?.command;
+      return typeof command === "string" ? command.trim() : "";
+    }
+  } catch {
+    // Said below.
+  }
+  emit("Helm could not read this chat's end-of-turn check, so none ran at this turn end.");
+  return "";
 }
 
 /** Ends the check that runs now, and lets its turn end. */

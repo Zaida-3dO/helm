@@ -33,6 +33,7 @@
 
 use crate::config;
 use crate::pair;
+use helm_consent::kinds::MAX_APPLYING_SUMMARY;
 use helm_consent::store::{self as consent, NewRequest};
 use helm_consent::{AllowKind, AllowKinds, Applier, ApplyJob, Canonical};
 use helm_core::db::Database;
@@ -666,6 +667,15 @@ fn build(
                 unchanged.join("; ")
             ));
         }
+    }
+    let (lines, details) = card_lines(&staged);
+    let length = consent::applying_card_len(&lines.join("\n"), &details);
+    if length > MAX_APPLYING_SUMMARY {
+        // One card per call, and a card's "from" must still hold when it is approved: the rest
+        // of one setting can only be staged after this part has been answered.
+        return Err(format!(
+            "the Approve card would hold {length} characters and shows at most {MAX_APPLYING_SUMMARY}, so the user could not see all of what they approve. Call app_stage_settings again with fewer changes in it (for chatEndChecks, fewer chats), and stage the rest the same way once Helm's note says that card was answered."
+        ));
     }
     Ok(staged)
 }

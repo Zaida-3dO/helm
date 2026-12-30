@@ -8,7 +8,7 @@ import { agentsArg, agentsMode, appendMode, cliVersion, parseCliVersion } from "
 import { appendFileFor } from "../src/drivers/claude/driver.ts";
 import { imageReadRefusal } from "../src/drivers/claude/imageread.ts";
 import { decideStop, startupWanted, stopHook } from "../src/drivers/claude/startupstop.ts";
-import { checkWanted, decideEndCheck, endCheckHook } from "../src/drivers/claude/endcheck.ts";
+import { askEndCheck, decideEndCheck, endCheckHook } from "../src/drivers/claude/endcheck.ts";
 import { cronTiming, NATIVE_SCHEDULE_TOOLS, scheduleRedirect } from "../src/drivers/claude/schedulecalls.ts";
 import { assertLoopbackHttp, buildClaudeEnv, contextRefusalNote, localExtraBody, STRIPPED_UNLESS_API_KEY_MODE, takeClaudeToken, takeLocalKey } from "../src/drivers/claude/env.ts";
 import { SHELL_TIME_ENV } from "../src/drivers/claude/longcmd.ts";
@@ -339,9 +339,20 @@ test("a chat that owes its project's startup report is asked for it once before 
 });
 
 test("the end-of-turn check sends a failing turn back once, then flags it", async () => {
-  assert.ok(checkWanted({ HELM_END_CHECK: "node check.mjs" }));
-  assert.ok(!checkWanted({}) && !checkWanted({ HELM_END_CHECK: "  " }), "an empty command declares no check");
   assert.deepEqual(endCheckHook(), { hookCallbackIds: ["helm-end-check"] });
+  // The command is the host's answer at that moment; an unanswered question runs nothing and says so.
+  const asks: [string, () => unknown, string, number][] = [
+    ["a command", () => ({ ok: true, result: { command: "node check.mjs" } }), "node check.mjs", 0],
+    ["cleared", () => ({ ok: true, result: { command: null } }), "", 0],
+    ["refused", () => ({ ok: false, error: "no" }), "", 1],
+    ["no answer", () => { throw new Error("timeout"); }, "", 1],
+  ];
+  for (const [what, answer, command, said] of asks) {
+    const heard: string[] = [];
+    const channel = { call: async (op: string) => (assert.equal(op, "app_end_check_command"), answer()) } as unknown as Parameters<typeof askEndCheck>[0];
+    assert.equal(await askEndCheck(channel, (t) => heard.push(t)), command, what);
+    assert.equal(heard.length, said, what);
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-endcheck-"));
   const pass = path.join(dir, "pass.mjs");
   const fail = path.join(dir, "fail.mjs");

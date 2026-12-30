@@ -174,22 +174,31 @@ fn card_summary(summary: &str, details: &[String], applying: bool) -> String {
     if details.is_empty() && !applying {
         return cut(&summary.replace(['\r', '\n'], " "), MAX_SUMMARY_LINE);
     }
-    let mut lines: Vec<String> = summary
-        .lines()
-        .chain(details.iter().map(String::as_str))
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| cut(l, MAX_SUMMARY_LINE))
-        .collect();
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
     let cap = if applying {
         crate::kinds::MAX_APPLYING_SUMMARY
     } else {
         MAX_SUMMARY
     };
-    cut(&lines.join("\n"), cap)
+    cut(&card_text(summary, details), cap)
+}
+
+/// A card's lines as one text, each cut to 240 characters, before the limit on the whole.
+fn card_text(summary: &str, details: &[String]) -> String {
+    summary
+        .lines()
+        .chain(details.iter().map(String::as_str))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| cut(l, crate::kinds::MAX_SUMMARY_LINE))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// How long an applying kind's card would be uncut. Past
+/// [`crate::kinds::MAX_APPLYING_SUMMARY`] its end would not be shown, so the tool that stages
+/// refuses it first.
+pub fn applying_card_len(summary: &str, details: &[String]) -> usize {
+    card_text(summary, details).chars().count()
 }
 
 /// The first line of a summary: the card's title.

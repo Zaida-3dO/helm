@@ -10,9 +10,7 @@
 //!
 //! The same contributor sets [`STARTUP_GATE_ENV`] on the launch of a chat that was told its
 //! project's startup and has not reported it, which makes the worker ask the host before every
-//! turn ends ([`crate::startup::owes_startup`]). It also hands [`END_CHECK_ENV`] — the command
-//! the chat's job declares as its own check — to the worker, which runs it at the end of every
-//! turn and sends the turn back once when it fails.
+//! turn ends ([`crate::startup::owes_startup`]).
 
 use crate::{repos, startup};
 use helm_core::db::Database;
@@ -23,9 +21,6 @@ use std::sync::Arc;
 
 /// The launch variable that switches the worker's startup check on.
 pub const STARTUP_GATE_ENV: &str = "HELM_STARTUP_GATE";
-
-/// The launch variable that carries the chat's end-of-turn check command.
-pub const END_CHECK_ENV: &str = "HELM_END_CHECK";
 
 pub struct ProjectLaunch {
     pub db: Arc<Database>,
@@ -38,10 +33,9 @@ impl LaunchContributor for ProjectLaunch {
                 project_line(tx, ctx.chat_id, ctx.cwd)?,
                 startup::owes_startup(tx, ctx.chat_id)?,
                 repos::root(tx)?,
-                helm_chats::end_check::get(tx, ctx.chat_id)?,
             ))
         });
-        let (line, owes, root, end_check) = match read {
+        let (line, owes, root) = match read {
             Ok(v) => v,
             Err(e) => {
                 log::warn!("the project line could not be read: {e}");
@@ -54,12 +48,6 @@ impl LaunchContributor for ProjectLaunch {
         };
         if owes {
             e.env.push((STARTUP_GATE_ENV.to_owned(), "1".to_owned()));
-        }
-        if let Some(cmd) = end_check
-            .map(|c| c.trim().to_owned())
-            .filter(|c| !c.is_empty())
-        {
-            e.env.push((END_CHECK_ENV.to_owned(), cmd));
         }
         e
     }

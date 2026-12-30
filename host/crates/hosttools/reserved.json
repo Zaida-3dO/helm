@@ -24,6 +24,7 @@
     "app_create_schedule",
     "app_delete_library_item",
     "app_edit_mcp_server",
+    "app_end_check_command",
     "app_end_schedule",
     "app_feedback",
     "app_feedback_summary",

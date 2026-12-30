@@ -2862,6 +2862,16 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     )
     .blocking(
         ToolSpec::read(
+            crate::end_check::QUESTION_TOOL,
+            "Helm's own question when a turn is about to end: the command this chat's job is checked with. The worker asks it; agents never see it.",
+            obj(json!({}), &[]),
+        )
+        .when(helm_hosttools::Condition::Worker)
+        .self_locking(),
+        crate::end_check::question,
+    )
+    .blocking(
+        ToolSpec::read(
             "app_list_chats",
             format!("List recent chats, newest first, or search their titles and messages (all query words must match). Excludes this chat unless includeCurrent. By default: your profile's chats on this PC; person and device (\"any\" for all) widen it, only when the user asks. A rolled-over chat is listed once, at its newest session. More: app_help tool/app_list_chats.{LINKS}"),
             obj(
@@ -5397,6 +5407,10 @@ mod tests {
         let args = json!({"chatId": a, "endCheck": "node check.mjs"});
         let res = call(&h, &t, &b, "app_update_chat", args).await;
         assert!(res["result"]["endCheck"].is_null(), "not saved: {res}");
+        // What the worker is told at a turn end follows the store at once.
+        let ask = crate::end_check::QUESTION_TOOL;
+        let asked = call(&h, &t, &a, ask, json!({})).await;
+        assert_eq!(asked["result"]["command"], json!(null), "{asked}");
         let next = &res["result"]["endCheckChange"]["nextCall"];
         assert_eq!(next["tool"], "app_stage_settings", "{res}");
         let key = crate::end_check::settings_extension();
@@ -5423,6 +5437,8 @@ mod tests {
         )
         .await;
         assert_eq!(res["result"]["endCheck"], json!("node check.mjs"), "{res}");
+        let asked = call(&h, &t, &a, ask, json!({})).await;
+        assert_eq!(asked["result"]["command"], "node check.mjs", "{asked}");
         assert!(
             res["result"].get("endCheckChange").is_none(),
             "nothing to do: {res}"
@@ -5439,6 +5455,8 @@ mod tests {
         let res = call(&h, &t, &b, "app_update_chat", args).await;
         assert_eq!(res["ok"], true, "{res}");
         assert_eq!(res["result"]["endCheck"], json!(null), "null clears it");
+        let asked = call(&h, &t, &a, ask, json!({})).await;
+        assert_eq!(asked["result"]["command"], json!(null), "{asked}");
         // Whose chat it is and who else sees it: any chat names any profile, and each goes to the
         // profile op as asked.
         let profiles = [

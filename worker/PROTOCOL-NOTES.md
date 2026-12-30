@@ -636,11 +636,14 @@ this stop already follows a block).
 
 ## End-of-turn job check
 
-Registered when the launch carries `HELM_END_CHECK=<command>`, which the host sets for a chat
-whose job declares a check command (`app_create_chat` / `app_update_chat`, `endCheck`).
-`initialize` takes `hooks.Stop = [{hookCallbackIds:["helm-end-check"]}]` beside the startup
-gate's. When the main agent is about to stop, the worker runs the command in the chat's folder
-(through a shell, at most 55 s, keeping the last 8 KiB of its output):
+Registered on every launch with host tools: `initialize` takes
+`hooks.Stop = [{hookCallbackIds:["helm-end-check"]}]` beside the startup gate's. When the main
+agent is about to stop, the worker asks the host (`app_end_check_command`, no arguments, 5 s) for
+the command the chat's job declares (`app_create_chat` / `app_update_chat`, `endCheck`), so a
+command set, changed or cleared counts at the next turn end without a new worker. No command:
+`{}`. No answer: `{}` and a `notice` that no check ran. Otherwise the worker runs the command in
+the chat's folder (through a shell, at most 55 s counting the question, keeping the last 8 KiB of
+its output):
 
 - exit 0: answered `{}`; the turn ends.
 - failure, on a stop that is not already a block continuation: answered
