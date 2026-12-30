@@ -2426,7 +2426,7 @@ dependencies = [
 
 [[package]]
 name = "helm-services"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "helm-core",
  "helm-hosttools",

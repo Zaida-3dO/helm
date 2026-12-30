@@ -14,6 +14,6 @@ test('a service card says up, down or how the last run went, with what it uses',
   ] as const) {
     const card = serviceCard(s, look);
     assert.deepEqual([card.state, card.tone], [state, tone]);
-    if (line) assert.match(card.lines[0], line);
+    if (line) assert.match(card.lines[0] ?? '', line);
   }
 });

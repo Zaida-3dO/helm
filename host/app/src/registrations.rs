@@ -1129,8 +1129,9 @@ mod surface_tests {
             // found on demand under telegram. app_library is the same shape as app_saved — never
             // core, found on demand under library, its eight members aliases.
             // 500 characters more for app_roll_over, listed so that a chat sees it can do it itself.
-            ("default", LaunchKeys::default(), 12_500, 57),
-            ("everything on", everything_on(), 13_500, 69),
+            // One more listed by name since the two rating tools no longer sit behind one.
+            ("default", LaunchKeys::default(), 12_500, 58),
+            ("everything on", everything_on(), 13_500, 70),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

@@ -688,6 +688,7 @@ mod tests {
             helm_schedules::settings_key::settings_extension(),
             helm_imagegen::settings_extension(),
             helm_chats::end_check::settings_extension(),
+            helm_services::settings_extension(dir.clone()),
         ];
         let mut ext_keys: Vec<&str> = exts.iter().flat_map(|x| x.keys()).collect();
         // The extensions that need a live service to build: their keys by name.
