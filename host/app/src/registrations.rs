@@ -150,6 +150,32 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
             PageProfiles { db },
         ))));
     }
+    // One copy of the profile every night; a failure shows with the reminders.
+    if let (Some(db), Some(profile)) = (
+        services.get::<helm_core::db::Database>(),
+        services.get::<helm_core::profile::Profile>(),
+    ) {
+        let (notes, events) = (db.clone(), events.clone());
+        helm_backup::nightly::start(
+            db,
+            (*profile).clone(),
+            Box::new(move |title, message| {
+                let posted = notes.write(|tx| {
+                    helm_schedules::store::post_host_note(
+                        tx,
+                        "nightly-backup",
+                        title,
+                        message,
+                        helm_core::now_ms(),
+                    )
+                });
+                match posted {
+                    Ok(()) => events.emit(helm_ipc::AppEvent::new("schedules")),
+                    Err(e) => log::warn!("nightly backup: could not post a note: {e:?}"),
+                }
+            }),
+        );
+    }
     services.insert(Arc::new(host_tools()));
     // The topics other crates add to app_help (rules, skills).
     let help = Arc::new(helm_hosttools::help::HelpProviders::default());

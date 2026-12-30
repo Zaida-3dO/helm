@@ -1849,6 +1849,7 @@ dependencies = [
  "chrono",
  "helm-core",
  "helm-ipc",
+ "helm-platform",
  "log",
  "rusqlite",
  "serde",

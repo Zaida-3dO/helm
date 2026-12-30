@@ -59,6 +59,10 @@ pub const DOUBLE_SHIFT: PrefKey = PrefKey::classified("doubleShift");
 /// Settings > Chat: whether a chat that has sent its completed report and gone quiet is archived
 /// by Helm (on when missing).
 pub const ARCHIVE_FINISHED_CHATS: PrefKey = PrefKey::classified("archiveFinishedChats");
+/// Settings > Data: whether Helm backs itself up every night (on when missing).
+pub const BACKUP_NIGHTLY: PrefKey = PrefKey::classified("backupNightly");
+/// Settings > Data: the folder backups go to; empty for the default under Documents.
+pub const BACKUP_FOLDER: PrefKey = PrefKey::classified("backupFolder");
 /// Send behaviour. Stored as the keys that differ from the defaults, which
 /// live in `helm-chats` (`send_behavior::HOME_DEFAULTS`); validated here by shape.
 pub const SEND_BEHAVIOR: PrefKey = PrefKey::classified("sendBehavior");
@@ -135,6 +139,8 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
     ARCHIVE_FINISHED_CHATS,
+    BACKUP_NIGHTLY,
+    BACKUP_FOLDER,
     SEND_BEHAVIOR,
     SELECTION,
     APPEARANCE,
@@ -319,7 +325,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "scrollOnSend"
-        | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
+        | "doubleShift" | "archiveFinishedChats" | "backupNightly" | "pauseAnimationsOnScroll"
         | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
         | "showPermissionMenu" => {
             if value.is_boolean() {
@@ -331,6 +337,15 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 })
             }
         }
+        "backupFolder" => match value.as_str() {
+            Some(s) if s.is_empty() || (s.len() <= 1024 && std::path::Path::new(s).is_absolute()) => {
+                Ok(())
+            }
+            _ => Err(PrefError::Invalid {
+                key: k,
+                why: "must be a full folder path of at most 1024 bytes, or empty for the default",
+            }),
+        },
         "libraryOnArrival" => match value.as_str() {
             Some("off" | "notify" | "chat") => Ok(()),
             _ => Err(PrefError::Invalid {
@@ -1006,6 +1021,8 @@ mod tests {
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),
             ("archiveFinishedChats", json!(false), json!("no")),
+            ("backupNightly", json!(false), json!("no")),
+            ("backupFolder", json!(""), json!("relative/folder")),
             ("rolloverTokens", json!(180_000), json!("soon")),
             ("rolloverTokens", json!(0), json!(2_000_001)),
             ("rolloverTokens", json!(50_000), json!(49_999)),

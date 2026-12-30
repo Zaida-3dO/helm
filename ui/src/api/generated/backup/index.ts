@@ -7,5 +7,6 @@ export type { Created } from './Created.ts';
 export type { ExportArgs } from './ExportArgs.ts';
 export type { Exported } from './Exported.ts';
 export type { ListArgs } from './ListArgs.ts';
+export type { NightlyStatus } from './NightlyStatus.ts';
 export type { RestoreArgs } from './RestoreArgs.ts';
 export type { RestoreStaged } from './RestoreStaged.ts';

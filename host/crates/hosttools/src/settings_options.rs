@@ -396,6 +396,18 @@ fn table() -> Vec<Entry> {
             about: "Helm archives a chat that has sent its completed report and been quiet for ten minutes. Chats waiting on anything, pinned chats and the open chat are left alone.",
         },
         Entry {
+            key: "backupNightly",
+            kind: Kind::Bool,
+            default: || json!(true),
+            about: "Helm copies the chats, settings and schedules every night (made up at the next start if the PC was off) and keeps the last three copies.",
+        },
+        Entry {
+            key: "backupFolder",
+            kind: Kind::Text { max: 1024 },
+            default: || json!(""),
+            about: "The full path of the folder backups go to; empty for Helm Backups under Documents. A copy on the same disk as Helm does not survive that disk failing: use another drive or a network share.",
+        },
+        Entry {
             key: "sendBehavior",
             kind: Kind::Fields(&[
                 ("mode", &SEND_MODE),

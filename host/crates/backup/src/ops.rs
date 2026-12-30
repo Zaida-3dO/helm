@@ -1,5 +1,6 @@
 //! The four ops.
 
+use crate::nightly::{self, DEFAULT_BACKUP_FOLDER};
 use crate::types::*;
 use crate::{archive, export, restore, user_documents, BackupError};
 use helm_core::db::Database;
@@ -8,8 +9,6 @@ use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Where backups go unless the caller names a folder, under Documents.
-pub const DEFAULT_BACKUP_FOLDER: &str = "Helm Backups";
 /// Where exported chats go unless the caller names a folder, under Documents.
 pub const DEFAULT_EXPORT_FOLDER: &str = "Helm Exports";
 
@@ -47,7 +46,12 @@ fn folder(asked: Option<&str>, fallback: &str) -> Result<PathBuf, BackupError> {
 fn create_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: CreateArgs = parse_args(args)?;
     let profile = ctx.services.need::<Profile>()?;
-    let root = folder(a.dest_dir.as_deref(), DEFAULT_BACKUP_FOLDER)?;
+    let db = ctx.services.need::<Database>()?;
+    let asked = a
+        .dest_dir
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| nightly::chosen_folder(&db).map(|p| p.to_string_lossy().into_owned()));
+    let root = folder(asked.as_deref(), DEFAULT_BACKUP_FOLDER)?;
     std::fs::create_dir_all(&root).map_err(BackupError::from)?;
     let made = archive::create(
         &profile.db_path(),
@@ -66,11 +70,24 @@ fn create_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn list_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ListArgs = parse_args(args)?;
     let profile = ctx.services.need::<Profile>()?;
+    let db = ctx.services.need::<Database>()?;
     let dir = folder(a.dir.as_deref(), DEFAULT_BACKUP_FOLDER)?;
+    let mut backups = archive::list(&dir)?;
+    // The chosen folder's copies too. It may be a share that is away: that shows in `nightly`.
+    let chosen = nightly::chosen_folder(&db).filter(|c| a.dir.is_none() && *c != dir);
+    if let Some(c) = &chosen {
+        backups.extend(archive::list(c).unwrap_or_default());
+        backups.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+    }
     to_json(&BackupList {
-        default_dir: dir.to_string_lossy().into_owned(),
-        backups: archive::list(&dir)?,
+        default_dir: chosen
+            .as_ref()
+            .unwrap_or(&dir)
+            .to_string_lossy()
+            .into_owned(),
+        backups,
         pending: restore::pending_archive(&profile.dir),
+        nightly: nightly::status(&db, &profile.dir),
     })
 }
 

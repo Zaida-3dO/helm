@@ -24,10 +24,13 @@
 //!   opens the profile, and the current database and every other replaced entry are moved into a dated safety folder first.
 //! - The database is copied with SQLite's own online backup API, so the archive holds a consistent
 //!   snapshot even while Helm is running; the live file is never copied byte-for-byte.
+//!
+//! [`nightly`] makes one such copy a night by itself.
 
 pub mod archive;
 pub mod bindings;
 pub mod export;
+pub mod nightly;
 mod ops;
 pub mod restore;
 pub mod types;
@@ -35,8 +38,8 @@ pub mod types;
 pub use ops::register_ops;
 pub use restore::apply_pending;
 pub use types::{
-    BackupEntry, BackupList, CreateArgs, Created, ExportArgs, Exported, ListArgs, RestoreArgs,
-    RestoreStaged,
+    BackupEntry, BackupList, CreateArgs, Created, ExportArgs, Exported, ListArgs, NightlyStatus,
+    RestoreArgs, RestoreStaged,
 };
 
 use std::path::{Path, PathBuf};
@@ -48,6 +51,10 @@ pub enum BackupError {
     Io(#[from] std::io::Error),
     #[error("database: {0}")]
     Db(#[from] rusqlite::Error),
+    #[error("the database stayed busy for a minute")]
+    DatabaseBusy,
+    #[error("not enough room there: about {0} GB must be free")]
+    NoRoom(u64),
     #[error("that folder is not a Helm backup (no readable manifest or database file)")]
     NotABackup,
     #[error("the backup folder must be outside Helm's profile, not inside it")]
@@ -71,6 +78,8 @@ impl From<BackupError> for helm_ipc::ApiError {
             }
             BackupError::ChatNotFound => ApiError::new("not_found", "That chat is not here."),
             BackupError::NotABackup
+            | BackupError::DatabaseBusy
+            | BackupError::NoRoom(_)
             | BackupError::InsideProfile
             | BackupError::AlreadyStaged
             | BackupError::NoDocuments => ApiError::conflict(e.to_string()),

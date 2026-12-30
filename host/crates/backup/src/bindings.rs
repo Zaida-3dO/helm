@@ -20,6 +20,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     Created::export_all_to(dir).map_err(|e| e.to_string())?;
     ListArgs::export_all_to(dir).map_err(|e| e.to_string())?;
     BackupList::export_all_to(dir).map_err(|e| e.to_string())?;
+    NightlyStatus::export_all_to(dir).map_err(|e| e.to_string())?;
     RestoreArgs::export_all_to(dir).map_err(|e| e.to_string())?;
     RestoreStaged::export_all_to(dir).map_err(|e| e.to_string())?;
     ExportArgs::export_all_to(dir).map_err(|e| e.to_string())?;
@@ -30,6 +31,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         ListArgs::ident(),
         BackupEntry::ident(),
         BackupList::ident(),
+        NightlyStatus::ident(),
         RestoreArgs::ident(),
         RestoreStaged::ident(),
         ExportArgs::ident(),

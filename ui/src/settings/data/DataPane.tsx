@@ -1,12 +1,14 @@
-// Settings → Data: where Helm keeps its data, a backup of it, and restoring one. A backup is a
-// plain folder under Documents (a consistent copy of the database plus the chat logs, artifacts and
-// attachments; no sign-ins or keys ever go in). A restore replaces the chats, the settings and the
-// approvals, so it asks first, says what it replaces, and only takes effect at the next start.
+// Settings → Data: where Helm keeps its data, a backup of it, the nightly one, and restoring one.
+// A backup is a plain folder under Documents or the folder chosen here (a consistent copy of the
+// database plus the chat logs, artifacts and attachments; no sign-ins or keys ever go in). A restore
+// replaces the chats, the settings and the approvals, so it asks first, says what it replaces, and
+// only takes effect at the next start.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { backupOps, RESTORE_CONFIRM, type BackupEntry, type BackupList } from '../../api/backup.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, ConfirmDialog, SettingRow, type ConfirmSpec } from '../../ui/index.ts';
+import { pickFolder } from '../../newchat/api.ts';
+import { Button, ConfirmDialog, SettingRow, Switch, type ConfirmSpec } from '../../ui/index.ts';
 import './data.css';
 
 function errorText(e: unknown): string {
@@ -36,6 +38,35 @@ export function DataPane() {
         .catch((e: unknown) => setError(errorText(e))),
     [ops],
   );
+
+  // A chat can change either setting too.
+  useEffect(
+    () =>
+      shell.bus.on('preferences', (e) => {
+        const changed = (e.changed ?? {}) as Record<string, unknown>;
+        if ('backupNightly' in changed || 'backupFolder' in changed) void load();
+      }),
+    [shell, load],
+  );
+
+  const save = async (key: 'backupNightly' | 'backupFolder', value: boolean | string) => {
+    setError(null);
+    try {
+      await shell.api('preference', { key, value });
+      await load();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const choose = async () => {
+    try {
+      const path = await pickFolder(shell.api, { title: 'Folder for Helm backups' });
+      if (path) await save('backupFolder', path);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -95,6 +126,46 @@ export function DataPane() {
           Make a backup
         </Button>
       </SettingRow>
+      {list?.nightly && (
+        <>
+          <SettingRow
+            testId="data-nightly"
+            title="Back up every night"
+            description={`Copies your chats, settings and schedules once a night, or at the next start if the computer was off, and keeps the last ${list.nightly.keep} copies. ${
+              list.nightly.lastAt ? `Last copy: ${new Date(list.nightly.lastAt).toLocaleString()}.` : 'No nightly copy yet.'
+            }`}
+          >
+            <Switch
+              checked={list.nightly.enabled}
+              onChange={(on) => void save('backupNightly', on)}
+              label="Back up every night"
+              testId="data-nightly-switch"
+            />
+          </SettingRow>
+          <SettingRow
+            testId="data-folder"
+            title="Where backups go"
+            description={`${list.nightly.folder ?? 'No folder chosen.'} A copy on the same disk does not survive the disk failing: choose a folder on another drive or a network share.`}
+          >
+            <Button variant="secondary" data-testid="data-folder-choose" onClick={() => void choose()}>
+              Choose folder…
+            </Button>
+            <Button variant="secondary" data-testid="data-folder-default" onClick={() => void save('backupFolder', '')}>
+              Use the default
+            </Button>
+          </SettingRow>
+          {list.nightly.enabled && list.nightly.sameDrive && (
+            <div className="data-pending" role="status" data-testid="data-same-drive">
+              These backups are on the same drive as Helm's data, so they are lost with it if the drive fails.
+            </div>
+          )}
+          {list.nightly.enabled && list.nightly.error && (
+            <div className="ui-field-error" role="alert" data-testid="data-nightly-error">
+              The last nightly copy failed: {list.nightly.error}
+            </div>
+          )}
+        </>
+      )}
       {list?.pending && (
         <div className="data-pending" role="status" data-testid="data-restore-pending">
           A restore from {list.pending} is waiting. Restart Helm to apply it.

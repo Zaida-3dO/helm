@@ -52,6 +52,26 @@ pub struct BackupList {
     pub backups: Vec<BackupEntry>,
     /// The archive a pending restore will apply at the next start, if one is staged.
     pub pending: Option<String>,
+    pub nightly: NightlyStatus,
+}
+
+/// How the nightly copy stands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NightlyStatus {
+    pub enabled: bool,
+    /// Where the copies go; none for a second profile with no folder chosen.
+    pub folder: Option<String>,
+    /// The folder is on the drive Helm's data is on, so that drive failing loses both.
+    pub same_drive: bool,
+    /// When the last good nightly copy was made.
+    #[ts(type = "number | null")]
+    pub last_at: Option<i64>,
+    /// Why the latest attempt failed, until one works.
+    pub error: Option<String>,
+    /// How many nightly copies are kept.
+    #[ts(type = "number")]
+    pub keep: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

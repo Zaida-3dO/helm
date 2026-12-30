@@ -3,7 +3,7 @@
 import type { Api } from './client.ts';
 import type { BackupList, Created, Exported, RestoreStaged } from './generated/backup/index.ts';
 
-export type { BackupEntry, BackupList, Created, Exported, RestoreStaged } from './generated/backup/index.ts';
+export type { BackupEntry, BackupList, Created, Exported, NightlyStatus, RestoreStaged } from './generated/backup/index.ts';
 
 /** What the host demands before it stages a restore; the confirm button shows it. */
 export const RESTORE_CONFIRM = 'replace chats and settings';
