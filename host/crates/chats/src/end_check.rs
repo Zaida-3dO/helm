@@ -32,6 +32,10 @@ pub(crate) fn clean(command: Option<&str>) -> Result<Option<&str>, String> {
     if c.is_some_and(|c| c.chars().count() > MAX) {
         return Err(format!("endCheck is at most {MAX} characters."));
     }
+    // The Windows shell runs only the first line and answers success for it.
+    if c.is_some_and(|c| c.contains(['\r', '\n'])) {
+        return Err("endCheck is one line: join commands with &&.".into());
+    }
     Ok(c)
 }
 

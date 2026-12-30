@@ -266,6 +266,8 @@ export class ClaudeDriver implements Driver {
   private readonly endCheckCommand: string;
   /** Ends the end-of-turn check that runs now, when one does. */
   private stopEndCheck: EndCheckStop | undefined;
+  /** The check has sent the running turn back once. */
+  private endCheckBlocked = false;
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -970,8 +972,12 @@ export class ClaudeDriver implements Driver {
     }
     if (req.callback_id === END_CHECK_HOOK_ID) {
       const notice = (text: string) => this.ch.emit({ type: "notice", text });
-      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, notice, { running: (stop) => (this.stopEndCheck = stop) }).then((r) => {
-        this.stopEndCheck = undefined;
+      // A stop that follows no block is a new turn's first.
+      if (input.stop_hook_active !== true) this.endCheckBlocked = false;
+      let own: EndCheckStop | undefined;
+      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, notice, { blocked: this.endCheckBlocked, running: (stop) => (this.stopEndCheck = own = stop) }).then((r) => {
+        if (this.stopEndCheck === own) this.stopEndCheck = undefined;
+        if ((r as { decision?: string }).decision === "block") this.endCheckBlocked = true;
         this.controlReply(requestId, r);
       });
       return;
@@ -1166,6 +1172,7 @@ export class ClaudeDriver implements Driver {
 
   private sendNowInterrupt(): void {
     this.superseding = true;
+    this.stopEndCheck?.();
     this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`send-now interrupt failed: ${e.message}`));
   }
 

@@ -16,6 +16,8 @@ export const END_CHECK_ENV = "HELM_END_CHECK";
 export const END_CHECK_HOOK_ID = "helm-end-check";
 // Kept under a minute: a Stop hook that outlives the CLI's own hook window is read as a pass.
 const CHECK_TIMEOUT_MS = 55_000;
+// A program the check left behind (a build server) keeps the output open after the command ends.
+const LINGER_MS = 1_000;
 const TAIL_CHARS = 8_192;
 
 /** The launch carries a check command for this chat's job. */
@@ -48,10 +50,12 @@ function run(command: string, cwd: string, limitMs: number, running?: (stop: End
     });
     let out = "";
     let over = false;
+    let linger: NodeJS.Timeout | undefined;
     const end = (ok: boolean, tail: string) => {
       if (over) return;
       over = true;
       clearTimeout(timer);
+      clearTimeout(linger);
       resolve({ ok, tail });
     };
     const kill = () => {
@@ -71,6 +75,13 @@ function run(command: string, cwd: string, limitMs: number, running?: (stop: End
     child.stderr?.on("data", keep);
     child.on("error", () => end(false, "the check command could not start"));
     child.on("close", (code) => end(code === 0, out.trim()));
+    child.on("exit", (code) => {
+      linger = setTimeout(() => {
+        end(code === 0, out.trim());
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, LINGER_MS);
+    });
     running?.(() => {
       if (over) return;
       end(true, "");
@@ -81,7 +92,7 @@ function run(command: string, cwd: string, limitMs: number, running?: (stop: End
 
 /**
  * The hook's answer: `{}` lets the turn end. A failing check blocks the stop once, with the
- * check's output and the correction; a stop that already follows a block (`stop_hook_active`)
+ * check's output and the correction; a stop that already follows this check's block
  * ends the turn with a notice instead, so the cap holds. The command's output is all this ever
  * carries — never the environment.
  */
@@ -90,12 +101,13 @@ export async function decideEndCheck(
   command: string,
   cwd: string,
   emit: (text: string) => void,
-  { limitMs = CHECK_TIMEOUT_MS, running }: { limitMs?: number; running?: (stop: EndCheckStop) => void } = {},
+  { limitMs = CHECK_TIMEOUT_MS, running, blocked = true }: { limitMs?: number; running?: (stop: EndCheckStop) => void; blocked?: boolean } = {},
 ): Promise<Json> {
   const { ok, tail } = await run(command, cwd, limitMs, running);
   if (ok) return {};
   const detail = tail === "" ? "(no output)" : tail;
-  if (input.stop_hook_active === true) {
+  // `stop_hook_active` follows any hook's block: `blocked` says whether this check's was one.
+  if (input.stop_hook_active === true && blocked) {
     emit(`The job's end-of-turn check failed twice; the job is not proven: ${detail}`);
     return {};
   }

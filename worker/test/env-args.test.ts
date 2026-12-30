@@ -358,6 +358,13 @@ test("the end-of-turn check sends a failing turn back once, then flags it", asyn
   assert.deepEqual(await decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit), {}, "the second failure ends the turn");
   assert.equal(notices.length, 1, "and flags it instead of blocking again");
   assert.ok(notices[0].includes("the marker line"), notices[0]);
+  // Another hook's block is not this check's: it still sends the turn back once.
+  const after = (await decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit, { blocked: false })) as { decision?: string };
+  assert.equal(after.decision, "block");
+  // A passing check that leaves a program holding the output is still a pass.
+  const leaves = path.join(dir, "leaves.mjs");
+  fs.writeFileSync(leaves, "import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: 'inherit', detached: true }).unref();\n");
+  assert.deepEqual(await decideEndCheck({}, `node ${leaves}`, dir, emit, { limitMs: 3_000 }), {});
   // A program that outlives the limit, or the turn, is ended with everything it started: neither
   // holds the turn open.
   const slow = path.join(dir, "slow.mjs");

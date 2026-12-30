@@ -2111,8 +2111,10 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
         Some(v) => Some(
             v.as_str()
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.chars().count() <= 2000)
-                .ok_or_else(|| refuse("endCheck must be a command of at most 2000 characters."))?
+                .filter(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains(['\r', '\n']))
+                .ok_or_else(|| {
+                    refuse("endCheck must be a one-line command of at most 2000 characters.")
+                })?
                 .to_owned(),
         ),
     };
@@ -2447,9 +2449,11 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         Some(v) => Some(Some(
             v.as_str()
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.chars().count() <= 2000)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 2000 && !s.contains(['\r', '\n']))
                 .ok_or_else(|| {
-                    refuse("endCheck must be a command of at most 2000 characters, or null.")
+                    refuse(
+                        "endCheck must be a one-line command of at most 2000 characters, or null.",
+                    )
                 })?
                 .to_owned(),
         )),
@@ -5423,12 +5427,14 @@ mod tests {
             res["result"].get("endCheckChange").is_none(),
             "nothing to do: {res}"
         );
-        let args = json!({"chatId": a, "endCheck": "  "});
-        assert_eq!(
-            call(&h, &t, &b, "app_update_chat", args).await["ok"],
-            false,
-            "an empty command is refused"
-        );
+        for (command, why) in [("  ", "empty"), ("echo a\necho b", "two lines")] {
+            let args = json!({"chatId": a, "endCheck": command});
+            assert_eq!(
+                call(&h, &t, &b, "app_update_chat", args).await["ok"],
+                false,
+                "{why}"
+            );
+        }
         let args = json!({"chatId": a, "endCheck": nil.clone()});
         let res = call(&h, &t, &b, "app_update_chat", args).await;
         assert_eq!(res["ok"], true, "{res}");
