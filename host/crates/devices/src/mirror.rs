@@ -1526,6 +1526,11 @@ impl Inner {
                 self.emit(AppEvent::new("consent").with("chatId", chat_id));
                 false
             }
+            // The chat's Gather only switch moved where it runs: the window reads it again.
+            "gather_mode" => {
+                self.emit(AppEvent::new("gather_mode").with("chatId", chat_id));
+                false
+            }
             "refresh" => {
                 let _ = self.db.write(|tx| {
                     tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [chat_id])

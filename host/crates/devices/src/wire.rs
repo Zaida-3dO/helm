@@ -741,6 +741,14 @@ pub struct VerbositySetArgs {
     pub level: Option<String>,
 }
 
+/// Gather only for one chat, switched on the PC that runs it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GatherSetArgs {
+    pub chat_id: String,
+    pub on: bool,
+}
+
 /// A picture chat's count of pictures per message, set on the PC that runs it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1120,6 +1128,8 @@ pub enum Op {
     VerbosityGet(ChatIdArgs),
     VerbositySet(VerbositySetArgs),
     /// A picture chat's count of pictures per message. A read.
+    GatherGet(ChatIdArgs),
+    GatherSet(GatherSetArgs),
     PictureCountGet(ChatIdArgs),
     PictureCountSet(PictureCountSetArgs),
     /// "Edit this": the picture the chat's next round starts from.
@@ -1288,6 +1298,8 @@ impl Op {
             "set_permission" => Op::SetPermission(args(a)?),
             "verbosity_get" => Op::VerbosityGet(args(a)?),
             "verbosity_set" => Op::VerbositySet(args(a)?),
+            "gather_get" => Op::GatherGet(args(a)?),
+            "gather_set" => Op::GatherSet(args(a)?),
             "picture_count_get" => Op::PictureCountGet(args(a)?),
             "picture_count_set" => Op::PictureCountSet(args(a)?),
             "picture_pick" => Op::PicturePick(args(a)?),
@@ -1407,6 +1419,7 @@ impl Op {
                 | Op::MoveProfile(_)
                 | Op::SetPermission(_)
                 | Op::VerbositySet(_)
+                | Op::GatherSet(_)
                 | Op::PictureCountSet(_)
                 | Op::PicturePick(_)
                 | Op::PictureVariations(_)

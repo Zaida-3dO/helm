@@ -25,9 +25,9 @@ export interface AccessoryContext {
   picture?: boolean;
 }
 
-/** The Gather only switch means nothing in a picture chat (no agent collects requests) or for a chat that runs on another PC. */
+/** The Gather only switch means nothing in a picture chat (no agent collects requests); a chat that runs on another PC has its switch read and set there. */
 export function gatherHiddenFor(ctx: Pick<AccessoryContext, 'picture' | 'remote'>): boolean {
-  return ctx.picture === true || ctx.remote === true;
+  return ctx.picture === true;
 }
 
 /** The count belongs to any picture chat, a new chat that has not started included (its first message uses it); a chat that runs on another PC has its count read and set there. */

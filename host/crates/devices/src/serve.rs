@@ -22,13 +22,14 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachPutArgs, AttachmentGetArgs, AttachmentRef, BlobReadArgs,
     BoardCancelArgs, BoardReadArgs, Caller, ChatIdArgs, CheckpointArgs, ConsentDecideArgs,
     CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs,
-    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, Hello, MoveOp, MoveProfileArgs, MuteArgs,
-    Op, OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice,
-    PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs,
-    RemoteChat, RenameArgs, ResendArgs, RollOverArgs, RolloverSizeArgs, SendArgs, SetModelArgs,
-    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
-    ToolStopArgs, VerbositySetArgs, WireError, MAX_CHUNK_BYTES, MAX_PAGE_ROWS,
-    MAX_SEND_ATTACHMENTS, MAX_SEND_BYTES, MAX_UPLOAD_BYTES, SUB_ROWS,
+    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs, Hello, MoveOp,
+    MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs,
+    PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs,
+    ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
+    RolloverSizeArgs, SendArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
+    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
+    MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS, MAX_SEND_BYTES, MAX_UPLOAD_BYTES,
+    SUB_ROWS,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -275,6 +276,9 @@ pub trait ChatPort: Send + Sync {
     /// A picture chat's count of pictures per message, and the picture its next round starts
     /// from ("Edit this") or a new round like one picture ("More like this"), answered as the
     /// local ops answer.
+    /// The chat's Gather only switch, read and set as the local ops do.
+    fn gather_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
+    fn gather_set(&self, a: GatherSetArgs) -> BoxFut<'_, PortResult<Value>>;
     fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     fn picture_count_set(&self, a: PictureCountSetArgs) -> BoxFut<'_, PortResult<Value>>;
     fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>>;
@@ -622,7 +626,7 @@ impl Service {
                 }
             }
             "chat" | "chat_removed" | "thread" | "pending" | "refresh" | "message" | "consent"
-            | "sidebar"
+            | "sidebar" | "gather_mode"
                 if !lock(&self.inner.subs).watchers().is_empty() =>
             {
                 let _ = self.inner.events.send(ev.clone());
@@ -826,7 +830,7 @@ impl Inner {
                 lock(&self.subs).chat_changed(remote.to_value())
             }
             "chat_removed" => lock(&self.subs).chat_removed(&chat_id),
-            "thread" | "pending" | "refresh" => {
+            "thread" | "pending" | "refresh" | "gather_mode" => {
                 lock(&self.subs).chat_event(&chat_id, ev.to_value())
             }
             "message" => {
@@ -1171,6 +1175,8 @@ impl Inner {
             }
             Op::VerbosityGet(a) => done(self.port.verbosity_get(a.chat_id).await?),
             Op::VerbositySet(a) => done(self.port.verbosity_set(a).await?),
+            Op::GatherGet(a) => done(self.port.gather_get(a.chat_id).await?),
+            Op::GatherSet(a) => done(self.port.gather_set(a).await?),
             Op::PictureCountGet(a) => done(self.port.picture_count_get(a.chat_id).await?),
             Op::PictureCountSet(a) => done(self.port.picture_count_set(a).await?),
             Op::PicturePick(a) => done(self.port.picture_pick(a).await?),

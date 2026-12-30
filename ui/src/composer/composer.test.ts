@@ -264,7 +264,7 @@ test('a picture chat hides the gather switch and shows the count wherever the ch
     [true, false, true, true],
     [true, true, true, true],
     [false, false, false, false],
-    [false, true, true, false],
+    [false, true, false, false],
   ];
   for (const [picture, remote, hidden, shown] of rows) {
     assert.equal(gatherHiddenFor({ picture, remote }), hidden, `gather ${picture}/${remote}`);

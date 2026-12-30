@@ -771,6 +771,9 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("set_permission", json!({"chatId": "c1", "mode": "plan"})),
         ("verbosity_get", json!({"chatId": "c1"})),
         ("verbosity_set", json!({"chatId": "c1", "level": "high"})),
+        // Gather only, switched from the other PC and read back.
+        ("gather_set", json!({"chatId": "c1", "on": true})),
+        ("gather_get", json!({"chatId": "c1"})),
         // A picture chat's count, "Edit this" (and clearing it) and "More like this".
         ("picture_count_get", json!({"chatId": "c1"})),
         ("picture_count_set", json!({"chatId": "c1", "count": 2})),
@@ -856,6 +859,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         let st = port.st();
         assert_eq!(st.permission_set[0].mode, "plan");
         assert_eq!(st.verbosity_set[0].level.as_deref(), Some("high"));
+        assert!(st.gather_set[0].on);
         assert_eq!(
             st.pictures,
             [
@@ -967,6 +971,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         // The `/` menu's list comes from the chat's own worker: a read, nothing of this PC.
         ("skills", json!({"chatId": "c1"})),
         ("picture_count_get", json!({"chatId": "c1"})),
+        ("gather_get", json!({"chatId": "c1"})),
     ] {
         assert!(
             b.rpc.call("dev-a", op, args).await.is_ok(),
@@ -1012,6 +1017,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         // Promoting or discarding a side chat changes the chat there.
         ("side_resolve", json!({"chatId": "c1", "action": "discard"})),
         // A picture chat's count, its next round's picture and a new round change it there.
+        ("gather_set", json!({"chatId": "c1", "on": false})),
         ("picture_count_set", json!({"chatId": "c1", "count": 3})),
         ("picture_pick", json!({"chatId": "c1"})),
         (
@@ -1463,6 +1469,8 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
     // Some rows below call ops registered by crates this test does not link. The names must
     // be known for the interceptor to answer them; none may run locally for a copied chat.
     for name in [
+        "gather_mode_get",
+        "gather_mode_set",
         "chat_verbosity_get",
         "chat_verbosity_set",
         "panel_context_get",
@@ -1518,6 +1526,11 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
     until(|| rows_of(&b, "c1").len() == 3).await;
     assert_eq!(rows_of(&b, "c1")[1], (2, "world!".to_owned()));
     assert!(b.sink.kinds().iter().any(|k| k == "message"));
+
+    // Gather only moved where the chat runs (the agent switched it): this PC's window is told to
+    // read it again.
+    host.observe(&AppEvent::new("gather_mode").with("chatId", "c1"));
+    until(|| b.sink.kinds().iter().any(|k| k == "gather_mode")).await;
 
     // Allow cards ride the copy: a changed card list is kept here, the window hears the same
     // consent event it would for a chat that runs here, and this PC can answer the card over
@@ -1818,6 +1831,17 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             "picture_count_get",
             json!({"chatId": "c1"}),
             Ok(json!({"chatId": "c1", "count": 4, "min": 1, "max": 6, "reference": null})),
+        ),
+        // Gather only is switched and read on the PC that runs the chat.
+        (
+            "gather_mode_set",
+            json!({"chatId": "c1", "on": true}),
+            Ok(json!({"chatId": "c1", "on": true})),
+        ),
+        (
+            "gather_mode_get",
+            json!({"chatId": "c1"}),
+            Ok(json!({"chatId": "c1", "on": true})),
         ),
         // A picture chat's "More like this" starts its round there.
         (
@@ -4097,6 +4121,8 @@ async fn one_pc_acts_as_each_of_its_profiles() {
     // Some rows below call ops registered by crates this test does not link. The names must
     // be known for the interceptor to answer them; none may run locally for a copied chat.
     for name in [
+        "gather_mode_get",
+        "gather_mode_set",
         "chat_verbosity_get",
         "chat_verbosity_set",
         "panel_context_get",

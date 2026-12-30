@@ -6,9 +6,9 @@ use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFi
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveOp, MoveProfileArgs, MuteArgs,
-    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
-    PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MoveOp,
+    MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
+    PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
     RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
     SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
@@ -184,6 +184,7 @@ pub struct FakeState {
     pub profiles_moved: Vec<MoveProfileArgs>,
     pub permission_set: Vec<SetPermissionArgs>,
     pub verbosity_set: Vec<VerbositySetArgs>,
+    pub gather_set: Vec<GatherSetArgs>,
     /// Each picture-chat call: the wire op and its arguments.
     pub pictures: Vec<(String, Value)>,
     pub context_asked: Vec<String>,
@@ -789,6 +790,17 @@ impl ChatPort for FakePort {
             .iter()
             .any(|v| v.chat_id == chat_id && v.level.is_some());
         ready(Ok(json!({ "level": level, "own": own, "default": "low" })))
+    }
+
+    fn gather_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        let on = self.st().gather_set.last().is_some_and(|a| a.on);
+        ready(Ok(json!({ "chatId": chat_id, "on": on })))
+    }
+
+    fn gather_set(&self, a: GatherSetArgs) -> BoxFut<'_, PortResult<Value>> {
+        let answer = json!({ "chatId": a.chat_id, "on": a.on });
+        self.st().gather_set.push(a);
+        ready(Ok(answer))
     }
 
     fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {

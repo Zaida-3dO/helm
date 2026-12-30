@@ -54,12 +54,17 @@ export class GatherStore {
       const id = e.chatId;
       if (typeof id === 'string' && this.asked.has(id)) void this.load(id);
     });
+    // A copy of another PC's chat that caught up may have missed a change there.
+    this.deps.bus.on('refresh', (e) => {
+      const id = e.chatId;
+      if (typeof id === 'string' && this.asked.has(id)) void this.load(id);
+    });
   }
 
-  /** Ask for a chat's switch state once (the composer calls this when it mounts). */
+  /** Read a chat's switch state (the composer calls this each time it mounts: a chat that runs
+   *  on another PC sends no news while it is closed, and may not have answered last time). */
   ensure(chatId: string): void {
     this.start();
-    if (this.asked.has(chatId)) return;
     this.asked.add(chatId);
     void this.load(chatId);
   }

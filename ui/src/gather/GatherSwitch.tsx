@@ -1,12 +1,10 @@
 // The composer toolbar's Gather only switch: icon-only, like the fast-mode bolt. On means the
 // chat only collects what the user sends and lists it back; Helm sends no go-ahead when a turn
-// ends asking. It is hidden for a chat that runs on another device (the answer there belongs to
-// that PC), on the new-chat draft (no chat exists yet to switch), and while the op is absent or
+// ends asking. On a chat that runs on another device it reads and sets that PC's switch. It is
+// hidden on the new-chat draft (no chat exists yet to switch), and while the op is absent or
 // has not answered. A host refusal shows as a toast.
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { useDevices } from '../devices/hooks.ts';
-import { remoteHostOf } from '../devices/state.ts';
 import { gatherHiddenFor, type AccessoryContext } from '../composer/slots.ts';
 import { DRAFT_PREFIX } from '../newchat/controller.ts';
 import { useShell } from '../shell/context.ts';
@@ -19,14 +17,13 @@ const TIP = 'Gather only: the agent collects your requests and only lists them. 
 
 export function GatherSwitch({ ctx }: { ctx: AccessoryContext }) {
   const shell = useShell();
-  const { snap } = useDevices(shell.api, shell.bus);
   const store = gatherStoreFor(shell.api, shell.bus);
   const chatId = ctx.chat.id;
   useEffect(() => store.ensure(chatId), [store, chatId]);
   useSyncExternalStore(store.subscribe, () => store.version);
   const view = store.view(chatId);
   // A picture chat has no agent to collect requests for, and its messages are picture prompts.
-  if (gatherHiddenFor(ctx) || !view || chatId.startsWith(DRAFT_PREFIX) || remoteHostOf(ctx.chat, snap.list, snap.selfUid)) return null;
+  if (gatherHiddenFor(ctx) || !view || chatId.startsWith(DRAFT_PREFIX)) return null;
   const title =
     view.on && view.setBy === 'agent'
       ? `${TIP} The agent switched it on.`

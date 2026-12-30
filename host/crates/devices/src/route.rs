@@ -1539,6 +1539,7 @@ fn read_op(op: &str) -> Option<&'static str> {
         "stack_find" => "stack_find",
         "chat_verbosity_get" => "verbosity_get",
         "picture_count_get" => "picture_count_get",
+        "gather_mode_get" => "gather_get",
         "panel_context_get" => "context_on",
         "quick_open" => "quick_open",
         "checkpoint_info" => "checkpoint",
@@ -2051,6 +2052,7 @@ impl RemoteChats for Mirror {
                 // A picture chat's count, "Edit this" and "More like this"; the round a
                 // variation starts shows on the copy through the device's news.
                 "picture_count_set" => Some("picture_count_set"),
+                "gather_mode_set" => Some("gather_set"),
                 "picture_pick_reference" => Some("picture_pick"),
                 "picture_variations" => Some("picture_variations"),
                 "tool_stop" => Some("tool_stop"),

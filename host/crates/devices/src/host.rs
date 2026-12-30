@@ -13,9 +13,9 @@ use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveOp, MoveProfileArgs, MuteArgs,
-    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
-    PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MoveOp,
+    MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
+    PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
     RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
     SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
@@ -1721,6 +1721,25 @@ impl ChatPort for HostPort {
                 args["level"] = json!(l);
             }
             self.op("chat_verbosity_set", args).await
+        })
+    }
+
+    fn gather_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&chat_id)?;
+            self.op("gather_mode_get", json!({ "chatId": chat_id }))
+                .await
+        })
+    }
+
+    fn gather_set(&self, a: GatherSetArgs) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            self.op(
+                "gather_mode_set",
+                json!({ "chatId": a.chat_id, "on": a.on }),
+            )
+            .await
         })
     }
 

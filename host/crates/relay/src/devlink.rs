@@ -324,6 +324,12 @@ impl ChatPort for ChannelPort {
     ) -> BoxFut<'_, PortResult<Value>> {
         self.port.verbosity_set(a)
     }
+    fn gather_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.port.gather_get(chat_id)
+    }
+    fn gather_set(&self, a: helm_devices::wire::GatherSetArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.port.gather_set(a)
+    }
     fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.port.picture_count_get(chat_id)
     }
