@@ -217,6 +217,8 @@ test("only the newest notice is a live region, and only while it is the transcri
   const notice = (id: number) => row({ id, role: 'context', text: 'Model could not load' });
   // The transcript ends on the notice: it is the live one.
   assert.deepEqual(live(layout([row({ id: 1, role: 'user' }), notice(2)], false)), [2]);
+  // The roll-over's notice counts as one.
+  assert.deepEqual(live(layout([row({ id: 1, role: 'context', text: 'Helm is rolling this chat over', details: { contextKind: 'rollover' } })], false)), [1]);
   // Once anything follows it, it is just history: no live region anywhere.
   assert.deepEqual(live(layout([row({ id: 1, role: 'user' }), notice(2), row({ id: 3, role: 'assistant', text: 'reply' })], false)), []);
   assert.deepEqual(live(layout([notice(1), row({ id: 2, role: 'user' }), notice(3), row({ id: 4, role: 'user' })], false)), []);

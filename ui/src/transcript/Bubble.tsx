@@ -1,6 +1,7 @@
 // A message as a bubble. One the person sent from here is just the bubble; any other has a line
-// above it with who sent it and when. The side, the colour and the icon say what kind of sender it
-// is (sender.ts); the hover text says it in words.
+// above it with who sent it. The side, the colour and the icon say what kind of sender it is
+// (sender.ts); the hover text says it in words. The time sits in the row's hover actions, as it
+// does for every message. Helm's own words are quiet lines instead: no bubble.
 
 import { useEffect, useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from 'react';
 import type { MessageRow } from '../api/types.ts';
@@ -20,6 +21,7 @@ import type { RowContext } from './Rows.tsx';
 import { messageTimeFull, messageTimeLabel, messageTimeShort } from './rowMeta.ts';
 import { helmLine, isLong, summaryOf, type Sender, type SenderKind } from './sender.ts';
 import { FactList, SenderCard, rectOf, useLineCard } from './SenderCard.tsx';
+import { stripMarkdown } from './thinking.ts';
 
 const ICON: Record<SenderKind | 'sent', ComponentType<IconProps>> = {
   telegram: IconPaperPlane,
@@ -47,6 +49,7 @@ function Line({
   kind,
   tip,
   timestamp,
+  timed,
   children,
   after,
   onHoverIn,
@@ -58,6 +61,8 @@ function Line({
   kind: SenderKind | 'sent';
   tip: string;
   timestamp: number;
+  /** Show the time in the line: for a row with no hover actions to carry it. */
+  timed?: boolean;
   children: ReactNode;
   after?: string;
   /** The pointer entered the line: preview its card. */
@@ -72,14 +77,14 @@ function Line({
   silent?: boolean;
 }) {
   const Icon = ICON[kind];
-  const timed = timestamp > 0;
+  const known = timestamp > 0;
   return (
     <div
       className="sender-line"
       data-testid="sender-line"
       data-from={kind}
       data-card={ownsCard ? 'true' : undefined}
-      title={silent ? undefined : timed ? `${tip} · ${messageTimeFull(timestamp)}` : tip}
+      title={silent ? undefined : known ? `${tip} · ${messageTimeFull(timestamp)}` : tip}
       onMouseEnter={onHoverIn ? (e) => onHoverIn(rectOf(e.currentTarget)) : undefined}
       onMouseLeave={onHoverOut}
       onClick={
@@ -93,7 +98,7 @@ function Line({
     >
       <Icon size={14} />
       {children}
-      {timed && <span className="num">{messageTimeShort(timestamp, Date.now())}</span>}
+      {timed && known && <span className="num">{messageTimeShort(timestamp, Date.now())}</span>}
       {after && <span data-testid="sender-next-run">· {after}</span>}
     </div>
   );
@@ -280,7 +285,7 @@ function CarriedLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timest
   );
 }
 
-/** Who sent a message, from where and when. */
+/** Who sent a message, and from where. */
 export function SenderLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timestamp: number; ctx: RowContext; rowId: number }) {
   const chatId = sender.chatId;
   if (sender.kind === 'schedule') return <ScheduleLine sender={sender} timestamp={timestamp} ctx={ctx} rowId={rowId} />;
@@ -339,7 +344,7 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
   };
   return (
     <div className="said-by-me" data-tone="second" data-testid="sent-message">
-      <Line kind="sent" tip="This chat sent it" timestamp={row.timestamp}>
+      <Line kind="sent" tip="This chat sent it" timestamp={row.timestamp} timed>
         <span>Sent to</span>
         <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
       </Line>
@@ -350,76 +355,160 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
   );
 }
 
-/** What the line of a nudge leaves for the full text: the question it stands in for. */
-const lineWords = (text: string) => text.replace(/\s*\(You were about to ask:[\s\S]*$/, '');
-
 /**
- * Helm's notes to the agent as one quiet line: the start of the newest, and how many share it. A
- * click opens the full text of each in the flow; hover shows the same in a card, with when each
- * arrived. The card here is a preview only — the click belongs to the inline list, so there is
- * nothing for a click to pin.
+ * One quiet line in the flow with its text behind it: a mark in the timeline, not a message. A
+ * click opens the text in the flow. With a `card`, hover shows it as a preview only: the click
+ * belongs to the text below, so there is nothing for a click to pin.
  */
-export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
-  const newest = rows[rows.length - 1]!;
-  // Kept under the first note, so the line stays open when another one joins it.
-  const [open, toggle] = useCardOpen(ctx, rows[0]!.id);
-  const card = useLineCard(String(rows[0]!.id));
-  const watched = newest.details?.waitChat;
+function QuietLine({
+  rowId,
+  ctx,
+  testId,
+  count,
+  head,
+  body,
+  card,
+}: {
+  /** The row the line is open or folded under. */
+  rowId: number;
+  ctx: RowContext;
+  testId: string;
+  count?: number;
+  head: ReactNode;
+  body: ReactNode;
+  card?: { title: string; text: ReactNode; footer?: (dismiss: () => void) => ReactNode };
+}) {
+  const [open, toggle] = useCardOpen(ctx, rowId);
+  const line = useLineCard(String(rowId));
   return (
     <div
       className={`helm-line${open ? ' open' : ''}`}
-      data-testid="helm-line"
-      data-count={rows.length}
-      data-card="true"
-      onMouseEnter={(e) => card.hover(rectOf(e.currentTarget))}
-      onMouseLeave={card.leave}
+      data-testid={testId}
+      data-count={count}
+      data-card={card ? 'true' : undefined}
+      onMouseEnter={card ? (e) => line.hover(rectOf(e.currentTarget)) : undefined}
+      onMouseLeave={card ? line.leave : undefined}
     >
-      <button type="button" className="helm-line-head" data-testid="helm-line-toggle" onClick={toggle} aria-expanded={open}>
+      <button type="button" className="helm-line-head" data-testid={`${testId}-toggle`} onClick={toggle} aria-expanded={open}>
         <Glyph name="chevron" size={11} className="helm-line-chevron" />
-        <span className="helm-line-text">Helm: {lineWords(helmLine(newest) ?? newest.text)}</span>
-        {rows.length > 1 && <span title={`Helm sent ${rows.length} of these in a row`}>×{rows.length}</span>}
+        {head}
       </button>
       {open && (
-        <div className="helm-line-body" data-testid="helm-line-body">
-          {rows.map((r) => (
-            <div key={r.id} className="helm-line-message" title={messageTimeLabel(r.timestamp, Date.now())}>
-              <Markdown text={helmLine(r) ?? r.text} onLink={(t) => ctx.onLink(t, r.chatId)} />
-            </div>
-          ))}
+        <div className="helm-line-body" data-testid={`${testId}-body`}>
+          {body}
         </div>
       )}
-      {card.card && (
-        <SenderCard
-          anchor={card.card.anchor}
-          testId="sender-card"
-          title="Helm"
-          onHold={card.hold}
-          onLeave={card.leave}
-          onDismiss={card.dismiss}
-          footer={
-            watched ? (
+      {card && line.card && (
+        <SenderCard anchor={line.card.anchor} testId="sender-card" title={card.title} onHold={line.hold} onLeave={line.leave} onDismiss={line.dismiss} footer={card.footer?.(line.dismiss)}>
+          <div className="sender-card-text helm-card-notes">{card.text}</div>
+        </SenderCard>
+      )}
+    </div>
+  );
+}
+
+/** What the line of a nudge leaves for the full text: the question it stands in for. */
+const lineWords = (text: string) => text.replace(/\s*\(You were about to ask:[\s\S]*$/, '');
+
+/** Helm's notes to the agent as one quiet line: the start of the newest, and how many share it. The
+ *  text behind it is each note in full; the card also says when each arrived. */
+export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
+  const newest = rows[rows.length - 1]!;
+  const watched = newest.details?.waitChat;
+  const words = (r: MessageRow) => <Markdown text={helmLine(r) ?? r.text} onLink={(t) => ctx.onLink(t, r.chatId)} />;
+  return (
+    <QuietLine
+      // Kept under the first note, so the line stays open when another one joins it.
+      rowId={rows[0]!.id}
+      ctx={ctx}
+      testId="helm-line"
+      count={rows.length}
+      head={
+        <>
+          <span className="helm-line-text">Helm: {lineWords(helmLine(newest) ?? newest.text)}</span>
+          {rows.length > 1 && <span title={`Helm sent ${rows.length} of these in a row`}>×{rows.length}</span>}
+        </>
+      }
+      body={rows.map((r) => (
+        <div key={r.id} className="helm-line-message" title={messageTimeLabel(r.timestamp, Date.now())}>
+          {words(r)}
+        </div>
+      ))}
+      card={{
+        title: 'Helm',
+        text: rows.map((r) => (
+          <div key={r.id} className="helm-card-note">
+            {words(r)}
+            <div className="sender-card-when">{messageTimeLabel(r.timestamp, Date.now())}</div>
+          </div>
+        )),
+        footer: watched
+          ? (dismiss) => (
               <Button
                 variant="secondary"
                 onClick={() => {
-                  card.dismiss();
+                  dismiss();
                   openChat(ctx, watched.chatId);
                 }}
               >
                 Open {watched.title}
               </Button>
-            ) : undefined
-          }
-        >
-          <div className="sender-card-text helm-card-notes">
-            {rows.map((r) => (
-              <div key={r.id} className="helm-card-note">
-                <Markdown text={helmLine(r) ?? r.text} onLink={(t) => ctx.onLink(t, r.chatId)} />
-                <div className="sender-card-when">{messageTimeLabel(r.timestamp, Date.now())}</div>
-              </div>
-            ))}
+            )
+          : undefined,
+      }}
+    />
+  );
+}
+
+/** A roll-over's own words as one quiet line: the request that asks the old chat for its hand-off,
+ *  and the brief that opens the new session. */
+export function RolloverLine({ row, ctx }: { row: MessageRow; ctx: RowContext }) {
+  return (
+    <QuietLine
+      rowId={row.id}
+      ctx={ctx}
+      testId="rollover-collapse"
+      head={<span className="helm-line-text">Rollover message · {summaryOf(stripMarkdown(row.text))}</span>}
+      body={<Markdown text={row.text} onLink={(t) => ctx.onLink(t, row.chatId)} />}
+    />
+  );
+}
+
+/** The roll-over notice: one sentence under a rule that marks where the roll-over began. The dotted
+ *  underline says it has more: hover shows a card with the sizes and why, and a click keeps it open.
+ *  A size that says never, or a window nobody knows, leaves its line out. */
+export function RolloverNotice({ row }: { row: MessageRow }) {
+  const line = useLineCard(String(row.id));
+  const roll = row.details?.roll;
+  const tokens = (n: number) => `${n.toLocaleString()} tokens`;
+  const facts: [string, ReactNode][] = roll
+    ? [
+        ['Context reached', tokens(roll.tokens)],
+        ...(roll.at != null ? [['Rolls over at', tokens(roll.at)] as [string, ReactNode]] : []),
+        ...(roll.window != null ? [['Model can hold', tokens(roll.window)] as [string, ReactNode]] : []),
+      ]
+    : [];
+  return (
+    <>
+      <button
+        type="button"
+        className="rollover-text"
+        data-testid="rollover-notice-text"
+        data-card="true"
+        onMouseEnter={(e) => line.hover(rectOf(e.currentTarget))}
+        onMouseLeave={line.leave}
+        onClick={(e) => line.pin(rectOf(e.currentTarget))}
+      >
+        {row.text}
+      </button>
+      {line.card && (
+        <SenderCard anchor={line.card.anchor} testId="rollover-card" title="Why this chat rolled over" onHold={line.hold} onLeave={line.leave} onDismiss={line.dismiss}>
+          <FactList facts={facts} />
+          <div className="sender-card-note">
+            Every turn re-reads the whole chat, so a long one gets slower, costs more and loses track of details. If this happens too often, raise the size from the context gauge under the message box.
           </div>
         </SenderCard>
       )}
-    </div>
+    </>
   );
 }

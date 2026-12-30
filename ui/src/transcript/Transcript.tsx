@@ -47,12 +47,17 @@ function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
   const when = rolledOverAt ? new Date(rolledOverAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
   return (
     <div className="session-divider" data-testid="session-divider">
-      New session starts here
-      {when && (
-        <span data-testid="session-divider-date" className="session-date" title={messageTimeFull(rolledOverAt)}>
-          · rolled over {when}
-        </span>
-      )}
+      <span>
+        New session starts here
+        {when && (
+          <>
+            {' · '}
+            <span data-testid="session-divider-date" className="session-date" title={messageTimeFull(rolledOverAt)}>
+              rolled over {when}
+            </span>
+          </>
+        )}
+      </span>
     </div>
   );
 }

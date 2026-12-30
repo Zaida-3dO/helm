@@ -118,9 +118,9 @@ export function isHelmNudge(r: MessageRow): boolean {
   return r.role === 'user' && r.details?.origin === 'app' && r.details.kind === 'nudge';
 }
 
-/** A notice row: what a refusal or a give-back leaves in the transcript (the default kind). */
+/** A notice row: what a refusal or a give-back leaves in the transcript (the default kind), and the roll-over's notice. */
 function isNoticeRow(r: MessageRow): boolean {
-  return r.role === 'context' && (r.details?.contextKind ?? 'notice') === 'notice';
+  return r.role === 'context' && ['notice', 'rollover'].includes(r.details?.contextKind ?? 'notice');
 }
 
 /** An assistant row with nothing to show (the host saves each tool call's message as one). */
@@ -500,6 +500,8 @@ export function estimateItem(item: Item | undefined): number {
   // A header and two cards a line.
   if (item.kind === 'agents') return 44 + 96 * Math.ceil(item.rows.length / 2);
   const row = item.row;
+  // A roll-over's own words: one line, however long the text behind it.
+  if (row.details?.kind === 'roll-over') return 34;
   let h = estimates.get(row);
   if (h === undefined) {
     const kind: EstimateInput['kind'] = row.role === 'user' || row.role === 'toolResult' || row.role === 'context' ? row.role : 'assistant';

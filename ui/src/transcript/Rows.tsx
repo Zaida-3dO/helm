@@ -12,9 +12,9 @@ import { MessageImages } from './MessageImages.tsx';
 import { MessageRefs } from './MessageRefs.tsx';
 import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
-import { HelmLine, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
+import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
-import { helmLine, senderOf, summaryOf } from './sender.ts';
+import { helmLine, senderOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
 import { Button } from '../ui/index.ts';
 import { ReplyActions, UserActions } from './MessageActions.tsx';
@@ -165,69 +165,6 @@ function Thinking({ text, streaming, onLink }: { text: string; streaming: boolea
   );
 }
 
-/** The roll-over notice: one sentence on screen, under a rule that marks where the roll over
- * began, dotted underlined because its hover carries the numbers — the context reached, the size
- * the chat rolls over at, the window its model holds, why a long session is discouraged, and that
- * the size can be raised when the roll over comes too often. A size that says never or a window
- * nobody knows leaves its line out. */
-function RollOverNotice({ row, noticeLive }: { row: MessageRow; noticeLive?: boolean }) {
-  const r = row.details?.roll;
-  const tip = r
-    ? [
-        `The context reached ${r.tokens.toLocaleString()} tokens.`,
-        ...(r.at != null ? [`It rolls over at ${r.at.toLocaleString()} tokens: the size set for it.`] : []),
-        ...(r.window != null ? [`Its model holds ${r.window.toLocaleString()} tokens.`] : []),
-        `A long session re-reads all of its context every turn: slower, dearer, and easier to lose the thread.`,
-        `If the roll over comes too often, raise this chat's roll-over size (the context gauge over the composer).`,
-      ].join('\n')
-    : undefined;
-  return (
-    <div
-      className="row row-context row-notice row-rollover"
-      data-testid="rollover-notice"
-      data-status={row.status}
-      data-role="context"
-      data-row-id={row.id}
-      role={noticeLive ? 'status' : undefined}
-    >
-      <div className="rollover-rule" aria-hidden="true" />
-      <span className="context-notice-text rollover-text" title={tip}>
-        {row.text}
-      </span>
-    </div>
-  );
-}
-
-/** Roll-over's own words as one collapsed line, in the thought process's style: the request that
- * asks the old chat for its hand-off, and the brief that opens the successor. The text sits behind
- * the line, so the roll over takes a line of its own and not a screen. */
-function RolloverCollapse({ row, ctx }: { row: MessageRow; ctx: RowContext }) {
-  const [open, setOpen] = useState(false);
-  // The message's first words, sentence- and word-aware (the carried message's summary), so the
-  // preview never cuts mid-word.
-  const preview = summaryOf(row.text) ?? '';
-  return (
-    <div className={`thinking rollover-collapse${open ? ' open' : ''}`} data-testid="rollover-collapse">
-      <button
-        type="button"
-        className="thinking-toggle"
-        data-testid="rollover-collapse-toggle"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-      >
-        <Glyph name="chevron" size={12} className="thinking-chevron" />
-        <span className="thinking-label">Rollover message</span>
-        {!open && preview && <span className="thinking-preview">· {preview}</span>}
-      </button>
-      {open && (
-        <div className="thinking-body" data-testid="rollover-collapse-body">
-          <Markdown text={row.text} onLink={(t) => ctx.onLink(t, row.chatId)} />
-        </div>
-      )}
-    </div>
-  );
-}
-
 function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContext; hideText?: boolean }) {
   const streaming = row.status === 'streaming';
   const text = usePacedText(row.text, streaming);
@@ -261,12 +198,11 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
   const common = { 'data-testid': 'transcript-row', 'data-status': row.status, 'data-role': row.role, 'data-row-id': row.id };
   const place = `${afterTool ? ' after-tool' : ''}${final ? ' final-answer' : ''}${indent ? ' indented' : ''}${afterFold ? ' after-fold' : ''}${beforeTool ? ' before-tool' : ''}`;
   if (row.role === 'user') {
-    // Roll-over's own words (the hand-off request, the brief that opens the successor): one
-    // collapsed line, the text behind it.
+    // A roll-over's own words: one quiet line too, the text behind it.
     if (row.details?.kind === 'roll-over') {
       return (
         <div className={`row${place}`} {...common}>
-          <RolloverCollapse row={row} ctx={ctx} />
+          <RolloverLine row={row} ctx={ctx} />
         </div>
       );
     }
@@ -351,8 +287,13 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
   }
   if (row.role === 'context') {
     const kind = row.details?.contextKind ?? 'notice';
-    // The roll-over notice: one sentence under a rule, its numbers in the hover.
-    if (kind === 'rollover') return <RollOverNotice row={row} noticeLive={noticeLive} />;
+    if (kind === 'rollover') {
+      return (
+        <div className={`row row-context row-rollover${place}`} {...common} role={noticeLive ? 'status' : undefined}>
+          <RolloverNotice row={row} />
+        </div>
+      );
+    }
     // A checked stop that was legitimate stands on its own line: the class word (Blocker, Plan
     // limit, Failure, Stopped to ask) on a chip, with the one-line reason Helm filed.
     const stop = stopKindLabel(kind);
