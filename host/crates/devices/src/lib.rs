@@ -20,6 +20,7 @@
 //! | [`host`] | the production [`serve::ChatPort`] over this install's chats, profiles and ops |
 //! | [`mirror`] | the watcher side: this PC's copy of other devices' chats (tables, subscriptions, catch-up, events) |
 //! | [`route`] | the chat ops for a copied chat: reads from the copy, changes sent to the device, refusals in words |
+//! | [`moves`] | a chat moving from one PC to another: who asks whom, and how a stop in between ends |
 //! | [`sends`] | the `remote_sends` table that makes a repeated send run once |
 //! | [`tunnel`] | port forwarding: a server on one PC's loopback opened from another PC's, carried as pushes over the hub line |
 //! | [`testing`] | a fake port and builders for tests |
@@ -49,6 +50,14 @@
 //! | `devices_forwards_hosted` | blocking | `{}` → `{forwards: [Forward]}`, oldest first: the ports of this PC that seats on other PCs have open now (`deviceUid` names the seat PC) |
 //! | `devices_forward_hosted_stop` | blocking | `{forwardId}` → `{}`: stop sharing one of this PC's ports; the seat PC is told |
 //! | `devices_forwards_report` | async | `{device?, chatId?}` → `{forwards, unreachable}`: every forward of the household, for every person, asked of every PC that is up: `{forwardId, state, why, source: {deviceName, deviceUid, port, address}, destination: {deviceName, deviceUid, localPort, url, address}, title, chatId, chatTitle, person, streams, openedAt, lastUsedAt}`. `state` is `ok`, `source_not_answering` (nothing answers on the server's port), `destination_not_listening` (the viewing PC no longer listens), `mismatch` (the two PCs disagree: `why` says how) or `unknown` (an end could not be checked, or the forward is still opening). `unreachable` lists each PC that was offline, silent or not asked, with the reason |
+//! | `devices_move_check` | async | `{chatId, deviceUid}` → `{folder, name, was, same, board}`: whether a chat of any PC can move to that one now, and the folder it would open in there (`was` is the name of the one it works in); refused in words when it cannot go |
+//! | `devices_move_chat` | async | `{chatId, deviceUid, person?, byChat?}` → `Move`: move it. Answers when it has begun; event `devices_moves_changed {move}` carries the rest |
+//! | `devices_moves` | blocking | `{}` → `{moves: [Move]}`: the moves this PC has a part in since Helm started, oldest first |
+//!
+//! `Move` is `{moveId, chatId, title, from, fromName, to, toName, land, phase, done, total,
+//! problem, byChat}`: `land` is what `devices_move_check` answers, `phase` is `copying`, `waiting`
+//! (for the PC that has the chat to come back), `opening`, `done` or `failed`, and `done` of
+//! `total` bytes are across.
 //!
 //! `Forward` is `{forwardId, chatId, deviceUid, deviceName, port, localPort, url, title, streams,
 //! openedAt, lastUsedAt}` (times in Unix ms). A forward ends when stopped, after 30 minutes with
@@ -89,6 +98,10 @@
 //! `mcp_list_get` reads this PC's MCP tool servers for Settings → MCP's "Copy from another PC":
 //! only a PC acting as this PC's own person is answered, and the answer carries no secrets —
 //! every secret value, saved secret id and credential-file path is blanked before it crosses.
+//! A chat moves in steps ([`moves`]): `move_look`, `move_land` and `move_progress` are reads;
+//! `move_take`, `move_pack`, `move_read` and `move_let_go` need the switch. Packing a chat and
+//! letting go of it need its owner too, like a delete, unless this PC itself asked the other one to
+//! take the chat; `move_read` answers only the PC the parcel was packed for.
 
 pub mod devices_view_key;
 pub mod host;
@@ -96,6 +109,7 @@ pub mod identity;
 pub mod joined;
 pub mod link;
 pub mod mirror;
+pub mod moves;
 mod ops;
 pub mod route;
 pub mod sends;
@@ -127,6 +141,7 @@ pub fn register_services(
     // Chats that run on other devices: where the mirror attaches, and the check that sends the
     // ops naming such a chat to it.
     services.insert(std::sync::Arc::new(mirror::MirrorSlot::default()));
+    services.insert(std::sync::Arc::new(moves::Moves::default()));
     let slot = std::sync::Arc::new(helm_chats::remote::RemoteSlot::default());
     services.insert(slot.clone());
     // Host tools leave changes to chats that run elsewhere to the user.

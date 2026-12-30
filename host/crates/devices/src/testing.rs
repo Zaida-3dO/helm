@@ -6,7 +6,7 @@ use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFi
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveOp, MoveProfileArgs, MuteArgs,
     OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
     PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
@@ -1055,6 +1055,23 @@ impl ChatPort for FakePort {
             "submission": { "id": a.submission_id, "chatId": a.chat_id },
             "chat": chat,
         })))
+    }
+
+    fn move_step(
+        &self,
+        _from: DeviceInfo,
+        _person_id: String,
+        _step: MoveOp,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        ready(Ok(json!({})))
+    }
+
+    fn move_went(&self, _move_id: String, _device: String) -> BoxFut<'_, PortResult<bool>> {
+        ready(Ok(false))
+    }
+
+    fn move_offered(&self, _chat_id: &str, _device: &str) -> bool {
+        false
     }
 
     fn delete(&self, chat_id: String) -> BoxFut<'_, PortResult<()>> {

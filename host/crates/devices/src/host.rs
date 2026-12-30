@@ -13,7 +13,7 @@ use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveOp, MoveProfileArgs, MuteArgs,
     OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
     PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
@@ -2365,6 +2365,34 @@ impl ChatPort for HostPort {
         // The MCP crate's own export: it blanks every secret on the way out, so what crosses
         // is the shape of this PC's servers with the secrets left out.
         Box::pin(async move { self.op("mcp_copy_export", json!({})).await })
+    }
+
+    fn move_step(
+        &self,
+        from: DeviceInfo,
+        person_id: String,
+        step: MoveOp,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(crate::moves::step(
+            self.dispatcher.ctx().clone(),
+            from,
+            person_id,
+            step,
+        ))
+    }
+
+    fn move_went(&self, move_id: String, device: String) -> BoxFut<'_, PortResult<bool>> {
+        Box::pin(crate::moves::went(
+            self.dispatcher.ctx().clone(),
+            move_id,
+            device,
+        ))
+    }
+
+    fn move_offered(&self, chat_id: &str, device: &str) -> bool {
+        self.services()
+            .get::<crate::moves::Moves>()
+            .is_some_and(|m| m.offered(chat_id, device))
     }
 
     fn blob_read(&self, a: BlobReadArgs) -> BoxFut<'_, PortResult<Value>> {

@@ -18,7 +18,8 @@ import { getDefaultBoard } from '../newchat/boards.ts';
 import { moveChatToProfile, profileChoices, profilesStoreFor, shareChatWith, shareChoices } from '../profiles/index.ts';
 import type { DeviceInfo, RemoteChatRecord } from '../devices/api.ts';
 import { devicesStoreFor } from '../devices/store.ts';
-import { remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices } from '../devices/model.ts';
+import { movesStoreFor } from '../devices/moves.ts';
+import { otherDevices, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices } from '../devices/model.ts';
 
 // Errors go to the shell's toast slot, where the user sees them.
 const showError = (text: string) => toast.show({ kind: 'error', text });
@@ -59,6 +60,7 @@ export function ChatMenu({ chatId }: { chatId: string | null }) {
         siblings = (await pops.page(row.archived ? 'archived' : 'projects', undefined, row.groupProjectId)).rows;
       }
       const r = row;
+      const pcs = devicesStoreFor(shell.api, shell.bus).snapshot.list;
       const items = withChatIcons(chatMenuItems(
         {
           row: r,
@@ -96,6 +98,7 @@ export function ChatMenu({ chatId }: { chatId: string | null }) {
             const store = profilesStoreFor(shell.api, shell.bus);
             shareChatWith(store, r.chatId, shareChoices(store.snapshot, r.chatId, [r, ...siblings]), id, showError);
           },
+          moveToPc: pcs && otherDevices(pcs).length > 0 ? () => void movesStoreFor(shell.api).ask({ chatId: r.chatId, title: r.title, from: device?.uid ?? pcs.self }) : undefined,
           nestUnder: (id) => void act.nestUnder(r, id),
           topLevel: () => void act.topLevel(r),
           toggleChildren: () => undefined,

@@ -30,3 +30,5 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 # The copy test drives the real MCP export and import through the wire.
 helm-mcp = { path = "../mcp" }
+# A chat that moves looks for its board and folder in the real project tables.
+helm-projects = { path = "../projects" }

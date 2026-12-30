@@ -6,23 +6,29 @@
 
 use helm_chats::clock::Clock;
 use helm_chats::remote::{RemoteSlot, Routes};
+use helm_chats::session_log::{
+    ClaudeBinding, Entry, Header, MessageEntry, SessionLog, FORMAT_VERSION,
+};
 use helm_chats::types::{
     ChatEvent, Interaction, InteractionAttention as Att, InteractionMethod as Meth,
 };
 use helm_core::credentials::CredentialStore;
 use helm_core::db::{Database, MigrationRegistry};
 use helm_devices::host::HostPort;
-use helm_devices::link::{DeviceLink, MemLink, MemRouter, Rpc};
+use helm_devices::link::{DeviceLink, FrameCb, MemLink, MemRouter, Rpc};
 use helm_devices::mirror::{self, ChatView, Mirror, MirrorSlot, PeopleSync, WhoFilter};
+use helm_devices::moves::Moves;
 use helm_devices::testing::{fake_interaction, fake_record, fake_row, FakePort};
 use helm_devices::wire::{code, DeviceFrame, DevicePerson, Frame, Push, WireError};
-use helm_devices::{ChatPort, Service};
+use helm_devices::{ChatPort, EventTap, Service};
 use helm_ipc::{
-    ApiError, AppEvent, Dispatcher, OpClass, OpCtx, OpIntercept, OpRegistry, RecordingSink,
-    Services,
+    ApiError, AppEvent, Dispatcher, EventSink, OpClass, OpCtx, OpIntercept, OpRegistry,
+    RecordingSink, Services,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -4768,4 +4774,701 @@ async fn mcp_servers_copy_across_without_their_secrets() {
             && !wire.contains(&tokpath),
         "{wire}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// A chat that moves to another PC
+// ---------------------------------------------------------------------------------------------
+
+/// A line that can go dead at one request, before or after that request got through.
+struct Tap {
+    line: Arc<MemLink>,
+    cut: Mutex<Option<(&'static str, bool)>>,
+    dead: Arc<AtomicBool>,
+}
+
+impl DeviceLink for Tap {
+    fn send(&self, frame: Frame) -> bool {
+        if self.dead.load(Ordering::SeqCst) {
+            return true;
+        }
+        if let (Frame::Dev { op, .. }, Some((at, through))) = (&frame, *self.cut.lock().unwrap()) {
+            if op == at {
+                self.dead.store(true, Ordering::SeqCst);
+                if through {
+                    self.line.send(frame);
+                }
+                return true;
+            }
+        }
+        self.line.send(frame)
+    }
+
+    fn subscribe(&self, cb: FrameCb) {
+        let dead = self.dead.clone();
+        self.line.subscribe(Box::new(move |f| {
+            if !dead.load(Ordering::SeqCst) {
+                cb(f);
+            }
+        }));
+    }
+
+    fn up(&self) -> bool {
+        self.line.up()
+    }
+
+    fn person_id(&self) -> Option<String> {
+        self.line.person_id()
+    }
+}
+
+/// No chat here runs a turn.
+struct NoWorkers;
+
+impl helm_chats::runtime::Spawner for NoWorkers {
+    fn spawn(
+        &self,
+        _req: &helm_chats::runtime::SpawnRequest,
+    ) -> Result<helm_chats::runtime::Spawned, String> {
+        Err("no workers here".into())
+    }
+}
+
+/// Hands chat events on to the other PCs, as the app's own sink does.
+struct Events(Arc<EventTap>);
+
+impl EventSink for Events {
+    fn emit(&self, event: AppEvent) {
+        self.0.observe(&event);
+    }
+}
+
+/// A whole PC: its own profile folder and database, the real chat, project and device ops, and its
+/// end of the hub. It runs on a runtime of its own, so it can be closed at any moment and opened
+/// again from what is on its disk.
+struct Pc {
+    rt: tokio::runtime::Runtime,
+    api: Arc<Dispatcher>,
+    db: Arc<Database>,
+    line: Arc<MemLink>,
+    tap: Arc<Tap>,
+    root: PathBuf,
+}
+
+impl Pc {
+    fn open(router: &MemRouter, dir: &Path, uid: &str, name: &str, people: &[&str]) -> Pc {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _in = rt.enter();
+        let root = dir.join("profile");
+        let mut reg = MigrationRegistry::new();
+        helm_devices::register_migrations(&mut reg);
+        helm_chats::register_migrations(&mut reg);
+        helm_pages::register_migrations(&mut reg);
+        helm_projects::register_migrations(&mut reg);
+        let profile = Arc::new(helm_core::profile::Profile::open(&root).unwrap());
+        let db = Arc::new(Database::open(&root.join("helm.sqlite3"), &reg).unwrap());
+        db.write(|tx| {
+            tx.execute("UPDATE device_self SET uid = ?1, name = ?2", [uid, name])?;
+            // The profiles table is the profiles crate's: just enough of it.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS profiles
+                     (id TEXT PRIMARY KEY, hub_person_id TEXT, name TEXT, colour TEXT, about TEXT);",
+            )?;
+            for p in people {
+                tx.execute(
+                    "INSERT OR IGNORE INTO profiles VALUES (?1, ?1, ?1, 'red', '')",
+                    [p],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        let line = router.connect(uid, Some(people[0]), Some(people[0]), true);
+        let tap = Arc::new(Tap {
+            line: line.clone(),
+            cut: Mutex::default(),
+            dead: Arc::default(),
+        });
+
+        let mut services = Services::new();
+        services.insert(db.clone());
+        services.insert(profile);
+        let clock = Arc::new(Clock::new(0));
+        services.insert(clock.clone());
+        services.insert(Arc::new(helm_pages::PageServer::new(
+            helm_panel::private::PrivateRoots::default(),
+        )));
+        let none: Arc<dyn EventSink> = Arc::new(RecordingSink::default());
+        helm_devices::register_services(&mut services, &none);
+        helm_projects::register_services(&mut services, &none);
+        services.insert(Arc::new(Moves::new(Some(dir.join("claude")))));
+        let events = services.get::<EventTap>().unwrap();
+        let sink: Arc<dyn EventSink> = Arc::new(Events(events.clone()));
+        services.insert(Arc::new(helm_chats::ChatRuntime::new(
+            db.clone(),
+            clock,
+            sink.clone(),
+            Arc::new(NoWorkers),
+            helm_chats::RuntimeConfig {
+                profile_dir: root.clone(),
+                limits: Default::default(),
+            },
+            rt.handle().clone(),
+        )));
+        let mut ops = OpRegistry::new();
+        helm_chats::register_ops(&mut ops);
+        helm_devices::register_ops(&mut ops);
+        let api = Arc::new(Dispatcher::new(
+            ops,
+            OpCtx {
+                services: Arc::new(services),
+                events: sink,
+            },
+            false,
+        ));
+        let service = Service::new(HostPort::new(api.clone()), tap.clone(), rt.handle().clone());
+        let ctx = api.ctx();
+        let mirror = Mirror::new(
+            db.clone(),
+            tap.clone(),
+            ctx.events.clone(),
+            rt.handle().clone(),
+            None,
+            ctx.services.get::<Clock>(),
+        );
+        let get = &ctx.services;
+        get.get::<RemoteSlot>()
+            .unwrap()
+            .attach(Arc::new(mirror.clone()));
+        get.get::<MirrorSlot>().unwrap().attach(mirror);
+        events.attach(service.clone());
+        helm_devices::moves::resume(ctx, rt.handle());
+        service.announce();
+        drop(_in);
+        Pc {
+            rt,
+            api,
+            db,
+            line,
+            tap,
+            root,
+        }
+    }
+
+    /// As when the app is killed: nothing it was doing goes on.
+    fn close(self) {
+        self.line.set_up(false);
+        self.rt.shutdown_background();
+    }
+
+    fn sql(&self, sql: &str) {
+        self.db.write(|tx| tx.execute_batch(sql)).unwrap();
+    }
+
+    fn call(&self, op: &str, args: Value) -> Result<Value, ApiError> {
+        self.rt.block_on(self.api.call_host(op, args))
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.db
+            .snapshot(|tx| tx.query_row(sql, [], |r| r.get(0)))
+            .unwrap()
+    }
+
+    fn has(&self, chat: &str) -> bool {
+        self.count(&format!("SELECT COUNT(*) FROM chats WHERE id = '{chat}'")) == 1
+    }
+
+    /// Where this PC's own copy says the chat runs.
+    fn sees(&self, chat: &str, on: &str) -> bool {
+        self.count(&format!(
+            "SELECT COUNT(*) FROM mirror_chats WHERE chat_id = '{chat}' AND device_uid = '{on}'"
+        )) == 1
+    }
+
+    /// The last move this PC knows of: its phase, and why it failed.
+    fn last_move(&self) -> (String, String) {
+        let v = self.call("devices_moves", json!({})).unwrap();
+        let m = v["moves"].as_array().unwrap().last().cloned();
+        let text = |k: &str| {
+            m.as_ref()
+                .and_then(|m| m[k].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        (text("phase"), text("problem"))
+    }
+
+    fn folder(&self, id: &str, name: &str, path: &Path) {
+        std::fs::create_dir_all(path).unwrap();
+        self.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO projects (id, kind, name, path, color, created_at)
+                     VALUES (?1, 'folder', ?2, ?3, 'blue', 0)",
+                    [id, name, &path.to_string_lossy()],
+                )
+            })
+            .unwrap();
+    }
+
+    /// Arriving copies on this PC's disk.
+    fn arriving(&self) -> usize {
+        std::fs::read_dir(self.root.join("moving-in")).map_or(0, |d| d.count())
+    }
+}
+
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("timed out: {what}");
+}
+
+/// A chat with everything that belongs to it, on `pc` in folder project `f-work`: an earlier
+/// session it rolled over from, a side chat, an attachment and Claude Code's session file.
+struct Whole {
+    chat: String,
+    earlier: String,
+    side: String,
+    attachment: String,
+    claude: String,
+}
+
+/// More than one chunk.
+const PICTURE: usize = 900 * 1024;
+
+fn whole_chat(pc: &Pc) -> Whole {
+    let id = || uuid::Uuid::new_v4().to_string();
+    let w = Whole {
+        chat: id(),
+        earlier: id(),
+        side: id(),
+        attachment: id(),
+        claude: id(),
+    };
+    let sessions = pc.root.join("sessions");
+    let Whole {
+        chat,
+        earlier,
+        side,
+        attachment,
+        ..
+    } = &w;
+    pc.sql(&format!(
+        "INSERT INTO chats(id, project_id, title, status, profile_id, created_at, updated_at,
+                           stack_id, prev_session_id, next_session_id, side_source_id)
+         VALUES ('{earlier}', 'f-work', 'Plan', 'idle', 'person-a', 1, 1, '{earlier}', NULL, '{chat}', NULL),
+                ('{chat}', 'f-work', 'Plan', 'idle', 'person-a', 2, 2, '{earlier}', '{earlier}', NULL, NULL),
+                ('{side}', 'f-work', 'Aside', 'idle', 'person-a', 3, 3, NULL, NULL, NULL, '{chat}');
+         INSERT INTO chat_attachments(id, chat_id, name, mime, bytes, width, height, created_at)
+         VALUES ('{attachment}', '{chat}', 'a.png', 'image/png', {PICTURE}, 1, 1, 1);"
+    ));
+    for (i, chat_id) in [earlier, chat, side].into_iter().enumerate() {
+        let header = Header {
+            version: FORMAT_VERSION.into(),
+            chat_id: chat_id.clone(),
+            harness: "claude".into(),
+            cwd: "/work".into(),
+            created_at: 1,
+        };
+        let (mut log, _) = SessionLog::open(&sessions, &header).unwrap();
+        log.append(&mut Entry::message(MessageEntry {
+            id: format!("m:{i}"),
+            parent_id: None,
+            timestamp: 1,
+            role: helm_chats::types::MessageRole::Assistant,
+            text: format!("said in session {i}"),
+            thinking: String::new(),
+            status: helm_chats::types::MessageStatus::Complete,
+            details: Default::default(),
+        }))
+        .unwrap();
+    }
+    std::fs::create_dir_all(pc.root.join("attachments")).unwrap();
+    let picture: Vec<u8> = (0..PICTURE).map(|i| (i % 251) as u8).collect();
+    std::fs::write(pc.root.join("attachments").join(attachment), picture).unwrap();
+    ClaudeBinding {
+        native_session_id: Some(w.claude.clone()),
+        cwd: "/work".into(),
+        last_leaf_id: None,
+        harness_switch_id: None,
+        updated_at: 1,
+        fork_of: None,
+    }
+    .save(&sessions, chat)
+    .unwrap();
+    let claude = pc.root.parent().unwrap().join("claude").join("-work");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join(format!("{}.jsonl", w.claude)), "context").unwrap();
+    w
+}
+
+/// The whole chat is on `pc`, in `folder`, and nothing of the copy is left over.
+fn arrived(pc: &Pc, w: &Whole, folder: &Path) {
+    for (i, id) in [&w.earlier, &w.chat, &w.side].into_iter().enumerate() {
+        assert!(pc.has(id), "session {i}");
+        assert_eq!(
+            pc.count(&format!(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = '{id}' AND text = 'said in session {i}'"
+            )),
+            1,
+            "the words of session {i}"
+        );
+    }
+    assert_eq!(
+        pc.count(&format!(
+            "SELECT COUNT(*) FROM chats c JOIN projects p ON p.id = c.project_id
+             WHERE c.prev_session_id = '{}' AND c.id = '{}' AND p.path = '{}'",
+            w.earlier,
+            w.chat,
+            folder.display()
+        )),
+        1
+    );
+    let picture = std::fs::read(pc.root.join("attachments").join(&w.attachment)).unwrap();
+    assert!(
+        picture.len() == PICTURE
+            && picture
+                .iter()
+                .enumerate()
+                .all(|(i, b)| *b == (i % 251) as u8)
+    );
+    let mut claude = std::fs::read_dir(pc.root.parent().unwrap().join("claude"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path().join(format!("{}.jsonl", w.claude)));
+    assert!(
+        claude.any(|f| std::fs::read(f).is_ok_and(|b| b == b"context")),
+        "Claude Code's own session"
+    );
+    wait("the copy is cleared", || pc.arriving() == 0);
+}
+
+/// The laptop is one person's, and the owner of the chats has a profile on it too.
+const BOTH: &[&str] = &["person-b", "person-a"];
+
+/// Two PCs. Both have a folder project called Work, in different places.
+fn two_pcs(dir: &Path, router: &MemRouter) -> (Pc, Pc) {
+    let a = Pc::open(router, &dir.join("a"), "dev-a", "Desk", &["person-a"]);
+    let b = Pc::open(router, &dir.join("b"), "dev-b", "Laptop", BOTH);
+    a.folder("f-work", "Work", &dir.join("work-a"));
+    b.folder("f-b", "Work", &dir.join("work-b"));
+    (a, b)
+}
+
+fn check(pc: &Pc, chat: &str, to: &str) -> Result<Value, ApiError> {
+    pc.call(
+        "devices_move_check",
+        json!({ "chatId": chat, "deviceUid": to }),
+    )
+}
+
+fn start(pc: &Pc, chat: &str, to: &str) -> Value {
+    let args = json!({ "chatId": chat, "deviceUid": to });
+    // The two may only just have met.
+    wait("the other PC is seen", || check(pc, chat, to).is_ok());
+    pc.call("devices_move_chat", args).unwrap()
+}
+
+#[test]
+fn a_chat_moves_to_another_pc_and_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MemRouter::new();
+    let (a, b) = two_pcs(dir.path(), &router);
+    let w = whole_chat(&a);
+    // A board both PCs show, whose folder on the laptop has another name.
+    a.sql(&format!(
+        "INSERT INTO projects (id, kind, name, color, created_at) VALUES ('ba', 'board', 'Trip', 'red', 0);
+         INSERT INTO board_projects (project_id, board_url, board_project_id, title, synced_at)
+             VALUES ('ba', 'http://board', 'trip', 'Trip', 0);
+         INSERT INTO chat_groups (chat_id, project_id) VALUES ('{}', 'ba');",
+        w.chat
+    ));
+
+    // Sent from the PC that has it.
+    let m = start(&a, &w.chat, "dev-b");
+    assert_eq!(
+        (
+            m["title"].as_str(),
+            m["fromName"].as_str(),
+            m["toName"].as_str()
+        ),
+        (Some("Plan"), Some("Desk"), Some("Laptop"))
+    );
+    wait("the chat has moved", || a.last_move().0 == "done");
+    assert_eq!(b.last_move().0, "done");
+    arrived(&b, &w, &dir.path().join("work-b"));
+    assert!(![&w.earlier, &w.chat, &w.side].iter().any(|c| a.has(c)));
+    wait("the old PC shows it on the new one", || {
+        a.sees(&w.chat, "dev-b") && a.sees(&w.side, "dev-b")
+    });
+
+    // Fetched back, by its owner at the other end. What was typed here meanwhile comes along.
+    a.sql(&format!(
+        "UPDATE mirror_chats SET draft = 'and then' WHERE chat_id = '{}'",
+        w.chat
+    ));
+    start(&a, &w.chat, "dev-a");
+    wait("the chat is back", || a.last_move().0 == "done");
+    arrived(&a, &w, &dir.path().join("work-a"));
+    assert!(!b.has(&w.chat));
+    assert!(!a.sees(&w.chat, "dev-b"));
+    assert_eq!(
+        a.count(&format!(
+            "SELECT COUNT(*) FROM chats c JOIN chat_groups g ON g.chat_id = c.id
+             WHERE c.id = '{}' AND c.draft = 'and then'",
+            w.chat
+        )),
+        0,
+        "no board on the laptop, so none to come back with"
+    );
+    assert_eq!(
+        a.count(&format!(
+            "SELECT COUNT(*) FROM chats WHERE id = '{}' AND draft = 'and then'",
+            w.chat
+        )),
+        1
+    );
+    wait("the laptop shows it on the desk", || {
+        b.sees(&w.chat, "dev-a")
+    });
+    a.close();
+    b.close();
+}
+
+/// Every place a move can stop. Before the old PC lets go, the chat is there; after it, the new
+/// PC opens it by itself.
+#[test]
+fn a_move_that_stops_half_way_loses_nothing() {
+    // (where the taking PC's line goes dead, whether that request arrived, the chat has left)
+    for (at, arrives, left) in [
+        ("move_read", true, false),
+        ("move_let_go", false, false),
+        ("move_let_go", true, true),
+    ] {
+        let case = format!("cut at {at}, arrived: {arrives}");
+        let dir = tempfile::tempdir().unwrap();
+        let router = MemRouter::new();
+        let (mut a, b) = two_pcs(dir.path(), &router);
+        let w = whole_chat(&a);
+        *b.tap.cut.lock().unwrap() = Some((at, arrives));
+        start(&a, &w.chat, "dev-b");
+        wait(&case, || b.tap.dead.load(Ordering::SeqCst));
+        if left {
+            wait(&case, || !a.has(&w.chat));
+        }
+        assert!(!b.has(&w.chat), "{case}");
+        b.close();
+        assert_eq!(a.has(&w.chat), !left, "{case}");
+        if left {
+            // The old PC starts again too, comes up later, and no longer lets others in.
+            a.close();
+            let b = Pc::open(&router, &dir.path().join("b"), "dev-b", "Laptop", BOTH);
+            wait(&case, || b.last_move().0 == "waiting");
+            assert!(!b.has(&w.chat), "{case}: not before it knows");
+            a = Pc::open(
+                &router,
+                &dir.path().join("a"),
+                "dev-a",
+                "Desk",
+                &["person-a"],
+            );
+            a.db.write(|tx| {
+                helm_core::prefs::set_raw(tx, "deviceRunFromOthers", &json!(false)).map(|_| ())
+            })
+            .unwrap();
+            wait(&case, || b.last_move().0 == "done");
+            arrived(&b, &w, &dir.path().join("work-b"));
+            b.close();
+            a.close();
+            continue;
+        }
+        let b = Pc::open(&router, &dir.path().join("b"), "dev-b", "Laptop", BOTH);
+        if at == "move_let_go" {
+            // Everything had arrived: it asks again by itself.
+            wait(&case, || b.last_move().0 == "done");
+            wait(&case, || a.last_move().0 == "done");
+        } else {
+            wait(&case, || a.last_move().0 == "failed");
+            assert!(
+                a.last_move().1.contains("The chat is still on Desk"),
+                "{:?}",
+                a.last_move()
+            );
+            wait(&case, || b.arriving() == 0);
+            assert!(a.has(&w.chat) && !b.has(&w.chat), "{case}");
+            start(&a, &w.chat, "dev-b");
+            wait(&case, || a.last_move().0 == "done");
+        }
+        arrived(&b, &w, &dir.path().join("work-b"));
+        assert!(!a.has(&w.chat), "{case}");
+        a.close();
+        b.close();
+    }
+
+    // The new PC knew the chat was its own and stopped before opening it: it needs nobody.
+    let dir = tempfile::tempdir().unwrap();
+    let router = MemRouter::new();
+    let (a, b) = two_pcs(dir.path(), &router);
+    let w = whole_chat(&a);
+    *b.tap.cut.lock().unwrap() = Some(("move_let_go", true));
+    let id = start(&a, &w.chat, "dev-b")["moveId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    wait("let go", || !a.has(&w.chat));
+    b.close();
+    a.close();
+    let file = dir
+        .path()
+        .join("b/profile/moving-in")
+        .join(id)
+        .join("move.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    record["gone"] = json!(true);
+    std::fs::write(&file, record.to_string()).unwrap();
+    let b = Pc::open(&router, &dir.path().join("b"), "dev-b", "Laptop", BOTH);
+    wait("it opens alone", || b.last_move().0 == "done");
+    arrived(&b, &w, &dir.path().join("work-b"));
+    b.close();
+}
+
+/// What a person reads when a chat cannot move, and where one opens when its folder is missing.
+#[test]
+fn a_chat_that_cannot_move_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MemRouter::new();
+    let (a, b) = two_pcs(dir.path(), &router);
+    let w = whole_chat(&a);
+    // A PC with no folder at all, and one whose Helm knows nothing of moves.
+    let c = Pc::open(
+        &router,
+        &dir.path().join("c"),
+        "dev-c",
+        "Tablet",
+        &["person-c"],
+    );
+    let old = {
+        let _in = a.rt.enter();
+        let link = router.connect("dev-old", Some("person-a"), Some("Alex"), true);
+        let answer = link.clone();
+        link.subscribe(Box::new(move |f| {
+            if let Frame::DevCall { id, .. } = f {
+                answer.send(Frame::result(&id, Err(WireError::elsewhere())));
+            }
+        }));
+        link.send(Frame::Device(DeviceFrame {
+            uid: "dev-old".into(),
+            name: "Attic".into(),
+            run: true,
+            alerts: false,
+            people: Vec::new(),
+        }));
+        link
+    };
+    for to in ["dev-b", "dev-c", "dev-old"] {
+        wait("everyone is known", || {
+            !check(&a, &w.chat, to)
+                .is_err_and(|e| e.message.contains("not paired") || e.message.contains("off"))
+        });
+    }
+    let land = check(&a, &w.chat, "dev-b").unwrap();
+    assert_eq!(
+        (land["same"].as_bool(), land["name"].as_str()),
+        (Some(true), Some("Work"))
+    );
+
+    wait("the tablet has the list", || c.sees(&w.chat, "dev-a"));
+    let running = |on: bool| {
+        a.sql(&format!(
+            "UPDATE chats SET status = '{}' WHERE id = '{}'",
+            if on { "running" } else { "idle" },
+            w.side
+        ));
+    };
+    let rows: Vec<(&Pc, &str, &str, &str)> = vec![
+        (&a, &w.chat, "dev-a", "already runs on Desk"),
+        (&a, &w.side, "dev-b", "side chat of “Plan”"),
+        (&a, &w.chat, "dev-nobody", "not paired"),
+        (&a, &w.chat, "dev-c", "no folder called “Work”"),
+        (
+            &a,
+            &w.chat,
+            "dev-old",
+            "Helm on Attic is too old to move chats",
+        ),
+    ];
+    for (pc, chat, to, want) in rows {
+        let e = check(pc, chat, to).unwrap_err();
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+    }
+    // Another person's chat: they may use it, not take it.
+    c.folder("f-c", "Work", &dir.path().join("work-c"));
+    c.call(
+        "devices_move_chat",
+        json!({ "chatId": w.chat, "deviceUid": "dev-c", "person": "person-c" }),
+    )
+    .unwrap();
+    wait("refused", || c.last_move().0 == "failed");
+    assert!(c
+        .last_move()
+        .1
+        .contains("Only the person this chat belongs to can move it"));
+    assert!(a.has(&w.chat) && c.arriving() == 0);
+
+    // One of its chats works.
+    running(true);
+    let args = json!({ "chatId": w.chat, "deviceUid": "dev-b" });
+    let e = a.call("devices_move_chat", args.clone()).unwrap_err();
+    assert!(e.message.contains("working"), "{}", e.message);
+    running(false);
+
+    // Without a folder of that name it opens in the board's or the default board's, and says so.
+    b.sql(
+        "UPDATE projects SET name = 'Elsewhere' WHERE id = 'f-b';
+         INSERT INTO projects (id, kind, name, color, created_at) VALUES ('bb', 'board', 'Rest', 'red', 0);
+         INSERT INTO board_projects (project_id, board_url, board_project_id, title, synced_at)
+             VALUES ('bb', 'http://board', 'rest', 'Rest', 0);
+         INSERT INTO project_local (project_id, primary_folder_project_id) VALUES ('bb', 'f-b');",
+    );
+    b.db.write(|tx| helm_core::prefs::set_raw(tx, "defaultBoard", &json!("bb")).map(|_| ()))
+        .unwrap();
+    let land = check(&a, &w.chat, "dev-b").unwrap();
+    assert_eq!(
+        (
+            land["same"].as_bool(),
+            land["name"].as_str(),
+            land["was"].as_str()
+        ),
+        (Some(false), Some("Elsewhere"), Some("Work"))
+    );
+
+    // The PC has to let others use its chats, whichever end asks; and it has to be on.
+    a.db.write(|tx| {
+        helm_core::prefs::set_raw(tx, "deviceRunFromOthers", &json!(false)).map(|_| ())
+    })
+    .unwrap();
+    let e = check(&a, &w.chat, "dev-b").unwrap_err();
+    assert!(e.message.contains("is off on Desk"), "{}", e.message);
+    a.db.write(|tx| helm_core::prefs::set_raw(tx, "deviceRunFromOthers", &json!(true)).map(|_| ()))
+        .unwrap();
+    b.line.set_up(false);
+    wait("the laptop is off", || {
+        check(&a, &w.chat, "dev-b").is_err_and(|e| e.message.contains("Laptop is off"))
+    });
+    let e = a.call("devices_move_chat", args).unwrap_err();
+    assert!(e.message.contains("has not moved"), "{}", e.message);
+    assert!(a.has(&w.chat));
+    drop(old);
+    for pc in [a, b, c] {
+        pc.close();
+    }
 }

@@ -3,9 +3,12 @@ import { test } from 'node:test';
 import { ApiError, type Api } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import { chat } from '../dev/fixtures.ts';
-import type { DeviceChats, DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
+import type { ChatMove, DeviceChats, DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
 import { buildList } from '../sidebar/model.ts';
 import { menuOrder, newChatDevice, otherDevices, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, shownRemoteGroups, stateText } from './model.ts';
+import type { SidebarRow } from '../api/projects.ts';
+import { chatMenuItems } from '../sidebar/menus.ts';
+import { landingText, MovesStore, moveText } from './moves.ts';
 import { DevicesStore, FOCUS_READ_MS, RemoteList } from './store.ts';
 import { composerFor, remoteChatState, remoteHostOf, seenText, unconfirmedText, waitingForApproval } from './state.ts';
 
@@ -319,4 +322,58 @@ test('a chat on another device reads by the device state: the words, the tone, w
   assert.deepEqual([missing.state, missing.live, missing.tone], ['reconnecting', false, 'amber']);
   assert.equal(unconfirmedText('Laptop'), "Laptop didn't confirm this message. It may or may not have arrived.");
   assert.equal(waitingForApproval('Laptop'), 'Waiting for approval on Laptop');
+});
+
+test('moving a chat to another PC: the menu entry, the words at each step, and which moves raise a notice', async () => {
+  const entry = (over: Partial<SidebarRow>, others: boolean) => {
+    const row = { ...remoteRow(record('c1'), false), ...over };
+    const input = { row, projects: [], siblings: [], heightOf: () => 0, depthOf: () => 0, expanded: false, view: 'projects' as const };
+    const actions = new Proxy({}, { get: (_t, k) => (k === 'moveToPc' && !others ? undefined : () => undefined) });
+    return chatMenuItems(input, actions as Parameters<typeof chatMenuItems>[1]).some((i) => i.id === 'pc');
+  };
+  assert.deepEqual([entry({}, true), entry({}, false), entry({ archived: true }, true)], [true, false, false], 'only with another PC, and not for an archived chat');
+
+  const land = { folder: 'C:/work', name: 'Shop', was: 'Shop', same: true };
+  const move = (over: Partial<ChatMove>): ChatMove => ({
+    moveId: 'm1', chatId: 'c1', title: 'Plan', from: 'desk', fromName: 'Desk', to: 'lap', toName: 'Laptop', land, phase: 'copying', done: 0, total: 0, problem: null, byChat: null, ...over,
+  });
+  assert.equal(landingText({ ...land, name: 'Notes', same: false }, 'Laptop'), 'Laptop has no folder called Shop, so it opens in Notes.');
+  const words: [Partial<ChatMove>, string][] = [
+    [{}, 'Copying to Laptop'],
+    [{ done: 3_200_000, total: 24_000_000 }, 'Copying 3.2 of 24 MB to Laptop'],
+    [{ phase: 'waiting' }, 'Desk cannot be reached. The chat opens on Laptop when Desk is back.'],
+    [{ phase: 'done' }, 'This chat runs on Laptop now, in the folder Shop.'],
+    [{ phase: 'failed', problem: 'Laptop is off.' }, 'Laptop is off.'],
+  ];
+  for (const [over, want] of words) assert.equal(moveText(move(over)), want);
+
+  const asked: unknown[] = [];
+  const store = new MovesStore({
+    moveCheck: async () => land,
+    moveChat: async (a) => (asked.push(a), move({ moveId: a.deviceUid === 'lap' ? 'm1' : 'm-back' })),
+    moves: async () => ({ moves: [move({ moveId: 'm0', chatId: 'c9' })] }),
+  });
+  const shown = () => store.snapshot.move;
+  const heard = (m: ChatMove) => store.heard(m, () => undefined, () => undefined);
+  // The dialog shows the move it began, and one already on its way; no notice beside it.
+  await store.ask({ chatId: 'c9', title: 'Other', from: 'desk' });
+  assert.equal(shown()?.moveId, 'm0');
+  await store.ask({ chatId: 'c1', title: 'Plan', from: 'desk' });
+  assert.equal(shown(), null);
+  await store.start('c1', 'lap');
+  assert.equal(heard(move({ done: 5, total: 9 })), null);
+  assert.equal(shown()?.done, 5);
+  // Hidden, its end is said once.
+  store.close();
+  assert.equal(heard(move({ phase: 'done' }))?.text, '“Plan” moved to Laptop');
+  assert.equal(heard(move({ phase: 'done' })), null);
+  // Nobody here asked for this one; an agent did for the next, and its notice takes it back.
+  assert.equal(heard(move({ moveId: 'm2', phase: 'done' })), null);
+  const byAgent = heard(move({ moveId: 'm3', phase: 'done', byChat: 'c7' }));
+  assert.equal(byAgent?.action?.label, 'Move back');
+  byAgent!.action!.run();
+  assert.deepEqual(asked, [{ chatId: 'c1', deviceUid: 'lap' }, { chatId: 'c1', deviceUid: 'desk' }]);
+  // A chat that left the other PC and could not be opened here is always said.
+  heard(move({ moveId: 'm4', phase: 'opening' }));
+  assert.equal(heard(move({ moveId: 'm4', phase: 'failed', problem: 'Restart Helm.' }))?.kind, 'error');
 });

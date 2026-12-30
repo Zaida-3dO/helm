@@ -24,6 +24,8 @@ export interface ChatMenuActions {
   moveTo(projectId: string): void;
   /** Label the chat with a profile (the `profiles_assign_chats` op). */
   moveToProfile?(profileId: string): void;
+  /** Move the chat to another PC; absent while this PC is the only one. */
+  moveToPc?(): void;
   /** Share the chat with a profile, or stop (the `profiles_share_chats` op). */
   shareWith?(profileId: string): void;
   nestUnder(chatId: string): void;
@@ -117,6 +119,7 @@ export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] 
           onSelect: () => a.moveTo(p.id),
         })),
     },
+    ...(a.moveToPc && !r.archived ? [{ id: 'pc', label: 'Move to another PC…', onSelect: a.moveToPc }] : []),
     { id: 'cost', label: 'Cost…', onSelect: a.cost },
   ];
   if (a.moveToProfile && i.profiles && i.profiles.length > 1) {

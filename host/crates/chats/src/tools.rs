@@ -2295,8 +2295,96 @@ async fn fork_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     meta(&ctx, &new_id)
 }
 
+/// How long [`move_chat`] waits for a move to end before it answers how far it is.
+const MOVE_WAIT: Duration = Duration::from_secs(14);
+
+/// `app_update_chat` with `device`: the chat moves to that PC, wherever it runs now. The user sees
+/// a notice with Move back when it is there.
+async fn move_chat(ctx: ToolCtx, id: String, a: &Value) -> ToolResult {
+    let want = str_arg(a, "device")
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| refuse("device must name one paired PC by its name or id."))?;
+    if a.as_object().is_some_and(|o| {
+        o.keys()
+            .any(|k| !["chatId", "device", "reason"].contains(&k.as_str()))
+    }) {
+        return Err(refuse(
+            "Moving a chat to another PC is a call of its own: pass chatId and device now, and the other changes in a second call.",
+        ));
+    }
+    if id == ctx.caller_chat_id {
+        return Err(refuse(format!(
+            "This chat is working, on this very call, and moves only when its turn has ended. Ask another chat with app_send_message to move it: app_update_chat with chatId {id} and device {want}."
+        )));
+    }
+    let (picked, this) = db(&ctx)?
+        .snapshot(|tx| Ok::<_, rusqlite::Error>((pick_pc(tx, want)?, this_device(tx))))
+        .map_err(|e| ToolError::maybe(e.to_string()))?;
+    let (uid, name) = match picked {
+        Pc::Found { uid, name } => (uid, name),
+        Pc::This => this.ok_or_else(|| refuse("This PC is not paired with another one."))?,
+        Pc::Unknown(names) if names.is_empty() => {
+            return Err(refuse("This PC is not paired with another one."))
+        }
+        Pc::Unknown(names) => {
+            return Err(refuse(format!(
+                "No paired PC is called “{want}”. The paired PCs: {}.",
+                names.join(", ")
+            )))
+        }
+    };
+    let mut args = json!({"chatId": id, "deviceUid": uid, "byChat": ctx.caller_chat_id});
+    if let Some(p) = caller_hub_person(&ctx).await? {
+        args["person"] = json!(p);
+    }
+    let mut m = ctx.op("devices_move_chat", args).await?;
+    let end = Instant::now() + MOVE_WAIT;
+    while !["done", "failed"].contains(&m["phase"].as_str().unwrap_or_default())
+        && Instant::now() < end
+    {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let all = ctx.op("devices_moves", json!({})).await?;
+        let now = all["moves"]
+            .as_array()
+            .and_then(|all| all.iter().find(|x| x["moveId"] == m["moveId"]).cloned());
+        if let Some(now) = now {
+            m = now;
+        }
+    }
+    if let Some(problem) = m["problem"].as_str() {
+        return Err(refuse(problem));
+    }
+    let done = m["phase"] == "done";
+    let mut out = json!({
+        "chatId": id,
+        "link": format!("helm://chats/{id}"),
+        "moved": done,
+        "deviceName": name,
+        "folder": m["land"]["folder"],
+    });
+    if m["land"]["same"] == false {
+        out["folderNote"] = json!(format!(
+            "{name} has no folder called {}, so the chat works in this one there.",
+            m["land"]["was"].as_str().unwrap_or_default()
+        ));
+    }
+    if done {
+        out["undo"] = json!("The user was shown a notice with Move back.");
+    } else {
+        out["note"] = json!(format!(
+            "Still on its way ({} of {} bytes). It goes on by itself; the same call says how far it is.",
+            m["done"], m["total"]
+        ));
+    }
+    Ok(out)
+}
+
 async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
+    if a.get("device").is_some_and(|d| !d.is_null()) {
+        return move_chat(ctx, id, &a).await;
+    }
     for k in ["harness", "provider"] {
         if a.get(k).is_some() {
             return Err(refuse(format!(
@@ -2860,7 +2948,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. endCheck is the command the job's own check runs at the end of every turn (null clears it). No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. endCheck is the command the job's own check runs at the end of every turn (null clears it). device moves the chat to another paired PC, with its history, side chats and earlier sessions; it must be idle, the call carries nothing else, and the user is shown a notice with Move back. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2871,6 +2959,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "muted": {"type": "boolean"},
                     "rolloverTokens": {"type": ["integer", "null"], "minimum": 0, "description": "0: never by itself. null: the usual size again. Held between what the chat started with + 20000 and what its model holds; the answer's rollover block says the result."},
                     "endCheck": {"type": ["string", "null"], "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. null clears it."},
+                    "device": {"type": "string", "description": "Move the chat to this PC: a paired PC's name or id, or this one's to bring it here."},
                     "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
                     "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
                     "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},
@@ -5021,7 +5110,27 @@ mod tests {
                     .push((op.to_owned(), args));
                 return Box::pin(async { Ok(json!({})) });
             }
-            self.inner.invoke(op, args)
+            // A move that has begun, and the same one a moment later.
+            let phase = match op {
+                "devices_move_chat" => "copying",
+                "devices_moves" => "done",
+                _ => return self.inner.invoke(op, args),
+            };
+            if op == "devices_move_chat" {
+                self.profile_calls
+                    .lock()
+                    .unwrap()
+                    .push((op.to_owned(), args));
+            }
+            let m = json!({"moveId": "m1", "phase": phase, "done": 1, "total": 2, "problem": null,
+                "land": {"folder": "/w/notes", "name": "notes", "was": "shop", "same": false}});
+            Box::pin(async move {
+                Ok(if phase == "done" {
+                    json!({ "moves": [m] })
+                } else {
+                    m
+                })
+            })
         }
     }
 
@@ -5229,6 +5338,55 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("list of profile ids"));
+        // To another PC: a call of its own, for a chat that is not the one calling.
+        h.db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS devices (uid TEXT PRIMARY KEY, name TEXT);
+                 INSERT INTO devices(uid, name) VALUES ('dev-2', 'Laptop');",
+            )
+        })
+        .unwrap();
+        stub.profile_calls.lock().unwrap().clear();
+        for (chat, extra, err) in [
+            (
+                &a,
+                json!({"device": "Laptop", "title": "x"}),
+                "call of its own",
+            ),
+            (&a, json!({"device": "Attic"}), "The paired PCs: Laptop."),
+            (&b, json!({"device": "Laptop"}), "app_send_message"),
+            (
+                &a,
+                json!({"device": "laptop", "reason": "It has the files."}),
+                "",
+            ),
+        ] {
+            let mut args = json!({"chatId": chat});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let res = call(&h, &t, &b, "app_update_chat", args).await;
+            if !err.is_empty() {
+                assert!(res["error"].as_str().unwrap().contains(err), "{res}");
+                continue;
+            }
+            assert_eq!(res["result"]["moved"], true, "{res}");
+            assert!(res["result"]["folderNote"]
+                .as_str()
+                .unwrap()
+                .contains("no folder called shop"));
+            assert!(res["result"]["undo"]
+                .as_str()
+                .unwrap()
+                .contains("Move back"));
+        }
+        assert_eq!(
+            *stub.profile_calls.lock().unwrap(),
+            [(
+                "devices_move_chat".to_owned(),
+                json!({"chatId": a, "deviceUid": "dev-2", "byChat": b})
+            )]
+        );
         // The chat that created `a` may mute and unmute it; a third chat may not; `app_this_chat`
         // reports it.
         let c = h.create().await;

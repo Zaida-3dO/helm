@@ -176,7 +176,7 @@ pub(crate) fn delete_chat(ctx: &OpCtx, chat_id: &str, rule: DeleteRule) -> Resul
 }
 
 /// What follows a deleted row: retire any actor, emit `chat_removed`, clean up files.
-fn after_delete(ctx: &OpCtx, db: &Database, chat_id: &str) {
+pub(crate) fn after_delete(ctx: &OpCtx, db: &Database, chat_id: &str) {
     if let Some(rt) = ctx.services.get::<ChatRuntime>() {
         rt.retire(chat_id);
         rt.publish_attention();

@@ -376,6 +376,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | Hook | Element | Attributes |
 |---|---|---|
 | `remote-chat-bar` / `remote-chat-state` | The strip at the top of a chat that runs on another device (its forwarded ports), and the sentence for a device that cannot take a change (not drawn while live) | bar: `data-state` (`live` `readonly` `offline` `reconnecting`), `data-tone` (`neutral` `amber` `grey`) |
+| `move-chat` / `move-chat-pc` / `move-chat-lands` / `move-chat-go` / `move-chat-state` / `move-chat-open` | "Move to another PC…": the dialog, one PC to pick, where the chat will open there (or why it cannot go), the Move button, how far the move is, and Open chat once it is there | `move-chat-pc`: `data-uid`, `data-off`; `move-chat-state`: `data-phase` (`copying` `waiting` `opening` `done` `failed`) |
 | `composer-remote-blocked` / `composer-unconfirmed` | The composer's off-reason (hidden text; the same words are the placeholder, and the box is read-only) and the note after a send the device never confirmed | |
 | `interaction-locked` | The line on an answer card that cannot be answered while the chat's device is away (its choices are disabled) | the card has `data-locked="true"` |
 | `tool-allow-state` (remote) | On a chat of another device, an Allow request still waiting reads "Waiting for approval on <device>" | `data-state="remote"` |

@@ -25,7 +25,7 @@ import { ApiError } from '../api/client.ts';
 import type { DeviceState } from '../api/devices.ts';
 import type { ModelCatalogue } from '../api/types.ts';
 import { ALL_DEVICES } from '../devices/api.ts';
-import type { DeviceChats, DeviceInfo, Forward, RemoteChatRecord, RemoteProject } from '../devices/api.ts';
+import type { ChatMove, DeviceChats, DeviceInfo, Forward, RemoteChatRecord, RemoteProject } from '../devices/api.ts';
 import { remoteChatState } from '../devices/state.ts';
 import { chat } from './fixtures.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
@@ -149,6 +149,9 @@ export function remoteFakeChat(id: string): RemoteChatRecord | null {
 /** The hub person each fake profile stands for. */
 const PERSON_OF: Record<string, string> = { 'prof-home': 'p-self', 'prof-sam': 'p-other' };
 
+const moving = new Map<string, ChatMove>();
+let moveSeq = 0;
+
 export function devicesFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const mode = param('devices');
   let selfName = 'Desk';
@@ -257,6 +260,35 @@ export function devicesFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
           ],
         };
       }
+      // `?move=folder` lands in a folder of another name, `?move=busy` finds the chat working and
+      // `?move=wait` loses the PC that has the chat before it lets go.
+      case 'devices_move_check':
+      case 'devices_move_chat': {
+        const to = devices().find((d) => d.uid === String(a.deviceUid));
+        if (!to) throw new ApiError('not_found', 'That PC is not paired with this one.');
+        if (param('move') === 'busy') throw new ApiError('busy', 'This chat is working. Move it when its turn has ended.');
+        const same = param('move') !== 'folder';
+        const land = { folder: 'C:/Users/me/helm', name: same ? 'Helm' : 'Notes', was: 'Helm', same };
+        if (op === 'devices_move_check') return land;
+        const from = devices().find((d) => d.uid === (remoteFakeChat(String(a.chatId))?.hostDeviceId ?? SELF))!;
+        const move: ChatMove = {
+          moveId: `move-${++moveSeq}`, chatId: String(a.chatId), title: '', from: from.uid, fromName: from.name, to: to.uid, toName: to.name,
+          land, phase: 'copying', done: 0, total: 24_000_000, problem: null, byChat: null,
+        };
+        moving.set(move.moveId, move);
+        const step = () => {
+          const next: ChatMove = { ...moving.get(move.moveId)! };
+          if (next.done < next.total) next.done += 3_000_000;
+          else next.phase = param('move') === 'wait' ? 'waiting' : next.phase === 'copying' ? 'opening' : 'done';
+          moving.set(move.moveId, next);
+          ctx.emit({ kind: 'devices_moves_changed', move: next });
+          if (next.phase !== 'done' && next.phase !== 'waiting') setTimeout(step, 400);
+        };
+        setTimeout(step, 400);
+        return move;
+      }
+      case 'devices_moves':
+        return { moves: [...moving.values()] };
       case 'devices_file_save': {
         const name = String(a.path ?? '').split(/[\\/]/).pop() || 'file';
         return { path: `C:/Users/me/Downloads/${name}` };
