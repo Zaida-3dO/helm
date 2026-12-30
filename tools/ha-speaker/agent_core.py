@@ -328,7 +328,7 @@ ASK_HELM_SCHEMA = {
     },
 }
 
-PROMPT_VERSION = "lean-v3"
+PROMPT_VERSION = "lean-v4"
 
 # The whole persona and behaviour rules. Deliberately tiny: a small model
 # follows short instructions better than long ones. A test pins this under
@@ -346,15 +346,21 @@ Rules:
 - What chores or plants are due: call home_status. It reads only: never mark anything done by voice.
 - If no room or light is named ("turn on the lights"), use the asking room: target "here".
 - If a tool fails or has notes, say in one sentence what worked and what did not.
-- If the words make no sense as heard (speech recognition mishears names, rooms, "to-do"), say what you think was meant and answer that: "You asked for your to-do list." For a change to the house, ask if the room or device is unclear.
+- If the words make no sense as heard (speech recognition mishears names, rooms, "to-do"), answer what you think was meant; do not repeat the question back. For a change to the house, ask if the room or device is unclear.
 - If you are told to stop ("never mind"), or the words are clearly not meant for you (people talking to each other, TV), call no tool and reply only: Okay, I'll stop."""
 
 # Only added when an ask_helm tool was actually handed to the model; with no
 # hub configured the tool and this line are both absent, so the model never
 # reaches for something that would only speak an error.
-ASK_HELM_RULE = ("- My calendar, my messages, reminders, money, or anything"
-                 " that needs a long answer: call ask_helm. Do not guess at"
-                 " those yourself.")
+ASK_HELM_RULE = ("- My to-do list, calendar, messages, reminders, money, or anything"
+                 " that needs a long answer: call ask_helm, never home_status"
+                 " (a to-do list is not chores). Do not guess at those yourself.")
+
+
+# A to-do list is personal (reminders live in Helm). Small models read it as
+# "chores" whatever the prompt says, so it is handed over without asking them.
+_TODO_RE = re.compile(r"\bto[\s-]?dos?[\s-]+list\b|\bto-?dos\b|\btodo\b",
+                      re.IGNORECASE)
 
 
 def estimate_tokens(text):
@@ -863,6 +869,9 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
         kind = (state["state"] if state["state"] in (KIND_OFFLINE, KIND_TIMEOUT)
                 else KIND_ERROR)
         return result(kind, sentence, model_used=used)
+
+    if ask_enabled and _TODO_RE.search(str(text)):
+        return result(KIND_ESCALATE, "", escalate_text=str(text))
 
     async def attempt(url, model_name, guarded=True, lane=cfg):
         """Work one endpoint until it answers or dies. Returns a state dict:
