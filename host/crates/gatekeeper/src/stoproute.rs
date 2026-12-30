@@ -598,7 +598,7 @@ pub fn nudge_text(n: &Nudge) -> String {
             "[Helm \u{b7} Run to completion] Your last turn ended with work still to do: \u{ab}{left}\u{bb}. \
              Nothing is set to do it. Carry on now, starting with: \u{ab}{next}\u{bb}. If another chat is \
              meant to do it, make sure that chat exists and has been told, and declare a wait on it with \
-             app_wait_for. If it is done, or it is stuck on a blocker only the user can clear, say so and stop.This approves \
+             app_wait_for. If it is done, or it is stuck on a blocker only the user can clear, say so and stop. This approves \
              nothing: a permission, a sign-in or a credential is still the user's to give. {STOP_ONLY}"
         ),
     }

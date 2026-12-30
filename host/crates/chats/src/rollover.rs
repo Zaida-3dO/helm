@@ -395,7 +395,8 @@ fn with_flight(chat: &str, f: impl FnOnce(&mut Flight)) {
 
 /// Whether a saved message of `chat` waits for its roll over. It moves to the successor when that
 /// has started, or is handed to this chat after all when the roll over ends without one. The roll
-/// over's own words and the answer to a card always go through.
+/// over's own words and the answer to a card always go through. So does what was sent from a phone
+/// or said aloud: its answer goes back from the chat it was given to.
 pub(crate) fn holds(db: &helm_core::db::Database, chat: &str, sid: &str) -> bool {
     let Some(asked) = IN_FLIGHT.lock().unwrap().get(chat).map(|f| f.asked) else {
         return false;
@@ -418,7 +419,9 @@ pub(crate) fn holds(db: &helm_core::db::Database, chat: &str, sid: &str) -> bool
 /// Whether a message of this origin and kind waits; `asked` once the hand-off is asked for.
 fn waits(asked: bool, origin: SubmissionOrigin, kind: &str) -> bool {
     use SubmissionOrigin as O;
-    if kind == MessageKind::RollOver.as_str() || origin == O::Answer {
+    if kind == MessageKind::RollOver.as_str()
+        || matches!(origin, O::Answer | O::Telegram | O::Voice | O::Speaker)
+    {
         return false;
     }
     asked || from_the_user(origin.as_str()) || matches!(origin, O::Schedule | O::Page)
@@ -2697,6 +2700,56 @@ mod tests {
         echo(&sw, first["submissionId"].as_str().unwrap()).await;
         let then = sw.expect("prompt").await;
         assert_eq!(then["submissionId"], json!(later), "and is read there");
+    }
+
+    /// The old chat can still be at work when its successor starts, and is stopped then. What
+    /// waited for the successor stays ready to move there. A message from a phone never waits: its
+    /// answer goes back from the chat it was given to.
+    #[tokio::test(start_paused = true)]
+    async fn stopping_the_old_chat_keeps_what_waits_for_the_successor() {
+        use crate::runtime_tests::{ack, echo, harness};
+        let mut h = harness();
+        let chat = h.create().await;
+        let (sid, _) = h.send(&chat, "build the thing", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        let _slot = InFlight::take(&chat).unwrap();
+        let (later, _) = h.send(&chat, "Also check the phone app", "default").await;
+        assert!(w.no_command_for(Duration::from_secs(5)).await.is_none());
+        let phone = uuid::Uuid::new_v4().to_string();
+        crate::submit::host_send(
+            &h.rt,
+            crate::submit::HostSend {
+                chat_id: &chat,
+                submission_id: &phone,
+                text: "from the phone",
+                origin: SubmissionOrigin::Telegram,
+                page: None,
+                kind: None,
+                wait: None,
+            },
+        )
+        .unwrap();
+        let steer = w.expect("prompt").await;
+        assert_eq!(steer["submissionId"], json!(phone));
+        ack(&w, &steer).await;
+        echo(&w, &phone).await;
+        let (stopped, ()) = tokio::join!(
+            h.call("chat_stop_no_resend", json!({"chatId": chat})),
+            async {
+                let abort = w.expect("abort").await;
+                let state = json!({"state": "stopping", "cancelledSubmissionIds": []});
+                w.respond(&abort, state).await;
+                w.emit(json!({"type": "agent_settled", "outcome": "stopped"}))
+                    .await;
+            }
+        );
+        stopped.unwrap();
+        assert_eq!(h.state(&later), "saved");
     }
 
     /// A hand-off that does not come is asked for again. With still none, the one the chat filed

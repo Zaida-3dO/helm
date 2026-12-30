@@ -208,14 +208,33 @@ impl Actor {
         if self.archived || !resend {
             // An archived chat sends nothing, and neither does a stop that asked for none: what
             // Claude had not read reads "not sent", so the text can be taken back (after a
-            // restore, for an archived chat).
-            self.write(|t| {
-                t.execute(
-                    "UPDATE submissions SET state = 'uncertain'
-                     WHERE chat_id = ?1 AND state IN ('saved', 'accepted')",
-                    [&chat],
-                )
-            });
+            // restore, for an archived chat). What waits for a roll over is not part of it: that
+            // goes to the successor, or to this chat when there is none.
+            let ids: Vec<(String, String)> = self
+                .sh
+                .db
+                .snapshot(|t| {
+                    let mut st = t.prepare(
+                        "SELECT id, state FROM submissions
+                         WHERE chat_id = ?1 AND state IN ('saved', 'accepted')",
+                    )?;
+                    let rows = st.query_map([&chat], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    rows.collect::<rusqlite::Result<_>>()
+                })
+                .unwrap_or_default();
+            for (sid, state) in &ids {
+                let waits = !self.archived
+                    && state == "saved"
+                    && crate::rollover::holds(&self.sh.db, &chat, sid);
+                if !waits {
+                    self.write(|t| {
+                        t.execute(
+                            "UPDATE submissions SET state = 'uncertain' WHERE id = ?1",
+                            [sid],
+                        )
+                    });
+                }
+            }
             self.emit_pending();
             return;
         }
