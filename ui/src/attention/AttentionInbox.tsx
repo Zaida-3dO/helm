@@ -217,7 +217,9 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
     });
 
   const buttons: ReactNode[] = [];
-  if (answerHere && i && kind === 'question') {
+  // A question that takes several answers is ticked in the chat: one button here would send one.
+  const several = i?.multiSelect === true && options.length > 0;
+  if (answerHere && i && kind === 'question' && !several) {
     options.forEach((o, n) => {
       const id = `opt:${n}`;
       buttons.push(
@@ -269,7 +271,7 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
       </Button>,
     );
   }
-  if (!answerHere && (i || c) && !checking) {
+  if ((!answerHere || several) && (i || c) && !checking) {
     buttons.push(
       <Button key="open" small variant="secondary" data-testid="attention-review" onClick={() => onOpen(row.chatId)}>
         {kind === 'question' ? 'Answer in the chat' : 'Review in the chat'}

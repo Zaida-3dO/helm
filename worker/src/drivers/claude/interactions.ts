@@ -189,6 +189,7 @@ export class Interactions {
       step,
       steps: p.questions.length,
     };
+    if (q.multiSelect) ui.multiSelect = true;
     const prev = p.drafts[step] ?? p.answers[step];
     if (prev !== undefined) ui.prefill = prev;
     this.h.emit(ui as unknown as Json);

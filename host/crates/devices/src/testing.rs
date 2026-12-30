@@ -121,6 +121,7 @@ pub fn fake_interaction(
         options: options.map(|o| o.iter().map(|s| (*s).to_owned()).collect()),
         option_descriptions: None,
         allow_other: None,
+        multi_select: None,
         secret: None,
         step: None,
         steps: None,

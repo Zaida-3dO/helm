@@ -490,6 +490,7 @@ mod tests {
             options: (!options.is_empty()).then(|| options.iter().map(|o| o.to_string()).collect()),
             option_descriptions: None,
             allow_other: None,
+            multi_select: None,
             secret: None,
             step: None,
             steps: None,

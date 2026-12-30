@@ -120,6 +120,8 @@ export interface UiRequest {
   options?: string[];
   optionDescriptions?: string[];
   allowOther?: boolean;
+  /** More than one option may be picked; the answer is their labels joined with ", ". */
+  multiSelect?: boolean;
   secret?: boolean;
   step?: number;
   steps?: number;

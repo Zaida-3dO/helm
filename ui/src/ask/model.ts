@@ -125,6 +125,28 @@ export function moveIndex(key: string, current: number, count: number): number |
 }
 
 /** What choosing an option sends: a plan's approval is a confirmation; anything else its value. */
+/**
+ * A several-choice answer is one string: the picked options joined with ", ", then anything typed.
+ * This reads such a string back, longest option first so a label with a comma in it stays whole.
+ */
+export function pickedFrom(answer: string, options: readonly string[]): { picked: string[]; other: string } {
+  const byLength = [...options].sort((a, b) => b.length - a.length);
+  const picked: string[] = [];
+  let rest = answer;
+  for (;;) {
+    const hit = byLength.find((o) => !picked.includes(o) && (rest === o || rest.startsWith(`${o}, `)));
+    if (hit === undefined) break;
+    picked.push(hit);
+    rest = rest.slice(hit.length + 2);
+  }
+  return { picked, other: rest };
+}
+
+/** The picked options in the order they are listed, then the typed words; empty when there is neither. */
+export function joinPicked(picked: readonly string[], other: string, options: readonly string[]): string {
+  return [...options.filter((o) => picked.includes(o)), other.trim()].filter(Boolean).join(', ');
+}
+
 export function optionAnswer(kind: AskKind, option: string): InteractionAnswer {
   if (kind === 'plan') return { value: option, confirmed: option === 'Approve plan' };
   return { value: option };

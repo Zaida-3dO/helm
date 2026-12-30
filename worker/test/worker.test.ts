@@ -564,10 +564,12 @@ describe("interactions", () => {
       assert.equal(q1.step, 0);
       assert.equal(q1.steps, 2);
       assert.equal(q1.allowOther, true);
+      assert.equal(q1.multiSelect, undefined);
       // Every question can be read before any is answered; words left unsent are kept, not sent.
       s.host.send({ type: "extension_ui_response", id: q1.id, goto: 1, value: "Gre" });
       const peek = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 1);
       assert.equal(peek.prefill, undefined);
+      assert.equal(peek.multiSelect, true); // a question that takes several answers says so
       s.host.send({ type: "extension_ui_response", id: peek.id, value: "Small" });
       const again = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 0 && e.id !== q1.id);
       assert.equal(again.prefill, "Gre");

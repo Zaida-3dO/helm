@@ -751,6 +751,7 @@ mod tests {
             options: Some(vec!["Pay".into(), "Wait".into()]),
             option_descriptions: None,
             allow_other: Some(true),
+            multi_select: None,
             secret: Some(secret),
             step: None,
             steps: None,

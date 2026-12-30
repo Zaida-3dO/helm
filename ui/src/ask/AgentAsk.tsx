@@ -12,7 +12,7 @@ import { Markdown } from '../transcript/Markdown.tsx';
 import { Button } from '../ui/index.ts';
 import { AskFrame, AskOption, AskOther } from './AskFrame.tsx';
 import { inertLines } from './inert.ts';
-import { agentKind, defaultIndex, KEY_GUARD_MS, moveIndex, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended } from './model.ts';
+import { agentKind, defaultIndex, joinPicked, KEY_GUARD_MS, moveIndex, optionAnswer, pickedFrom, pickIndex, recommendedIndex, sameChoice, splitRecommended } from './model.ts';
 import type { AskBodyProps } from './Asks.tsx';
 import { useSettle } from './useSettle.ts';
 
@@ -67,7 +67,14 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
   // A secret is kept nowhere but in the open card, and only for its own step.
   const [secret, setSecret] = useState({ step, text: '' });
   const typed = i.secret ? (secret.step === step ? secret.text : undefined) : draft.other;
-  const other = typed ?? (i.prefill && !options.includes(i.prefill) ? i.prefill : '');
+  // Several choices: the options toggle, and one Send takes what is ticked with anything typed.
+  const multi = kind === 'question' && i.multiSelect === true && options.length > 0;
+  const before = multi ? pickedFrom(i.prefill ?? '', options) : null;
+  const other = typed ?? (before ? before.other : i.prefill && !options.includes(i.prefill) ? i.prefill : '');
+  const picked = draft.picked ?? before?.picked ?? [];
+  const toggle = (o: string) => setDraft({ picked: picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o] });
+  const given = multi ? joinPicked(picked, other, options) : other;
+  const sendGiven = () => answer({ value: given });
   const brief = i.gate?.state === 'escalated' ? i.gate.brief : undefined;
   const recommended = kind === 'question' ? recommendedIndex(options, brief?.recommendation) : null;
   const helmPick = brief && recommended !== null && sameChoice(options[recommended]!, brief.recommendation);
@@ -90,6 +97,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
     if (to === null && n === null) return;
     e.preventDefault();
     if (to !== null) buttons[to]!.focus();
+    else if (multi) toggle(options[n!]!);
     else answer(optionAnswer(kind, options[n!]!));
   };
 
@@ -110,7 +118,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
   const steps = i.steps ?? 1;
   const at = i.step ?? 0;
   const move = (name: string, to: number) => (
-    <Button variant="text" ref={settle.slot(name)} data-testid={`question-${name}`} disabled={!!lock} onClick={(e) => settle.counts(e, name) && answer({ goto: to, value: i.secret ? undefined : other || undefined })}>
+    <Button variant="text" ref={settle.slot(name)} data-testid={`question-${name}`} disabled={!!lock} onClick={(e) => settle.counts(e, name) && answer({ goto: to, value: i.secret ? undefined : given || undefined })}>
       {name === 'back' ? 'Previous' : 'Next'}
     </Button>
   );
@@ -137,9 +145,14 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
           <>
             {at > 0 && move('back', at - 1)}
             {i.allowOther ? (
-              <AskOther value={other} onChange={(v) => (i.secret ? setSecret({ step, text: v }) : setDraft({ other: v }))} onSend={() => answer({ value: other })} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
+              <AskOther value={other} onChange={(v) => (i.secret ? setSecret({ step, text: v }) : setDraft({ other: v }))} onSend={sendGiven} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
             ) : (
               <span className="grow" />
+            )}
+            {multi && !other.trim() && (
+              <Button variant="primary" ref={settle.slot('send')} data-testid="question-send" disabled={!!lock || picked.length === 0} onClick={(e) => settle.counts(e, 'send') && sendGiven()}>
+                Send
+              </Button>
             )}
             {at < steps - 1 && move('next', at + 1)}
             <Button variant="text" ref={settle.slot('skip')} data-testid="question-cancel" onClick={(e) => settle.counts(e, 'skip') && answer({ cancelled: true })}>
@@ -170,11 +183,13 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
           {lock}
         </div>
       )}
+      {multi && <div className="ask-message">Pick one or more.</div>}
       {kind === 'question' && options.length > 0 && (
         <div className="ask-options" role="group" aria-label="Choices">
           {options.map((o, n) => {
             const about = brief?.options.find((b) => sameChoice(b.label, o));
-            const yours = !brief && i.prefill === o;
+            const on = picked.includes(o);
+            const yours = !brief && !multi && i.prefill === o;
             return (
               <AskOption
                 key={o}
@@ -188,9 +203,11 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
                 data-testid={testId}
                 data-option={o}
                 data-autofocus={focusAt === n ? '' : undefined}
-                data-on={yours || n === recommended ? '' : undefined}
+                role={multi ? 'checkbox' : undefined}
+                aria-checked={multi ? on : undefined}
+                data-on={(multi ? on : yours || n === recommended) ? '' : undefined}
                 disabled={!!lock}
-                onClick={(e) => settle.counts(e, o) && answer(optionAnswer(kind, o))}
+                onClick={(e) => settle.counts(e, o) && (multi ? toggle(o) : answer(optionAnswer(kind, o)))}
               />
             );
           })}

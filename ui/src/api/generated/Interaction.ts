@@ -9,7 +9,11 @@ import type { InteractionMethod } from "./InteractionMethod";
  * `worker/PROTOCOL-NOTES.md` describes it) plus `chatId`. `id` is the request id answered through
  * `interaction_answer`. `step` is 0-based.
  */
-export type Interaction = { chatId: string, id: string, method: InteractionMethod, attention?: InteractionAttention, title?: string, header?: string, message?: string, context?: Array<InteractionContext>, options?: Array<string>, optionDescriptions?: Array<string>, allowOther?: boolean, secret?: boolean, step?: number, steps?: number, answer?: string, prefill?: string, 
+export type Interaction = { chatId: string, id: string, method: InteractionMethod, attention?: InteractionAttention, title?: string, header?: string, message?: string, context?: Array<InteractionContext>, options?: Array<string>, optionDescriptions?: Array<string>, allowOther?: boolean, 
+/**
+ * More than one option may be picked; the answer is their labels joined with ", ".
+ */
+multiSelect?: boolean, secret?: boolean, step?: number, steps?: number, answer?: string, prefill?: string, 
 /**
  * What the question gate has made of this card, while it checks it or once it has judged
  * it. Absent when no gate took it.

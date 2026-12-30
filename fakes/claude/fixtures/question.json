@@ -52,7 +52,7 @@
                     "label": "Large"
                   }
                 ],
-                "multiSelect": false
+                "multiSelect": true
               }
             ]
           },

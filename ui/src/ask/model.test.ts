@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConsentRequest } from '../api/consent.ts';
 import type { AskRow, ThreadState } from '../api/types.ts';
-import { asksBelow, askId, defaultIndex, expiredRequest, expiresIn, moveIndex, newerCards, openAsk, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
+import { asksBelow, askId, defaultIndex, expiredRequest, expiresIn, moveIndex, newerCards, openAsk, joinPicked, optionAnswer, pickedFrom, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
 
 test('a chat shows the cards of the chats that work under it, each chat once, and a late read undoes nothing', () => {
   const ask = (chatId: string, shownIn: string): AskRow => ({ chatId, shownIn, title: chatId.toUpperCase(), project: 'p', profileId: '', kind: 'approval', raised: true });
@@ -36,6 +36,21 @@ test('a plan answer confirms only Approve plan; other kinds send the value', () 
   assert.deepEqual(optionAnswer('plan', 'Keep planning'), { value: 'Keep planning', confirmed: false });
   assert.deepEqual(optionAnswer('approve', 'Allow once'), { value: 'Allow once' });
   assert.deepEqual(optionAnswer('question', 'Red'), { value: 'Red' });
+});
+
+test('several picks go as one answer and are read back as they were', () => {
+  const options = ['Red', 'Blue, dark', 'Blue'];
+  const rows: [string[], string, string][] = [
+    [['Blue', 'Red'], '', 'Red, Blue'],
+    [['Blue, dark'], 'and grey', 'Blue, dark, and grey'],
+    [[], 'none of these', 'none of these'],
+    [[], '', ''],
+  ];
+  for (const [picked, typed, sent] of rows) {
+    assert.equal(joinPicked(picked, typed, options), sent);
+    const back = pickedFrom(sent, options);
+    assert.deepEqual([back.picked.sort(), back.other], [[...picked].sort(), typed]);
+  }
 });
 
 test('a recommended tag is split off the label, and only a question focuses a default option', () => {

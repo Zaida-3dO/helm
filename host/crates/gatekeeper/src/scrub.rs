@@ -314,6 +314,7 @@ mod tests {
             options: Some(vec!["8080".into(), "9090".into()]),
             option_descriptions: None,
             allow_other: None,
+            multi_select: None,
             secret: None,
             step: None,
             steps: None,
