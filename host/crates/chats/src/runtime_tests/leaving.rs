@@ -838,6 +838,15 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
         ],
         "the notice carries the context reached, the size it rolls over at and the model's window"
     );
+    // It stands above the hand-off request it explains.
+    assert_eq!(
+        h.col(&format!(
+            "SELECT role FROM messages WHERE chat_id = '{chat}' \
+             AND (role = 'context' OR json_extract(details, '$.kind') = 'roll-over') \
+             ORDER BY timestamp, sequence, id"
+        )),
+        ["context", "user"]
+    );
 }
 
 /// The automatic trigger, one pass over every case that leaves a chat alone: the setting off,

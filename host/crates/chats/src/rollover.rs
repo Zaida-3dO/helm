@@ -768,7 +768,7 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             "There is nothing to hand over yet: this chat has no replies.",
         ));
     }
-    start(&rt, &ctx, &chat, target_model, target_effort)?;
+    start(&rt, &ctx, &chat, target_model, target_effort, None)?;
     Ok(json!({"started": true}))
 }
 
@@ -778,17 +778,23 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 /// validated. What the old chat or its children are told happens here, before the background
 /// part starts, so `started: true` means the notices are in. With no working children or helpers
 /// that includes the hand-off ask itself; with them it waits, and a failed ask travels
-/// as a `chat_roll_over_failed` event.
+/// as a `chat_roll_over_failed` event. `auto_tokens` is set when Helm starts it by itself: the
+/// context the chat reached, for the notice.
 fn start(
     rt: &Arc<ChatRuntime>,
     ctx: &OpCtx,
     chat: &ChatRecord,
     model: Option<String>,
     effort: Option<String>,
+    auto_tokens: Option<u64>,
 ) -> Result<(), ApiError> {
     let Some(mut in_flight) = InFlight::take(&chat.id) else {
         return Err(refuse("A roll over for this chat is already running."));
     };
+    // Before anything is asked, so the notice stands above the request it explains.
+    if let Some(n) = auto_tokens {
+        leave_notice(rt, &chat.id, n);
+    }
     let children = cascade_targets(rt, chat);
     let helpers = crate::windup::helpers(rt, &chat.id);
     let nothing_runs = children.is_empty() && helpers.is_empty();
@@ -836,6 +842,25 @@ fn start(
     });
     in_flight.disarm();
     Ok(())
+}
+
+/// The line an automatic roll over leaves in the old chat. It is one sentence; the numbers behind it
+/// ride in the row: the context reached, the size the chat rolls over at and the window its model
+/// holds, each left out when it is not known.
+fn leave_notice(rt: &ChatRuntime, chat_id: &str, tokens: u64) {
+    let text = crate::autoroll::note();
+    match crate::autoroll::size_of(&rt.sh, chat_id) {
+        Some(s) => rt.add_rollover_row(
+            chat_id,
+            &text,
+            crate::types::RollInfo {
+                tokens,
+                at: s.at,
+                window: crate::autoroll::model_window(&rt.sh, chat_id),
+            },
+        ),
+        None => rt.add_context_row(chat_id, ContextKind::Notice, &text),
+    }
 }
 
 /// The hand-off request as it went out.
@@ -1035,35 +1060,15 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
             }
             // Nor is there one when the agent ended the turn without writing text.
             _ => {
-                if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort) {
+                if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort, None) {
                     log::warn!("roll over of {chat_id}: {}", e.message);
                 }
             }
         }
         return;
     }
-    match start(&rt, &seam.ctx, &chat, None, None) {
-        Ok(()) => {
-            if let Some(n) = auto_tokens {
-                // The line on screen is one sentence; the numbers a reader hovers for ride in the
-                // row: the context reached, the size the roll over ran at, and the window its model
-                // holds. A size that says never still carries what it has, and the hover leaves
-                // that line out.
-                let roll =
-                    crate::autoroll::size_of(&rt.sh, chat_id).map(|s| crate::types::RollInfo {
-                        tokens: n,
-                        at: s.at,
-                        window: crate::autoroll::model_window(&rt.sh, chat_id),
-                    });
-                match roll {
-                    Some(roll) => rt.add_rollover_row(chat_id, &crate::autoroll::note(), roll),
-                    None => {
-                        rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note())
-                    }
-                }
-            }
-        }
-        Err(e) => log::warn!("auto roll over of {chat_id}: {}", e.message),
+    if let Err(e) = start(&rt, &seam.ctx, &chat, None, None, auto_tokens) {
+        log::warn!("auto roll over of {chat_id}: {}", e.message);
     }
 }
 
