@@ -560,6 +560,10 @@ fn chat_set_folder(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             ));
         }
     }
+    let ties = ctx.services.get::<crate::moving::Ties>();
+    if let Some(why) = ties.and_then(|t| t.0.keeps_folder(&a.chat_id)) {
+        return Err(ApiError::conflict(why));
+    }
     let db = ctx.services.need::<Database>()?;
     let project = db
         .write(|tx| {

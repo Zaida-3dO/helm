@@ -20,12 +20,12 @@
 
 use crate::mirror::{self, Mirror, MirrorSlot};
 use crate::wire::{
-    code, DeviceInfo, MoveLetGoArgs, MoveOp, MovePackArgs, MoveReadArgs, MoveTakeArgs, WireError,
-    MAX_CHUNK_BYTES,
+    code, DeviceInfo, MoveLandArgs, MoveLetGoArgs, MoveOp, MovePackArgs, MoveReadArgs,
+    MoveTakeArgs, WireError, MAX_CHUNK_BYTES,
 };
 use base64::Engine as _;
 use helm_chats::archive::Refusal;
-use helm_chats::moving::{self, Landing, Look, Parcel, Place};
+use helm_chats::moving::{self, Landing, Look, Parcel};
 use helm_chats::store::Boards;
 use helm_core::db::Database;
 use helm_core::privfs;
@@ -111,6 +111,9 @@ pub struct Land {
     pub was: String,
     pub same: bool,
     pub board: Option<String>,
+    /// What does not go along, a sentence each: schedules, and people without a profile there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<String>,
 }
 
 /// Kept beside a copy that is on its way in.
@@ -400,15 +403,36 @@ async fn plan(ctx: &OpCtx, mirror: &Mirror, chat_id: &str, to: &str) -> Result<P
     } else {
         ask_for(mirror, &from, "move_look", json!({ "chatId": chat_id })).await?
     };
-    if look.working {
-        return Err(moving::busy().into());
-    }
+    let args = land_args(&look);
     let land: Land = if to == me {
-        landing(ctx, &db, &look.place).map_err(api)?
+        landing(ctx, &db, &args).map_err(api)?
     } else {
-        ask_for(mirror, to, "move_land", json!({ "place": look.place })).await?
+        ask_for(mirror, to, "move_land", json!(args)).await?
     };
+    let land = with_schedules(land, &look);
     Ok(Plan { from, look, land })
+}
+
+fn land_args(look: &Look) -> MoveLandArgs {
+    MoveLandArgs {
+        place: look.place.clone(),
+        owners: look.owners.clone(),
+        shared_with: look.shared_with.clone(),
+    }
+}
+
+/// The schedules are counted on the PC that has the chat, where they stay.
+fn with_schedules(mut land: Land, look: &Look) -> Land {
+    match look.schedules {
+        0 => {}
+        1 => land
+            .left_behind
+            .push("1 schedule sends to this chat and stops when it moves.".to_owned()),
+        n => land.left_behind.push(format!(
+            "{n} schedules send to this chat and stop when it moves."
+        )),
+    }
+    land
 }
 
 fn api(e: WireError) -> ApiError {
@@ -521,20 +545,20 @@ pub async fn start(
             &act,
         )
         .await;
-    match asked {
+    let begun = match asked {
+        Ok(_) => true,
         // Unanswered, it may have begun: how it goes says so.
-        Ok(_) => {}
-        Err(e) if unanswered(&e) && e.code != code::OFFLINE => {}
+        Err(e) if unanswered(&e) && e.code != code::OFFLINE => false,
         Err(e) => {
             let e = words(&mirror, to, e);
             finish(ctx, &moves, &view.move_id, Err(e.message.clone()));
             return Err(e);
         }
-    }
+    };
     mirror
         .inner
         .handle
-        .spawn(follow(ctx.clone(), mirror.clone(), view.clone()));
+        .spawn(follow(ctx.clone(), mirror.clone(), view.clone(), begun));
     Ok(view)
 }
 
@@ -566,8 +590,9 @@ fn finish(ctx: &OpCtx, moves: &Moves, move_id: &str, how: Result<(), String>) {
     }
 }
 
-/// On the PC that asked: read how far the one taking the chat is, until it is over.
-async fn follow(ctx: OpCtx, mirror: Mirror, view: MoveView) {
+/// On the PC that asked: read how far the one taking the chat is, until it is over. `begun`: that
+/// PC has said it began; otherwise it may still be on its way there.
+async fn follow(ctx: OpCtx, mirror: Mirror, view: MoveView, mut begun: bool) {
     let Ok(moves) = moves(&ctx) else { return };
     let id = view.move_id;
     let went = || {
@@ -595,6 +620,7 @@ async fn follow(ctx: OpCtx, mirror: Mirror, view: MoveView) {
                 return finish(&ctx, &moves, &id, how);
             }
             Ok(there) => {
+                begun = true;
                 heard = tokio::time::Instant::now();
                 let mut changed = false;
                 let now = moves.update(&id, |m| {
@@ -605,6 +631,12 @@ async fn follow(ctx: OpCtx, mirror: Mirror, view: MoveView) {
                     emit(&ctx, &v);
                 }
             }
+            // It has not begun yet: it may be asking the PC that has the chat.
+            Err(e)
+                if e.code == code::NOT_FOUND
+                    && !begun
+                    && heard.elapsed() < COPY_PATIENCE
+                    && !went() => {}
             // That PC started again and knows nothing of it: finished and forgotten, or dropped.
             Err(e) if e.code == code::NOT_FOUND => {
                 let how = if went() || mirror.owner(&view.chat_id).as_ref() == Some(&view.to) {
@@ -639,8 +671,30 @@ async fn follow(ctx: OpCtx, mirror: Mirror, view: MoveView) {
 // ---------------------------------------------------------------------------------------------
 
 /// The folder a chat from another PC opens in here: one of the same name, else its board's, else
-/// the default board's.
-fn landing(ctx: &OpCtx, db: &Database, place: &Place) -> Result<Land, WireError> {
+/// the default board's. Refused when the chat's owner has no profile here.
+fn landing(ctx: &OpCtx, db: &Database, a: &MoveLandArgs) -> Result<Land, WireError> {
+    let place = &a.place;
+    let me = db
+        .snapshot(|tx| Ok::<_, rusqlite::Error>(crate::identity::self_name(tx)))
+        .map_err(sql)?
+        .unwrap_or_else(|| "that PC".to_owned());
+    let left_behind = db
+        .snapshot(|tx| {
+            for owner in &a.owners {
+                if let Err(r) = moving::owner_here(tx, owner, &me) {
+                    return Ok(Err(refusal(r)));
+                }
+            }
+            let unseen = a.shared_with.iter().filter(|p| !moving::is_here(tx, p));
+            let lines = unseen.map(|p| {
+                format!(
+                    "{} has no profile on {me} and will not see this chat there.",
+                    p.name
+                )
+            });
+            Ok::<_, rusqlite::Error>(Ok(lines.collect::<Vec<_>>()))
+        })
+        .map_err(sql)??;
     let boards = Boards::of(&ctx.services);
     let gate = ctx.services.get::<helm_chats::seams::ProjectGates>();
     let usable = |path: &Option<String>| path.as_ref().is_some_and(|p| Path::new(p).is_dir());
@@ -703,15 +757,11 @@ fn landing(ctx: &OpCtx, db: &Database, place: &Place) -> Result<Land, WireError>
                 was: place.folder_name.clone(),
                 same,
                 board: own.or(usual).map(|b| b.id),
+                left_behind,
             }))
         })
         .map_err(sql)?;
     found.ok_or_else(|| {
-        let me = db
-            .snapshot(|tx| Ok::<_, rusqlite::Error>(crate::identity::self_name(tx)))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "That PC".to_owned());
         WireError::new(
             code::REFUSED,
             format!(
@@ -768,10 +818,7 @@ async fn take(ctx: OpCtx, mirror: Mirror, mut record: Record) {
         };
         match settle(&ctx, &mirror, &moves, &dir, &mut record, &parcel).await {
             Ok(None) => return open(ctx, mirror, record, parcel).await,
-            Ok(Some(e)) if e.code == "changed" && left > 0 => {
-                record.asked = false;
-                drop_dir(&dir);
-            }
+            Ok(Some(e)) if e.code == "changed" && left > 0 => give_up(&dir, &mut record),
             Ok(Some(e)) if e.code == "changed" => {
                 break "The chat kept changing while it was copied. Move it when it is quiet."
                     .to_owned()
@@ -779,8 +826,20 @@ async fn take(ctx: OpCtx, mirror: Mirror, mut record: Record) {
             Ok(Some(e)) | Err(e) => break words(&mirror, &record.from, e).message,
         }
     };
-    drop_dir(&dir);
+    give_up(&dir, &mut record);
     finish(&ctx, &moves, &record.move_id, Err(refused));
+}
+
+/// The chat is still on the other PC, which has said so or was never asked: the copy goes. The
+/// record says it first, so a copy that cannot be deleted now is not taken up at the next start.
+fn give_up(dir: &Path, record: &mut Record) {
+    record.asked = false;
+    if dir.exists() {
+        if let Err(e) = save(dir, record) {
+            log::warn!("a moved chat's record was not updated: {}", e.message);
+        }
+    }
+    drop_dir(dir);
 }
 
 /// A request while the chat is still on the other PC: made again for a while when the line drops.
@@ -864,6 +923,18 @@ async fn copy(
     if parcel.chat_id != record.chat_id {
         return Err(not_copied("the other PC sent something unexpected"));
     }
+    // Asked before, but the chat or the profiles here may have changed since: once more while
+    // the other PC still has it.
+    let me = mirror.device_name(&mirror.inner.self_uid);
+    db_of(ctx)?
+        .snapshot(|tx| {
+            let mut owners = parcel.chats.iter().map(|c| &c.owner);
+            Ok::<_, rusqlite::Error>(
+                owners.try_for_each(|o| moving::owner_here(tx, o, &me).map(|_| ())),
+            )
+        })
+        .map_err(sql)?
+        .map_err(refusal)?;
 
     drop_dir(dir);
     privfs::create_private_dir_all(dir).map_err(not_copied)?;
@@ -1005,14 +1076,19 @@ fn unpack(
     record: &Record,
     parcel: &Parcel,
 ) -> Result<Vec<String>, WireError> {
-    let device = db
-        .snapshot(|tx| Ok::<_, rusqlite::Error>(crate::identity::self_uid(tx)))
-        .map_err(sql)?
-        .unwrap_or_default();
+    let (device, name) = db
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>((
+                crate::identity::self_uid(tx).unwrap_or_default(),
+                crate::identity::self_name(tx).unwrap_or_else(|| "this PC".to_owned()),
+            ))
+        })
+        .map_err(sql)?;
     let to = Landing {
         cwd: record.land.folder.clone(),
         board: record.land.board.clone(),
         device,
+        name,
         from_name: record.from_name.clone(),
     };
     let revision = ctx
@@ -1105,7 +1181,7 @@ async fn carry_on(ctx: OpCtx, mirror: Mirror, dir: PathBuf, mut record: Record, 
         Ok(None) => return open(ctx, mirror, record, parcel).await,
         Ok(Some(e)) => {
             // It still has the chat.
-            drop_dir(&dir);
+            give_up(&dir, &mut record);
             e
         }
         Err(e) => e,
@@ -1130,7 +1206,7 @@ pub async fn step(
         MoveOp::Look(a) => {
             answer(&moving::look(&ctx, &*db_of(&ctx)?, &a.chat_id).map_err(refusal)?)
         }
-        MoveOp::Land(a) => answer(&landing(&ctx, &*db_of(&ctx)?, &a.place)?),
+        MoveOp::Land(a) => answer(&landing(&ctx, &*db_of(&ctx)?, &a)?),
         MoveOp::Progress(a) => answer(
             &moves
                 .get(&a.move_id)
@@ -1181,7 +1257,7 @@ async fn taken(
         // In words here: the code alone would be read as being about this PC.
         .map_err(|e| WireError::new(code::REFUSED, words(&mirror, &a.device, e).message))?;
     let look: Look = serde_json::from_value(look).map_err(not_copied)?;
-    let land = landing(ctx, &*db_of(ctx)?, &look.place)?;
+    let land = with_schedules(landing(ctx, &*db_of(ctx)?, &land_args(&look))?, &look);
     let view = MoveView {
         move_id: a.move_id,
         chat_id: a.chat_id,
@@ -1221,12 +1297,10 @@ async fn pack(
     let ctx = ctx.clone();
     blocking(move || {
         let (db, root) = (db_of(&ctx)?, root_of(&ctx)?);
+        // The asking PC has looked, but it is this one that must not let the wrong chat out.
+        moving::look(&ctx, &db, &a.chat_id).map_err(refusal)?;
         let (parcel, paths) =
             moving::pack(&db, &root, moves.claude.as_deref(), &a.chat_id).map_err(refusal)?;
-        let chats: Vec<String> = parcel.marks().into_iter().map(|m| m.chat_id).collect();
-        if moving::holds_work(&ctx, &chats) {
-            return Err(refusal(moving::busy()));
-        }
         let raw = serde_json::to_vec(&parcel).map_err(not_copied)?;
         let bytes = raw.len();
         let sizes = parcel.files.iter().map(|f| f.bytes);
