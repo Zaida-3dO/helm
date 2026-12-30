@@ -372,6 +372,17 @@ test("the end-of-turn check sends a failing turn back once, then flags it", asyn
   // Another hook's block is not this check's: it still sends the turn back once.
   const after = (await decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit, { blocked: false })) as { decision?: string };
   assert.equal(after.decision, "block");
+  // A local chat passes stuck work up: the second failure asks Claude, once per command.
+  const asked = new Set<string>();
+  const again = () => decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit, { asked }) as Promise<{ decision?: string; reason?: string }>;
+  const passed = await again();
+  assert.equal(passed.decision, "block");
+  for (const want of ['app_create_chat with model "sonnet"', 'effort "medium"', `node ${fail}`, "the marker line", "app_send_message"]) {
+    assert.ok(passed.reason?.includes(want), `${want}: ${passed.reason}`);
+  }
+  assert.equal(notices.length, 1, "asking is not yet a failed job");
+  assert.deepEqual(await again(), {}, "the same check is never asked about twice");
+  assert.equal(notices.length, 2);
   // A passing check that leaves a program holding the output is still a pass.
   const leaves = path.join(dir, "leaves.mjs");
   fs.writeFileSync(leaves, "import { spawn } from 'node:child_process';\nspawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: 'inherit', detached: true }).unref();\n");

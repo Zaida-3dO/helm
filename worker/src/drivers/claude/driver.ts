@@ -270,6 +270,8 @@ export class ClaudeDriver implements Driver {
   private stopEndCheck: EndCheckStop | undefined;
   /** The command of the check that has sent the running turn back once. */
   private endCheckBlocked: string | undefined;
+  /** The checks a local chat has been told to ask Claude about. */
+  private readonly endCheckAsked = new Set<string>();
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -990,7 +992,7 @@ export class ClaudeDriver implements Driver {
           if (stopped || !command) return {};
           // The question's time comes off the check's, so the two stay inside the hook's window.
           const limitMs = CHECK_TIMEOUT_MS - (Date.now() - asked);
-          const r = await decideEndCheck(input, command, this.launch.cwd, notice, { limitMs, blocked: this.endCheckBlocked === command, running: (stop) => (this.stopEndCheck = own = stop) });
+          const r = await decideEndCheck(input, command, this.launch.cwd, notice, { limitMs, blocked: this.endCheckBlocked === command, asked: this.isLocal ? this.endCheckAsked : undefined, running: (stop) => (this.stopEndCheck = own = stop) });
           if ((r as { decision?: string }).decision === "block") this.endCheckBlocked = command;
           return r;
         })

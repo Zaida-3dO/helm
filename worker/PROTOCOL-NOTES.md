@@ -654,6 +654,11 @@ its output):
 - failure on a stop that follows a block (`stop_hook_active`): answered `{}`, and a `notice`
   says the check failed twice and the job is not proven. The cap is one block per chain, as in
   the startup hook: a job that cannot pass its check is flagged, not looped on.
+- in a chat on a local model, the first such second failure of a command (per worker) blocks
+  once more instead: the reason tells the chat to put one short question to a Claude chat
+  (`app_create_chat`, model `sonnet`, effort `medium`, the command, its output and what was
+  tried, answered with `app_send_message`), end its turn and apply the answer when it arrives.
+  Every later failure of that command goes to the notice.
 
 The command runs with the worker's own privileges in the chat's folder, declared by whoever
 made or updated the chat; only its output ever reaches the reason or the notice, never the
