@@ -20,7 +20,7 @@ function node(id: string, over: Partial<ProjectNode> = {}): ProjectNode {
     parentId: null,
     parentSource: null,
     description: null,
-    startupInstructions: null, startupFiles: [], startupServers: [],
+    defaultDevice: null, startupInstructions: null, startupFiles: [], startupServers: [],
     icon: null,
     colour: null,
     pinned: false,
@@ -514,6 +514,55 @@ test('a new chat starts on the PC picked for new chats, in the same project ther
   assert.equal(h.ctl.device?.uid, 'lap');
   h.ctl.setDefaultDevice(null);
   assert.equal(h.ctl.device, null);
+});
+
+test("a project's default device goes before the usual PC, and a new chat falls back here when it cannot take it", () => {
+  const pc = (uid: string, online = true) => ({ uid, name: uid, person: null, online, lastSeenAt: null, run: true, isSelf: uid === 'desk' });
+  const list = (lapOn = true) => ({ self: 'desk', devices: [pc('desk'), pc('lap', lapOn), pc('studio')] });
+  const usual = { uid: 'studio', name: 'studio' };
+  const h = harness();
+  h.ctl.setProjects([node('f1', { path: 'C:/w/one', defaultDevice: 'lap' }), node('f2', { path: 'C:/w/two', defaultDevice: 'desk' }), node('f3', { path: 'C:/w/three' })]);
+  h.ctl.setDefaultDevice(usual);
+  // Asked for before the PC list is read: the project's device is taken once it is.
+  h.ctl.show({ projectId: 'f1' });
+  h.ctl.setDevices(list());
+  assert.equal(h.ctl.device?.uid, 'lap');
+  h.ctl.setDeviceProjects([{ id: 'l-f1', name: 'One', colour: null, kind: 'folder', path: 'D:/one', shownId: 'f1' }]);
+  assert.deepEqual([h.ctl.remoteProjectId, h.ctl.deviceNote()], ['l-f1', null]);
+  h.ctl.leave();
+  // [the project, whether its device is on, where the page lands, what the note says]
+  for (const [id, on, uid, note] of [
+    ['f2', true, null, null],
+    ['f3', true, 'studio', null],
+    ['f1', false, null, /lap.*cannot be reached.*this PC/],
+    ['f1', true, 'lap', null],
+  ] as const) {
+    h.ctl.setDevices(list(on));
+    h.ctl.show({ projectId: id });
+    assert.equal(h.ctl.device?.uid ?? null, uid, id);
+    if (note) assert.match(h.ctl.deviceNote()!, note);
+    else assert.equal(h.ctl.deviceNote(), null, id);
+    h.ctl.leave();
+  }
+  // A device that lacks the project: this PC, said, and not tried again while the page is open.
+  h.ctl.setDevices(list());
+  h.ctl.show({ projectId: 'f1' });
+  h.ctl.setDeviceProjects([{ id: 'x', name: 'Other', colour: null, kind: 'folder', path: 'D:/x', shownId: 'x' }]);
+  h.ctl.setDevices(list());
+  assert.deepEqual([h.ctl.device?.uid ?? null, h.ctl.draft!.projectId], [null, 'f1']);
+  assert.match(h.ctl.deviceNote()!, /does not have this project/);
+  // A PC picked by hand stays, and picking a project brings its device.
+  h.ctl.pickDevice(usual);
+  assert.deepEqual([h.ctl.device?.uid, h.ctl.deviceNote()], ['studio', null]);
+  h.ctl.leave();
+  h.ctl.show({ projectId: 'f3' });
+  h.ctl.pickDevice(null);
+  h.ctl.pickProject('f1');
+  assert.equal(h.ctl.device?.uid ?? null, null);
+  h.ctl.leave();
+  h.ctl.show({ projectId: 'f2' });
+  h.ctl.pickProject('f1');
+  assert.equal(h.ctl.device?.uid, 'lap');
 });
 
 test('without any folder the send is refused and nothing is created', async () => {

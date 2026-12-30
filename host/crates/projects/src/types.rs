@@ -103,6 +103,10 @@ pub struct ProjectNode {
     /// server available, as for a project that names none.
     #[serde(default)]
     pub startup_servers: Vec<String>,
+    /// The id of the device this project's new chats start on; `null` leaves that to the person's
+    /// own setting. Kept on this install, like the project's other details.
+    #[serde(default)]
+    pub default_device: Option<String>,
     /// A named colour or `#rrggbb`, lowercase.
     pub colour: Option<String>,
     pub pinned: bool,
@@ -347,6 +351,10 @@ pub struct ProjectUpdateArgs {
     #[serde(default, deserialize_with = "double_option")]
     #[ts(optional, type = "string | null")]
     pub startup_instructions: Option<Option<String>>,
+    /// The device new chats in the project start on, by its id; `null` or blank clears.
+    #[serde(default, deserialize_with = "double_option")]
+    #[ts(optional, type = "string | null")]
+    pub default_device: Option<Option<String>>,
     /// Replaces the context files; an empty list clears them.
     #[serde(default)]
     #[ts(optional)]

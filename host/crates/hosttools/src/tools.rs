@@ -40,6 +40,7 @@ fn project_summary(p: &Value, all: &[Value]) -> Value {
         "kind": p["kind"],
         "path": p["path"],
         "primaryFolder": primary_path,
+        "defaultDevice": p["defaultDevice"],
         "description": p["description"]
             .as_str()
             .filter(|d| !d.trim().is_empty())
@@ -151,6 +152,29 @@ async fn create_project(ctx: ToolCtx, a: Value) -> ToolResult {
     Ok(project_summary(&p, &[]))
 }
 
+/// The id of the computer `want` names (by its name, ignoring case, or by the id itself).
+async fn device_uid(ctx: &ToolCtx, want: &str) -> Result<Value, ToolError> {
+    let list = ctx.op("devices_list", json!({})).await?;
+    let all = list["devices"].as_array().cloned().unwrap_or_default();
+    let named = |d: &&Value| {
+        d["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(want))
+    };
+    let mut hits = all.iter().filter(|d| d["uid"] == want);
+    let hit = hits.next().or_else(|| {
+        let mut by_name = all.iter().filter(named);
+        by_name.next().filter(|_| by_name.next().is_none())
+    });
+    hit.map(|d| d["uid"].clone()).ok_or_else(|| {
+        let names: Vec<&str> = all.iter().filter_map(|d| d["name"].as_str()).collect();
+        ToolError::refused(format!(
+            "No one computer is called that. defaultDevice is one of: {}; or none.",
+            names.join(", ")
+        ))
+    })
+}
+
 async fn update_project(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = a
         .get("projectId")
@@ -177,6 +201,20 @@ async fn update_project(ctx: ToolCtx, a: Value) -> ToolResult {
             ));
         }
         upd["startupInstructions"] = v.clone();
+        any = true;
+    }
+    // The computer its new chats start on, by name or id; "none" leaves that to each person.
+    if let Some(v) = a.get("defaultDevice") {
+        let want = v
+            .as_str()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .ok_or_else(|| ToolError::refused("defaultDevice is a computer's name, or none."))?;
+        upd["defaultDevice"] = if want.eq_ignore_ascii_case("none") {
+            Value::Null
+        } else {
+            device_uid(&ctx, want).await?
+        };
         any = true;
     }
     // Where it sits: before a sibling (null: last), and which project it nests under (null: top).
@@ -462,7 +500,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     .async_tool(
         ToolSpec::write(
             "app_update_project",
-            format!("Rename, pin or unpin, recolour (a palette name, #rrggbb or none), describe it in one line (description, at most 200 characters; none clears), give it an icon (an emoji, a library icon as lib:<name>, or none), archive or restore a project, or set a board's folder (primaryFolder: an absolute folder where the board's new chats start; it is added as a folder project when Helm has none over it). Archiving archives its chats; working ones are stopped in the background.{EXPLICIT}"),
+            format!("Rename, pin or unpin, recolour (a palette name, #rrggbb or none), describe it in one line (description, at most 200 characters; none clears), give it an icon (an emoji, a library icon as lib:<name>, or none), archive or restore a project, choose the computer its new chats start on (defaultDevice), or set a board's folder (primaryFolder: an absolute folder where the board's new chats start; it is added as a folder project when Helm has none over it). Archiving archives its chats; working ones are stopped in the background.{EXPLICIT}"),
             obj(
                 json!({
                     "projectId": {"type": "string"},
@@ -472,6 +510,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "description": {"type": "string", "maxLength": 200, "description": "One plain line telling chats and people what the project is for; none clears."},
                     "icon": {"type": "string", "maxLength": 128, "description": "An emoji, lib:<name> or none."},
                     "archived": {"type": "boolean"},
+                    "defaultDevice": {"type": "string", "maxLength": 128, "description": "The name of the computer new chats in the project start on; none leaves it to each person's own setting."},
                     "primaryFolder": {"type": "string", "maxLength": 4096, "description": "For a board: the absolute folder its new chats start in."},
                     "path": {"type": "string", "maxLength": 4096, "description": "For a folder project: the absolute folder it is; every chat in it must be idle."},
                     "beforeProjectId": {"type": ["string", "null"], "description": "Put the project before this sibling; null puts it last."},
@@ -608,6 +647,7 @@ mod tests {
                         Ok(json!({"id": "p3", "kind": "folder", "path": args["path"]}))
                     }
                     "project_update" | "project_archive" => Ok(json!({})),
+                    "devices_list" => Ok(json!({"devices": [{"uid": "lap", "name": "Laptop"}]})),
                     _ => Err(helm_ipc::ApiError::bad_args("no")),
                 }
             })
@@ -760,6 +800,17 @@ mod tests {
                 Some(("startupInstructions", Value::Null)),
                 "",
             ),
+            (
+                json!({"defaultDevice": "laptop"}),
+                Some(("defaultDevice", json!("lap"))),
+                "",
+            ),
+            (
+                json!({"defaultDevice": "none"}),
+                Some(("defaultDevice", Value::Null)),
+                "",
+            ),
+            (json!({"defaultDevice": "Toaster"}), None, "Laptop"),
             (json!({"startupInstructions": 3}), None, "text, or null"),
             (json!({"startupFiles": [1]}), None, "list of text"),
             (json!({"parentId": 3}), None, "project's id"),

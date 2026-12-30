@@ -39,7 +39,7 @@ export function projectsFakeOps(opts: { seedBoard?: boolean } = { seedBoard: tru
     parentId: null,
     parentSource: null,
     description: null,
-    startupInstructions: null, startupFiles: [], startupServers: [],
+    defaultDevice: null, startupInstructions: null, startupFiles: [], startupServers: [],
     icon: null,
     colour: null,
     pinned: false,
@@ -171,6 +171,7 @@ export function projectsFakeOps(opts: { seedBoard?: boolean } = { seedBoard: tru
         if ('icon' in args) next.icon = (args.icon as string) ?? null;
         if ('colour' in args) next.colour = (args.colour as string) ?? null;
         if ('description' in args) next.description = typeof args.description === 'string' ? args.description : null;
+        if ('defaultDevice' in args) next.defaultDevice = typeof args.defaultDevice === 'string' && args.defaultDevice !== '' ? args.defaultDevice : null;
         if ('startupInstructions' in args) next.startupInstructions = typeof args.startupInstructions === 'string' && args.startupInstructions !== '' ? args.startupInstructions : null;
         if (Array.isArray(args.startupFiles)) next.startupFiles = args.startupFiles.filter((f): f is string => typeof f === 'string');
         if (Array.isArray(args.startupServers)) next.startupServers = args.startupServers.filter((f): f is string => typeof f === 'string');

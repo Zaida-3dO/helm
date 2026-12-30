@@ -14,6 +14,10 @@ description?: string | null,
  */
 startupInstructions?: string | null, 
 /**
+ * The device new chats in the project start on, by its id; `null` or blank clears.
+ */
+defaultDevice?: string | null, 
+/**
  * Replaces the context files; an empty list clears them.
  */
 startupFiles?: Array<string>, 

@@ -12,7 +12,8 @@ import type { ProjectNode, SidebarRow } from '../api/projects.ts';
 import type { ChatRecord, LocalModelInfo, SendAction, Submission } from '../api/types.ts';
 import { previewPick, type SourceModels } from '../settings/localmodels/model.ts';
 import { appendBlock, withItemContext } from '../tasks/context.ts';
-import { deviceOps, type RemoteProject } from '../devices/api.ts';
+import { deviceOps, type DevicesList, type RemoteProject } from '../devices/api.ts';
+import { deviceState } from '../devices/state.ts';
 import { discardUntouched } from './api.ts';
 import { NO_DEFAULT_BOARD, type DefaultBoardState } from './boards.ts';
 import { boardFor, folderProjectFor, isOpenBoard, needsFolder, pushRecent, readRecents, resolveFolder, samePath, type ResolvedFolder } from './places.ts';
@@ -145,6 +146,12 @@ export class NewChatController {
   /** The device the chat will run on, when it is not this PC. */
   device: NewChatDevice | null = null;
   private defaultDevice: NewChatDevice | null = null;
+  /** The household's PCs, once the list is read: a project's device is looked up in it. */
+  private pcs: DevicesList | null = null;
+  /** The project the page was asked for; null for a folder, undefined to go by `board()`. */
+  private asked: string | null | undefined;
+  /** A project's device that turned out not to have it, as "uid project". */
+  private lacking: string | null = null;
   /** The person (or whoever opened the page) named the PC, so the default no longer moves it. */
   private devicePicked = false;
   /** The project to start in on `device`, by the id shown here, until that PC's list is read. */
@@ -210,6 +217,7 @@ export class NewChatController {
   setProjects(list: ProjectNode[]): void {
     this.projects = list;
     this.projectsLoaded = true;
+    this.followProject();
     this.changed();
   }
 
@@ -225,7 +233,65 @@ export class NewChatController {
    */
   setDefaultDevice(d: NewChatDevice | null): void {
     this.defaultDevice = d;
-    if (this.open && !this.devicePicked && this.untouched()) this.aim(d);
+    if (!this.open || this.devicePicked || !this.untouched()) return;
+    const own = this.projectChoice();
+    if (own) this.follow(own.device);
+    else this.aim(d);
+  }
+
+  /** The household's PCs changed: a page nobody has touched goes where its project says. */
+  setDevices(list: DevicesList | null): void {
+    this.pcs = list;
+    this.followProject();
+    this.changed();
+  }
+
+  /**
+   * Where the project's own default device puts a new chat: that PC, or this one (`device` null)
+   * with a `note` when that PC cannot take it. Null when the project names none.
+   */
+  private projectChoice(): { device: NewChatDevice | null; note: string | null } | null {
+    const id = this.asked === undefined ? this.board() : this.asked;
+    const find = (x: string | null) => this.projects.find((p) => p.id === x);
+    const uid = id ? (find(id)?.defaultDevice ?? find(boardFor(id, this.projects))?.defaultDevice) : null;
+    if (!uid || !this.pcs) return null;
+    if (uid === this.pcs.self) return { device: null, note: null };
+    const pc = this.pcs.devices.find((d) => d.uid === uid);
+    const here = (why: string) => ({ device: null, note: `${why}, so this chat starts on this PC.` });
+    if (!pc) return here('This project’s device has left the household');
+    if (deviceState(pc) !== 'live') return here(`${pc.name}, this project’s device, ${pc.online && !pc.run ? 'does not run chats for other PCs' : 'cannot be reached'}`);
+    if (this.lacking === `${uid} ${id}`) return here(`${pc.name}, this project’s device, does not have this project`);
+    return { device: { uid: pc.uid, name: pc.name }, note: null };
+  }
+
+  /** What to tell the person when the project's device could not be used. */
+  deviceNote(): string | null {
+    return this.device || this.devicePicked ? null : (this.projectChoice()?.note ?? null);
+  }
+
+  /** Aim at a project's device (or back here), wanting the same project over there. */
+  private follow(d: NewChatDevice | null): void {
+    this.orHere = true;
+    this.aim(d);
+    if (d && this.asked) this.want = boardFor(this.asked, this.projects) ?? this.asked;
+  }
+
+  private followProject(): void {
+    if (!this.open || this.devicePicked || !this.untouched()) return;
+    const own = this.projectChoice();
+    if (own) this.follow(own.device);
+  }
+
+  /** The person picked a project on this PC: its default device comes with it. */
+  pickProject(id: string): void {
+    const before = this.projectChoice();
+    this.asked = id;
+    this.move(id);
+    if (this.devicePicked) return;
+    const own = this.projectChoice();
+    if (!own && !before) return;
+    this.follow(own ? own.device : this.defaultDevice);
+    this.changed();
   }
 
   /** The person picked the PC the chat will run on; the project stays when that PC has it. */
@@ -273,7 +339,7 @@ export class NewChatController {
     if (!this.deviceProjects.some((p) => p.id === this.remoteProjectId)) {
       const wanted = this.deviceProjects.find((p) => p.shownId === this.want || p.id === this.want);
       // A project asked for by name decides: one the usual PC does not have starts here.
-      if (!wanted && this.orHere && this.want !== null) return this.aim(null);
+      if (!wanted && this.orHere && this.want !== null) return this.startHere(dev.uid, this.want);
       let last: string | null = null;
       try {
         last = this.env?.storage.getItem(REMOTE_PROJECT_KEY + dev.uid) ?? null;
@@ -283,6 +349,15 @@ export class NewChatController {
       this.remoteProjectId = (wanted ?? this.deviceProjects.find((p) => p.id === last) ?? this.deviceProjects[0])?.id ?? null;
     }
     this.changed();
+  }
+
+  /** `uid` does not have the project asked for: start in it on this PC. */
+  private startHere(uid: string, wanted: string): void {
+    const id = this.asked === undefined ? this.board() : this.asked;
+    this.lacking = `${uid} ${id ?? wanted}`;
+    this.aim(null);
+    const here = boardFor(wanted, this.projects) ?? wanted;
+    if (this.projects.some((p) => p.id === here)) this.move(here);
   }
 
   pickRemoteProject(id: string): void {
@@ -352,11 +427,15 @@ export class NewChatController {
     if (follow && from) this.followBoardOf(env, from, this.draft);
     // Which PC: the one named, else this one for a folder (it is a folder here), else the usual one
     // unless a PC was picked for a draft that still waits.
+    // A project that names a device goes before the usual PC.
     const usual = opts.folder === undefined ? this.defaultDevice : null;
     if (opts.device || explicit || this.untouched()) {
       this.devicePicked = !!opts.device;
-      this.orHere = opts.projectId !== undefined && !opts.device;
-      this.aim(opts.device ?? usual);
+      this.asked = opts.projectId ?? (opts.folder !== undefined ? null : undefined);
+      this.lacking = null;
+      const own = opts.device ? null : this.projectChoice();
+      this.orHere = !opts.device && (opts.projectId !== undefined || !!own?.device);
+      this.aim(opts.device ?? (own ? own.device : usual));
     }
     if (explicit && this.device) {
       this.remoteProjectId = null;
@@ -473,6 +552,7 @@ export class NewChatController {
           this.remoteProjectId = null;
           if (this.deviceProjects.length > 0) this.setDeviceProjects(this.deviceProjects);
         }
+        this.followProject();
         this.changed();
         this.announce();
       })

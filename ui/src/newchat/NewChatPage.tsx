@@ -89,6 +89,9 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
   useEffect(() => {
     newChat.setDefaultDevice(usual && usualUid ? { uid: usual.uid, name: usual.name } : null);
   }, [usualUid, usual?.name]);
+  useEffect(() => {
+    newChat.setDevices(devices.list);
+  }, [devices.list]);
   useSyncExternalStore(newChat.subscribe, newChat.getVersion);
   // Another PC brings its own projects: what this PC last heard of them, kept current.
   const deviceUid = newChat.device?.uid ?? null;
@@ -210,7 +213,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
   };
   const onPick = (v: string, query: string) => {
     if (v === NEW_PROJECT) newChat.newProject({ title: query });
-    else newChat.move(v);
+    else newChat.pickProject(v);
   };
 
   const browse = async () => {
@@ -285,7 +288,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
   };
   // What stands between the person and a first message, in words; nothing when all is well.
   const note = !device
-    ? null
+    ? newChat.deviceNote()
     : hostState?.text
       ? newChatBlocked(hostState)
       : newChat.deviceProjects.length === 0

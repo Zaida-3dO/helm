@@ -20,6 +20,23 @@ export function newChatDevice(list: DevicesList | null, pcs: Readonly<Record<str
   return otherDevices(list).find((d) => d.uid === uid) ?? null;
 }
 
+/** The PC a project's new chats start on, when it names one that is still in the household. */
+export function projectPc(list: DevicesList | null, project: Pick<ProjectNode, 'defaultDevice'> | undefined): DeviceInfo | null {
+  return list?.devices.find((d) => d.uid === project?.defaultDevice) ?? null;
+}
+
+/**
+ * The PC a chat's row should name; null for no mark. `host` is the other PC that runs it, or null
+ * for this one. Under a project with a default device only a chat that runs somewhere else is
+ * marked; without one, a chat that runs on another PC is.
+ */
+export function chatPcMark(list: DevicesList | null, project: Pick<ProjectNode, 'defaultDevice'> | undefined, host: string | null): string | null {
+  const usual = projectPc(list, project)?.uid;
+  if (usual === undefined) return host;
+  const runs = host ?? list!.self;
+  return runs === usual ? null : runs;
+}
+
 /** This PC first, then the others A to Z. */
 export function menuOrder(list: DevicesList): DeviceInfo[] {
   return [...list.devices.filter((d) => d.uid === list.self), ...otherDevices(list)];
@@ -46,6 +63,7 @@ export function remoteProject(p: RemoteProject, chatCount: number, createdAt = 0
     parentId: null,
     parentSource: null,
     description: null,
+    defaultDevice: null,
     startupInstructions: null, startupFiles: [], startupServers: [],
     icon: null,
     colour: p.colour,

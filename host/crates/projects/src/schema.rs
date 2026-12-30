@@ -4,7 +4,7 @@
 //!
 //! | Table | Holds |
 //! |---|---|
-//! | `project_local` | per project, local-only state: pin (and the profile it belongs to), position, collapse, icon (and the uploaded picture), description, startup instructions, archive, closed, a board project's local rename and whether the board has it yet, primary folder, CAS revision |
+//! | `project_local` | per project, local-only state: pin (and the profile it belongs to), position, collapse, icon (and the uploaded picture), description, startup instructions, the device its new chats start on, archive, closed, a board project's local rename and whether the board has it yet, primary folder, CAS revision |
 //! | `project_parents` | local nesting: one parent per project, `source` board or local |
 //! | `chat_groups` | the group a chat is shown under when it is not its folder project |
 //! | `project_archive_members` | exactly which chats a project archive archived, so restore brings back only those |
@@ -34,6 +34,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .one_time("projects-startup-instructions", add_startup_instructions)
         .one_time("projects-startup-set", add_startup_set)
         .one_time("projects-pins-table", pins_table)
+        .one_time("projects-default-device", add_default_device)
         .initializer("projects-startup", crate::startup::init)
         .initializer("projects-repositories", crate::repos::init);
 }
@@ -55,7 +56,8 @@ fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              startup_files              TEXT,
              startup_servers            TEXT,
              icon_image                 BLOB,
-             title_pending              INTEGER NOT NULL DEFAULT 0
+             title_pending              INTEGER NOT NULL DEFAULT 0,
+             default_device             TEXT
          );
          CREATE TABLE IF NOT EXISTS project_pins (
              project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -222,6 +224,20 @@ fn add_startup_set(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 "ALTER TABLE project_local ADD COLUMN {column} TEXT"
             ))?;
         }
+    }
+    Ok(())
+}
+
+/// The device a project's new chats start on arrived after the table did: a profile made before
+/// it gets the column here. A new profile already has it from `init`.
+fn add_default_device(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let present: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_local') WHERE name = 'default_device')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !present {
+        tx.execute_batch("ALTER TABLE project_local ADD COLUMN default_device TEXT")?;
     }
     Ok(())
 }

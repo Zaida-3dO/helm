@@ -5,7 +5,7 @@ import { EventBus } from '../api/events.ts';
 import { chat } from '../dev/fixtures.ts';
 import type { ChatMove, DeviceChats, DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
 import { buildList } from '../sidebar/model.ts';
-import { menuOrder, newChatDevice, otherDevices, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, shownRemoteGroups, stateText } from './model.ts';
+import { chatPcMark, menuOrder, newChatDevice, projectPc, otherDevices, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, shownRemoteGroups, stateText } from './model.ts';
 import type { SidebarRow } from '../api/projects.ts';
 import { chatMenuItems } from '../sidebar/menus.ts';
 import { landingText, MovesStore, moveText } from './moves.ts';
@@ -45,6 +45,26 @@ test('the PCs in order, how each reads in a picker, and where new chats start', 
   const pcs = { p1: 'lap', p2: 'gone', p3: 'me' };
   assert.deepEqual(['p1', 'p2', 'p3', 'p4', null].map((p) => newChatDevice(l, pcs, p)?.uid ?? null), ['lap', null, null, null, null]);
   assert.equal(newChatDevice(null, pcs, 'p1'), null);
+});
+
+test('the PC a chat row names: without a project device any other PC, with one only a chat that runs elsewhere', () => {
+  const pc = (uid: string) => ({ uid, name: uid, person: null, online: true, lastSeenAt: null, run: true, isSelf: uid === 'desk' });
+  const list: DevicesList = { self: 'desk', devices: [pc('desk'), pc('lap'), pc('studio')] };
+  // [the project's device, the PC the chat runs on (null: this one), the PC named on the row]
+  const rows: [string | null, string | null, string | null][] = [
+    [null, null, null],
+    [null, 'lap', 'lap'],
+    ['lap', 'lap', null],
+    ['lap', null, 'desk'],
+    ['lap', 'studio', 'studio'],
+    ['desk', null, null],
+    ['desk', 'lap', 'lap'],
+    ['gone', 'lap', 'lap'],
+    ['gone', null, null],
+  ];
+  for (const [set, host, named] of rows) assert.equal(chatPcMark(list, { defaultDevice: set }, host), named, `${set} ${host}`);
+  assert.equal(projectPc(list, { defaultDevice: 'lap' })?.uid, 'lap');
+  assert.equal(projectPc(null, { defaultDevice: 'lap' }), null);
 });
 
 test("another device's chats become rows and projects: groups made for projects it did not list, counts leave archived chats out", () => {

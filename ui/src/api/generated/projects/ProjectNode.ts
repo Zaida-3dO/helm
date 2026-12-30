@@ -39,6 +39,11 @@ startupFiles: Array<string>,
  */
 startupServers: Array<string>, 
 /**
+ * The id of the device this project's new chats start on; `null` leaves that to the person's
+ * own setting. Kept on this install, like the project's other details.
+ */
+defaultDevice: string | null, 
+/**
  * A named colour or `#rrggbb`, lowercase.
  */
 colour: string | null, pinned: boolean, collapsed: boolean, position: number | null, archived: boolean, 

@@ -24,7 +24,7 @@ import { ProfileItem, moveChatToProfile, profileChoices, rowsForProfile, shareCh
 import type { DeviceInfo } from '../devices/api.ts';
 import { remoteChatOps } from '../api/devices.ts';
 import { useDevices, useRemoteList } from '../devices/hooks.ts';
-import { otherDevices, remoteProfileChoices, remoteShareChoices, shownRemoteGroups } from '../devices/model.ts';
+import { chatPcMark, menuOrder, otherDevices, projectPc, remoteProfileChoices, remoteShareChoices, shownRemoteGroups } from '../devices/model.ts';
 import { MoveChatHost } from '../devices/MoveChatDialog.tsx';
 import { movesStoreFor } from '../devices/moves.ts';
 import { useSelection, useShell } from '../shell/context.ts';
@@ -197,6 +197,21 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     if (!other.hosts.get(chatId)) return null;
     const d = deviceOfRow(chatId);
     return d ? tagOf(d.name, d.online) : tagOf('Another PC', false);
+  };
+  const tagOfPc = (uid: string) => {
+    const d = dev.list?.devices.find((x) => x.uid === uid);
+    return d ? tagOf(d.name, d.isSelf || d.online) : tagOf('Another PC', false);
+  };
+  // The device mark on a chat's row. The activity list has no project rows to say it for them.
+  const pcMarkOfRow = (row: SidebarRow) => {
+    const host = other.hosts.get(row.chatId) ?? null;
+    const uid = chatPcMark(dev.list, currentView === 'activity' ? undefined : projectsById.get(row.groupProjectId), host);
+    return uid ? tagOfPc(uid) : null;
+  };
+  // And on a project's row: its default device, when that is not this PC.
+  const pcMarkOfProject = (p: ProjectNode) => {
+    const d = projectPc(dev.list, p);
+    return d && !d.isSelf ? tagOfPc(d.uid) : null;
   };
   // Chats that run on other PCs keep their board-item links and their flags there: read both
   // from the PCs that run them (mirror reads, allowed even while that PC's switch is off).
@@ -573,6 +588,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           multiline: true,
           onSave: (v) => act.editProject(p, { startupInstructions: v.trim() }),
         }),
+      setDevice: (uid) => void act.updateProject(p, { defaultDevice: uid }, { defaultDevice: p.defaultDevice }, 'Default device'),
       cost: () => setCost({ projectId: p.id }),
       nestUnder: (id) => void act.nestProject(p, id),
       topLevel: () => void act.nestProject(p, null),
@@ -591,7 +607,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
             else setError('A colour is # followed by six hex digits, like #4a90d9.');
           },
         }),
-    }), p);
+    }, dev.list ? menuOrder(dev.list) : []), p);
   const openMenu = (x: number, y: number, items: MenuItem[], label: string) => {
     setPreview(null);
     setMenu({ x, y, items, label });
@@ -994,6 +1010,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       return (
         <GroupHeader
           item={it}
+          pc={pcMarkOfProject(p)}
           dragging={drag?.active === true && drag.src.kind === 'project' && drag.src.projectId === p.id}
           current={selected ? (rowById(selected)?.groupProjectId ?? '') === p.id : false}
           onToggle={() => {
@@ -1035,6 +1052,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         needsLabel={needsYouLabel(remoteOfRow(row.chatId) ? remoteAttn.needsYou.find((r) => r.chatId === row.chatId)?.kind : snap.attention?.needsYou.find((r) => r.chatId === row.chatId)?.kind)}
         flagReason={remoteOfRow(row.chatId) ? remoteFlagReasons.get(row.chatId) : snap.flagged.get(row.chatId)}
         remote={remoteOfRow(row.chatId)}
+        pc={pcMarkOfRow(row)}
         sharedBy={sharedByOf(row)}
         dragging={drag?.active === true && drag.src.kind === 'chat' && drag.src.chatId === row.chatId}
         now={now}
@@ -1100,8 +1118,17 @@ const GROUP_MARK_LABEL: Record<'running' | 'draft' | 'done' | 'lingering' | 'unr
   unread: (m) => `${m.unread} unread`,
 };
 
+function PcMark({ pc, testId }: { pc: { name: string; online: boolean }; testId: string }) {
+  return (
+    <span className="sb-pc" data-testid={testId} role="img" aria-label={`Runs on ${pc.name}`} title={pc.online ? `Runs on ${pc.name}` : `Runs on ${pc.name}, which is off`}>
+      <IconMonitor size={12} />
+    </span>
+  );
+}
+
 function GroupHeader({
   item,
+  pc,
   current,
   dragging,
   readOnly,
@@ -1116,6 +1143,8 @@ function GroupHeader({
   onPointerDown,
 }: {
   item: Extract<ListItem, { kind: 'header' }>;
+  /** The project's default device, when it is another PC. */
+  pc: { name: string; online: boolean } | null;
   current: boolean;
   dragging: boolean;
   /** A project only another PC has: it collapses here, and has no menu. */
@@ -1185,6 +1214,7 @@ function GroupHeader({
             {projectIconNode(p)}
           </span>
           <span className="sb-title">{p.name}</span>
+          {pc && <PcMark pc={pc} testId="project-pc" />}
           {p.archived && (
             <Mark label="Archived project">
               <IconArchive size={14} />
@@ -1285,6 +1315,7 @@ function ChatRow({
   needsLabel,
   flagReason,
   remote,
+  pc,
   sharedBy,
   dragging,
   now,
@@ -1309,6 +1340,8 @@ function ChatRow({
   /** The chat runs on another device: dimmed while that device is offline. Archive, restore and
    *  the rest travel to the PC that runs the chat through the mirror, exactly as the menu's do. */
   remote: { name: string; online: boolean } | null;
+  /** The PC to name on the row: see `chatPcMark`. */
+  pc: { name: string; online: boolean } | null;
   /** Who shared this chat with the active profile, when it is not the active profile's own. */
   sharedBy: { name: string; colour: string } | null;
   dragging: boolean;
@@ -1405,11 +1438,7 @@ function ChatRow({
   // Where a chat runs, when that is another PC: left of the button's slot, so no button covers it.
   rightMarks.archive = (
     <>
-      {remote && (
-        <span className="sb-pc" data-testid="chat-pc" role="img" aria-label={`Runs on ${remote.name}`} title={remote.online ? `Runs on ${remote.name}` : `Runs on ${remote.name}, which is off`}>
-          <IconMonitor size={12} />
-        </span>
-      )}
+      {pc && <PcMark pc={pc} testId="chat-pc" />}
       <span className="sb-archive-slot" aria-hidden="true" />
     </>
   );

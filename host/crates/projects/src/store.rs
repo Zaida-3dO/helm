@@ -320,7 +320,7 @@ const PROJECT_SELECT: &str = concat!(
         b.board_url, b.board_project_id, b.title, b.headline, b.area, b.repo, b.priority,
         b.last_activity, b.stale, b.completed, COALESCE(l.closed, 0),
         l.description, COALESCE(l.title_pending, 0), l.startup_instructions,
-        l.startup_files, l.startup_servers
+        l.startup_files, l.startup_servers, l.default_device
      FROM projects p
      LEFT JOIN project_local l ON l.project_id = p.id
      LEFT JOIN project_parents pp ON pp.project_id = p.id
@@ -432,6 +432,7 @@ fn project_from_row(r: &Row<'_>, counts: &HashMap<String, i64>) -> rusqlite::Res
         startup_instructions: r.get(29)?,
         startup_files: json_list(r.get(30)?),
         startup_servers: json_list(r.get(31)?),
+        default_device: r.get(32)?,
         archived: r.get::<_, i64>(10)? != 0,
         closed: r.get::<_, i64>(26)? != 0,
         primary_folder_project_id: r.get(12)?,
@@ -913,6 +914,16 @@ pub fn update_project(tx: &Transaction<'_>, a: &ProjectUpdateArgs) -> Res<i64> {
                 id,
                 (!servers.is_empty()).then(|| serde_json::json!(servers).to_string())
             ],
+        )?;
+    }
+    if let Some(device) = &a.default_device {
+        let device = device.as_deref().map(str::trim).filter(|d| !d.is_empty());
+        if device.is_some_and(|d| d.len() > 128 || d.chars().any(char::is_control)) {
+            return Err(bad("That is not a device's id."));
+        }
+        tx.execute(
+            "UPDATE project_local SET default_device = ?2 WHERE project_id = ?1",
+            params![id, device],
         )?;
     }
     if let Some(colour) = &a.colour {

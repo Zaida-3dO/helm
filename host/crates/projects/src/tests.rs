@@ -627,6 +627,23 @@ fn descriptions_and_icon_pictures_are_checked_and_kept_with_the_project() {
         (n.icon.as_deref(), n.description),
         (Some("lib:rocket"), None)
     );
+    // The device new chats start on: kept, cleared by null or blank, carried by the Undo snapshot.
+    for (given, kept) in [
+        (Some("laptop-uid"), Some("laptop-uid")),
+        (Some("  "), None),
+        (Some("laptop-uid"), Some("laptop-uid")),
+        (None, None),
+    ] {
+        let mut a = upd(&p, &db);
+        a.default_device = Some(given.map(str::to_owned));
+        update(&db, a).unwrap();
+        assert_eq!(node(&db, &p).default_device.as_deref(), kept, "{given:?}");
+        let snap = db.write(|tx| crate::fields::snapshot(tx, &p)).unwrap();
+        assert_eq!(snap["defaultDevice"].as_str(), kept, "{given:?}");
+    }
+    let mut a = upd(&p, &db);
+    a.default_device = Some(Some("x".repeat(129)));
+    assert!(matches!(update(&db, a), Err(Refusal::BadArgs(_))));
     assert_eq!(db.snapshot(|tx| store::icon_image(tx, &p)).unwrap(), None);
     assert!(db
         .write(|tx| store::set_icon_image(tx, "nope", &png(1)))

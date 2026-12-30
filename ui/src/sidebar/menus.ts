@@ -2,6 +2,7 @@
 // so the row "…", right-click, the top bar's "…" and tests all build the same menu. Items for ops
 // the host has not shipped yet still appear; a refusal shows in the sidebar's error line.
 
+import type { DeviceInfo } from '../devices/api.ts';
 import type { MenuItem } from '../ui/index.ts';
 import type { ProjectNode, SidebarRow } from '../api/projects.ts';
 import { CHAT_MAX_DEPTH, PROJECT_MAX_DEPTH } from './model.ts';
@@ -179,6 +180,8 @@ export interface ProjectMenuActions {
   editDescription(): void;
   /** What every new chat on the project does first (several lines, at most 4,000 characters). */
   editStartup(): void;
+  /** The PC the project's new chats start on; null leaves it to each person's own setting. */
+  setDevice(uid: string | null): void;
   /** Show what every chat inside has used. */
   cost(): void;
   nestUnder(projectId: string): void;
@@ -220,13 +223,21 @@ export function projectNestTargets(p: ProjectNode, all: ProjectNode[]): ProjectN
   return all.filter((x) => !sub.has(x.id) && !x.archived && x.id !== p.parentId && depth(x) + 1 + h <= PROJECT_MAX_DEPTH);
 }
 
-export function projectMenuItems(p: ProjectNode, all: ProjectNode[], a: ProjectMenuActions): MenuItem[] {
+/** "Default device": offered once there is another PC, or while one is set. */
+function deviceMenuItems(p: ProjectNode, pcs: readonly DeviceInfo[], a: ProjectMenuActions): MenuItem[] {
+  if (pcs.length < 2 && !p.defaultDevice) return [];
+  const choice = (uid: string | null, label: string) => ({ id: `device:${uid ?? 'none'}`, label, checked: (p.defaultDevice ?? null) === uid, onSelect: () => a.setDevice(uid) });
+  return [{ id: 'device', label: 'Default device', submenu: [choice(null, 'None'), ...pcs.map((d) => choice(d.uid, d.isSelf ? `${d.name} (this PC)` : d.name))] }];
+}
+
+export function projectMenuItems(p: ProjectNode, all: ProjectNode[], a: ProjectMenuActions, pcs: readonly DeviceInfo[] = []): MenuItem[] {
   const targets = projectNestTargets(p, all);
   const items: MenuItem[] = [
     { id: 'new', label: 'New chat', disabled: p.archived, onSelect: a.newChat },
     { id: 'pin', label: p.pinned ? 'Unpin project' : 'Pin project', disabled: p.archived, onSelect: () => a.pin(!p.pinned) },
     { id: 'rename', label: 'Rename project…', onSelect: a.rename },
     primaryFolderMenuItem(p),
+    ...deviceMenuItems(p, pcs, a),
     { id: 'icon', label: 'Change icon…', onSelect: a.changeIcon },
     { id: 'description', label: 'Edit description…', onSelect: a.editDescription },
     {

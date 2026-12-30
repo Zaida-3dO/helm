@@ -48,6 +48,7 @@ pub fn snapshot(tx: &Transaction<'_>, id: &str) -> Res<Value> {
         "startupInstructions": node.startup_instructions,
         "startupFiles": node.startup_files,
         "startupServers": node.startup_servers,
+        "defaultDevice": node.default_device,
         "nextSibling": next,
     }))
 }
@@ -75,6 +76,7 @@ fn put_back(tx: &Transaction<'_>, id: &str, snap: &Value) -> Res<()> {
         startup_instructions: Some(text("startupInstructions")),
         startup_files: Some(list("startupFiles")),
         startup_servers: Some(list("startupServers")),
+        default_device: Some(text("defaultDevice")),
         icon: Some(text("icon")).filter(|i| i.as_deref() != Some("img")),
         ..ProjectUpdateArgs::default()
     };
@@ -111,7 +113,7 @@ impl SettingsExtension for ProjectFields {
 
     fn describe(&self, key: &str) -> Option<Value> {
         (key == KEY).then(|| {
-            json!({"type": "object", "about": "Carries Undo for a project's place, folder, picture, startup instructions, files and servers, which app_update_project changes."})
+            json!({"type": "object", "about": "Carries Undo for a project's place, folder, picture, default device, startup instructions, files and servers, which app_update_project changes."})
         })
     }
 
