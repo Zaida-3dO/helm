@@ -126,7 +126,8 @@ fn mark_old(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare(
             "SELECT id, json_extract(definition, '$.createdByChat'), created_at FROM schedules
              WHERE json_extract(definition, '$.createdByChat') IS NOT NULL
-               AND json_type(definition, '$.unasked') IS NULL",
+               AND json_type(definition, '$.unasked') IS NULL
+             ORDER BY created_at",
         )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<rusqlite::Result<_>>()?

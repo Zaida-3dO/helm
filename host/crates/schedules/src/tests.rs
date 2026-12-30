@@ -174,6 +174,13 @@ fn a_schedule_knows_whether_a_person_asked_for_it() {
     assert!(!asked(&alone));
 
     // A schedule from before the mark is marked at start as it would have been when it was made.
+    // Its last run goes, so the chat no schedule asked for is that again.
+    sql(
+        &db,
+        "DELETE FROM submission_meta WHERE submission_id = 'f'",
+        &[],
+    );
+    sql(&db, "DELETE FROM submissions WHERE id = 'f'", &[]);
     for (maker, want) in [(&mine, false), (&helper, false), (&alone, true)] {
         sql(
             &db,
