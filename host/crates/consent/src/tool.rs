@@ -66,7 +66,7 @@ fn request_allow(ctx: &ToolCtx, a: Value) -> ToolResult {
         "state": "pending",
         "summary": r.summary,
         "expiresAt": r.expires_at,
-        "note": "The user now sees an Allow card in this chat. Their decision reaches you as a note from Helm; do not poll, and do not ask again while it is pending.",
+        "note": format!("The user now sees an Allow card {}. Their decision reaches you as a note from Helm; do not poll, and do not ask again while it is pending.", helm_core::db::chain::card_place(&db, &ctx.caller_chat_id)),
     }))
 }
 
@@ -74,7 +74,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
             "app_request_allow",
-            "Ask the user to allow one step that needs their consent: action names the kind of step, target what it applies to, reason why (shown as your words). Helm shows the user an Allow card in this chat and answers at once with pending; the user's Allow or Deny reaches you later as a note from Helm. A grant is single-use and lasts expiresIn minutes (5-120, default 30) after Allow. Use it only when a refusal told you to; never ask for something the user did not request.",
+            "Ask the user to allow one step that needs their consent: action names the kind of step, target what it applies to, reason why (shown as your words). Helm shows the user an Allow card (in the chat they talk to, when yours works under it) and answers at once with pending; the user's Allow or Deny reaches you later as a note from Helm. A grant is single-use and lasts expiresIn minutes (5-120, default 30) after Allow. Use it only when a refusal told you to; never ask for something the user did not request.",
             json!({
                 "type": "object",
                 "properties": {

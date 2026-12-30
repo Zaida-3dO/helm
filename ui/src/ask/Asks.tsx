@@ -1,7 +1,8 @@
 // Everything a chat waits for the user on, in one place: the agent's own questions, permissions and
 // plans, the approvals Helm holds, and the choices a reply ends on. One card is open over the chat;
 // the rest wait as rows above the composer. A card put away keeps what was typed in it, except a
-// secret.
+// secret. The cards of the chats that work under this one show here too (useBelow.ts), each saying
+// which chat asked, and are answered as that chat's own.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseReplyQuestion } from '../actions/options.ts';
@@ -9,15 +10,16 @@ import { answerableReply } from '../actions/quickReplies.ts';
 import { sendActionText } from '../actions/send.ts';
 import { consentOps, type ConsentList } from '../api/consent.ts';
 import type { InteractionAnswer } from '../api/ops.ts';
-import type { ChatRecord, MessageRow, ThreadState } from '../api/types.ts';
+import type { ChatRecord, Interaction, MessageRow, ThreadState } from '../api/types.ts';
 import { useShell } from '../shell/context.ts';
 import { Button, useLayer } from '../ui/index.ts';
 import { AgentAsk } from './AgentAsk.tsx';
 import { AskIcon } from './AskFrame.tsx';
 import { ConsentAsk, ExpiredAsk } from './ConsentAsk.tsx';
 import { inertLines, summaryParts } from './inert.ts';
-import { agentKind, expiredRequest, KIND_LABEL, openAsk, type Ask } from './model.ts';
+import { agentKind, askId, expiredRequest, KIND_LABEL, openAsk, type Ask, type From } from './model.ts';
 import { ReplyAsk } from './ReplyAsk.tsx';
+import { useBelow } from './useBelow.ts';
 
 /** What the user typed or picked in a card so far. */
 export interface AskDraft {
@@ -32,6 +34,8 @@ export interface AskBodyProps {
   onPutAway: () => void;
   /** The user opened it, so its first option takes focus; one that opened by itself takes none. */
   byUser: boolean;
+  /** The chat that asked, where it is not the open one. */
+  by?: From;
 }
 
 /** What a chat's cards remember, so one is as it was after a look at another chat. */
@@ -106,13 +110,15 @@ export interface AsksInput {
   remote: boolean;
   /** Why the agent's cards cannot be answered from here now (the chat's device is away). */
   lock: string | null;
-  onAnswer: (requestId: string, answer: InteractionAnswer) => void;
+  /** Answers the card of `chatId`: this chat, or one that works under it. */
+  onAnswer: (chatId: string, requestId: string, answer: InteractionAnswer) => void;
 }
 
 /** The open card, and the rows of those that wait. */
 export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: AsksInput): { card: ReactNode; waiting: ReactNode } {
   const { api } = useShell();
   const { ops, list, read, refetch } = useConsent(chatId, remote);
+  const under = useBelow(chatId, remote);
   const { drafts, putAway, seenAt } = memoryOf(chatId);
   const [, redraw] = useState(0);
   const [held, setHeld] = useState<string | null>(null);
@@ -127,21 +133,26 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
 
   const asks = useMemo(() => {
     const out: Ask[] = [];
-    for (const card of interactions ?? []) {
-      if (!seenAt.has(card.id)) seenAt.set(card.id, Date.now());
-      const checking = card.gate?.state === 'checking';
-      out.push({ from: 'agent', id: card.id, kind: agentKind(card), title: firstLine(card.title ?? ''), at: seenAt.get(card.id)!, card, checking, quiet: checking });
-    }
     const titleOf = (c: ConsentList['pending'][number]) => inertLines(summaryParts(c).title).join(' ');
-    for (const request of list.pending) out.push({ from: 'consent', id: request.id, kind: 'approve', title: titleOf(request), at: request.createdAt, request });
+    const add = (cards: readonly Interaction[], pending: ConsentList['pending'], by?: From) => {
+      for (const card of cards) {
+        const id = askId(card.id, by);
+        if (!seenAt.has(id)) seenAt.set(id, Date.now());
+        const checking = card.gate?.state === 'checking';
+        out.push({ from: 'agent', id, kind: agentKind(card), title: firstLine(card.title ?? ''), at: seenAt.get(id)!, card, checking, quiet: checking, by });
+      }
+      for (const request of pending) out.push({ from: 'consent', id: askId(request.id, by), kind: 'approve', title: titleOf(request), at: request.createdAt, request, by });
+    };
+    add(interactions ?? [], list.pending);
+    for (const b of under.below) add(b.interactions, b.pending, { chatId: b.chatId, title: b.title });
     const ran = expiredRequest(list.pending, list.decided, cleared, now);
     if (ran) out.push({ from: 'consent', id: ran.id, kind: 'approve', title: titleOf(ran), at: ran.createdAt, request: ran, expired: true, quiet: true });
     if (reply && asked) out.push({ from: 'reply', id: `reply:${reply.id}`, kind: 'question', title: firstLine(asked.question).replace(/[*_`#]/g, ''), at: reply.timestamp, asked, quiet: true });
     return out;
-  }, [interactions, list, cleared, now, reply, asked, seenAt]);
+  }, [interactions, list, under.below, cleared, now, reply, asked, seenAt]);
 
   // An answered or withdrawn card is forgotten, once everything that can bring one has been read.
-  const known = !!thread && !!chat && rows.length > 0 && read === 'yes';
+  const known = !!thread && !!chat && rows.length > 0 && read === 'yes' && under.read;
   useEffect(() => {
     if (!known) return;
     const ids = new Set(asks.map((a) => a.id));
@@ -155,17 +166,16 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
   const last = useRef<string | null>(null);
   // Between two questions of one set the worker takes one card away and sends the next: nothing
   // else opens in that gap, and the next question opens in the place of the one before.
-  const follow = useRef<{ from: string; until: number } | null>(null);
-  const answerAgent = (requestId: string, answer: InteractionAnswer) => {
-    const card = interactions?.find((c) => c.id === requestId);
-    if (card && (card.steps ?? 1) > 1 && !answer.cancelled) {
-      follow.current = { from: requestId, until: Date.now() + FOLLOW_MS };
+  const follow = useRef<{ from: string; by?: string; until: number } | null>(null);
+  const answerAgent = (a: Ask & { from: 'agent' }) => (requestId: string, answer: InteractionAnswer) => {
+    if ((a.card.steps ?? 1) > 1 && !answer.cancelled) {
+      follow.current = { from: a.id, by: a.by?.chatId, until: Date.now() + FOLLOW_MS };
       setTimeout(() => redraw((n) => n + 1), FOLLOW_MS + 20);
     }
-    onAnswer(requestId, answer);
+    onAnswer(a.by?.chatId ?? chatId, requestId, answer);
   };
   const following = follow.current;
-  const nextStep = following && asks.find((a) => a.from === 'agent' && a.id !== following.from && !a.checking && (a.card.steps ?? 1) > 1);
+  const nextStep = following && asks.find((a) => a.from === 'agent' && a.id !== following.from && a.by?.chatId === following.by && !a.checking && (a.card.steps ?? 1) > 1);
   const between = !!following && !nextStep && Date.now() < following.until && !asks.some((a) => a.id === following.from);
   if (nextStep) last.current = nextStep.id;
   if (nextStep || (following && Date.now() >= following.until)) follow.current = null;
@@ -182,7 +192,7 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
     newestSeen.current = newest;
   }, [newest, typing]);
   // "expires in 24 min" counts down, and a request that runs out turns grey, while one is there.
-  const counting = list.pending.length > 0;
+  const counting = asks.some((a) => a.from === 'consent' && !a.expired);
   useEffect(() => {
     if (!counting) return;
     const t = setInterval(() => setNow(Date.now()), 30_000);
@@ -221,8 +231,9 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
       },
       onPutAway: () => away(a.id),
       byUser: held === a.id,
+      by: a.by,
     };
-    if (a.from === 'agent') return <AgentAsk key={a.id} card={a.card} lock={lock} onAnswer={answerAgent} {...shared} />;
+    if (a.from === 'agent') return <AgentAsk key={a.id} card={a.card} lock={lock} onAnswer={answerAgent(a)} {...shared} />;
     if (a.from === 'reply') return <ReplyAsk key={a.id} asked={a.asked} onSend={(text) => sendActionText(api, chatId, text)} {...shared} />;
     const c = a.request;
     if (a.expired) {
@@ -233,14 +244,14 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
       <ConsentAsk
         key={a.id}
         request={c}
-        chatId={chatId}
+        chatId={a.by?.chatId ?? chatId}
         remote={remote}
         now={now}
         onDecide={(decision, grantMinutes, note) =>
-          ops
+          (a.by ? consentOps(api, remote ? a.by.chatId : undefined) : ops)
             .decide({ requestId: c.id, decision, grantMinutes, note })
             .then(() => undefined)
-            .finally(refetch)
+            .finally(a.by ? under.refetch : refetch)
         }
         {...shared}
       />
@@ -270,6 +281,7 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
           <span className="dock-row-text" title={a.title}>
             <b>{a.expired ? `Expired at ${clock(a.from === 'consent' ? a.request.expiresAt : 0)}` : KIND_LABEL[a.kind]}</b>
             {a.title && ` · ${a.title}`}
+            {a.by && <span className="muted"> · asked by {a.by.title}</span>}
             {a.checking && (
               <span className="muted" data-testid="gate-line" data-state="checking">
                 {' '}

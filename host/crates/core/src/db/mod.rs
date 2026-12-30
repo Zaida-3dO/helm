@@ -10,6 +10,7 @@
 //! write-ahead log may hold older copies until its next checkpoint.
 
 pub mod caps;
+pub mod chain;
 pub mod registry;
 pub mod retired;
 pub mod schema;

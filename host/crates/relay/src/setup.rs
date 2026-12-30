@@ -712,7 +712,7 @@ fn stage(ctx: &ToolCtx, args: Value) -> ToolResult {
         "requestId": r.id,
         "state": "pending",
         "changes": r.summary.lines().skip(1).collect::<Vec<_>>(),
-        "note": "The user now sees an Approve card in this chat listing exactly these changes. Carry on with other work: Helm applies them whenever the user approves and sends you the outcome as a note. Do not call again or poll, and wait only for work that truly needs these settings.",
+        "note": format!("The user now sees an Approve card {} listing exactly these changes. Carry on with other work: Helm applies them whenever the user approves and sends you the outcome as a note. Do not call again or poll, and wait only for work that truly needs these settings.", helm_core::db::chain::card_place(&db, &ctx.caller_chat_id)),
     }))
 }
 

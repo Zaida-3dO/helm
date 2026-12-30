@@ -577,6 +577,24 @@ pub struct MutedRow {
     pub reason: String,
 }
 
+/// A chat holding a card for the user: an approval, a question or a plan. A chat that works under
+/// another shows its card there; the answer still goes to the chat that asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskRow {
+    /// The chat that asked: its card is read and answered under this id.
+    pub chat_id: String,
+    pub title: String,
+    pub project: String,
+    pub profile_id: String,
+    pub kind: AttentionKind,
+    /// The chat that shows it: the top chat of the chain, or the chat that asked.
+    pub shown_in: String,
+    /// It is in the badge and may raise a notice: not where the chat that shows it is muted or
+    /// was set aside.
+    pub raised: bool,
+}
+
 /// What the idle check holds about a chat it listed or gave up on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -622,6 +640,9 @@ pub struct AttentionSummary {
     /// them; they raise nothing and are not in the badge.
     #[serde(default)]
     pub muted: Vec<MutedRow>,
+    /// Every chat holding a card for the user, and the chat that shows it.
+    #[serde(default)]
+    pub asks: Vec<AskRow>,
     /// The idle check's priority for chats it listed, and the chats it gave up on.
     #[serde(default)]
     pub triage: Vec<TriageRow>,

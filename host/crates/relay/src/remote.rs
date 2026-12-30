@@ -231,7 +231,8 @@ pub fn list_waiting(w: &Wiring, person: Option<&str>, all: bool) -> Result<Value
         .attention()
         .map_err(|_| refused("What waits could not be read."))?;
     let mut waiting = vec![];
-    'rows: for r in &summary.needs_you {
+    // The card belongs to the chat that asked, wherever the window shows it.
+    'rows: for r in summary.asks.iter().filter(|r| r.raised) {
         if !matches!(
             r.kind,
             AttentionKind::Approval | AttentionKind::Plan | AttentionKind::Question
@@ -422,9 +423,9 @@ pub async fn answer(
         .attention()
         .ok()
         .and_then(|s| {
-            s.needs_you
+            s.asks
                 .into_iter()
-                .find(|r| r.chat_id == chat)
+                .find(|r| r.raised && r.chat_id == chat)
                 .map(|r| r.title)
         })
         .ok_or_else(|| refused(GONE))?;

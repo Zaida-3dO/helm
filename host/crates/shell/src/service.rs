@@ -786,6 +786,7 @@ mod tests {
             stalled: vec![],
             flagged: vec![],
             muted: vec![],
+            asks: vec![],
             triage: vec![],
             revision: 1,
         }

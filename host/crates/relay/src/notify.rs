@@ -1116,7 +1116,8 @@ fn look(
         .then(|| {
             let summary = summary.as_ref()?;
             let mut out = vec![];
-            for r in &summary.needs_you {
+            // The card belongs to the chat that asked, wherever it shows.
+            for r in summary.asks.iter().filter(|r| r.raised) {
                 let Some(ch) = chans
                     .iter()
                     .find(|c| owner.get(&r.chat_id).is_some_and(|p| p == &c.profile_id))

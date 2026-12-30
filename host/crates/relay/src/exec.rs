@@ -478,7 +478,7 @@ impl AppExecutor {
             keep(rows);
         }
         for key in [
-            "needsYou", "running", "unread", "finished", "stalled", "flagged", "muted",
+            "needsYou", "running", "unread", "finished", "stalled", "flagged", "muted", "asks",
         ] {
             if let Some(rows) = r.get_mut(key).and_then(Value::as_array_mut) {
                 keep(rows);
@@ -714,6 +714,7 @@ mod tests {
             "stalled": [{"chatId": "c"}],
             "flagged": [{"chatId": "b"}, {"chatId": "c"}],
             "muted": [{"chatId": "a"}],
+            "asks": [{"chatId": "a"}, {"chatId": "b"}],
         });
         let r = AppExecutor::filter_visible(attention, &ids);
         assert_eq!(r["needsYou"].as_array().unwrap().len(), 0);
@@ -722,6 +723,7 @@ mod tests {
         assert_eq!(r["stalled"].as_array().unwrap().len(), 1);
         assert_eq!(r["flagged"].as_array().unwrap().len(), 1);
         assert_eq!(r["muted"].as_array().unwrap().len(), 1);
+        assert_eq!(r["asks"].as_array().unwrap().len(), 1);
         // A shape with nothing keyed by chatId passes through untouched.
         let other = json!({"projects": [{"id": "p"}]});
         assert_eq!(AppExecutor::filter_visible(other.clone(), &ids), other);

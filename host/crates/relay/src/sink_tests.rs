@@ -4529,6 +4529,7 @@ fn a_note(chat: &str) -> voice_watch::Note {
         stalled: vec![],
         flagged: vec![],
         muted: vec![],
+        asks: vec![],
         triage: vec![],
         revision: 1,
     };

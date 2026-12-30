@@ -55,6 +55,7 @@ import { inertLines, summaryParts } from '../ask/inert.ts';
 import { useSettle } from '../ask/useSettle.ts';
 import {
   answersInRow,
+  askerOf,
   askLine,
   failedChecks,
   finishedRows,
@@ -111,6 +112,8 @@ type InboxTab = 'needs' | 'decided';
  *  or an Allow request the host holds for it. `failed` says both reads failed, so the row falls
  *  back to the plain one. */
 interface LiveAsk {
+  /** The chat that asked: the row's own, or one that works under it. */
+  chatId: string;
   interaction?: Interaction;
   consent?: ConsentRequest;
   failed?: boolean;
@@ -118,14 +121,14 @@ interface LiveAsk {
 
 /** The asks behind the "Asking you" rows, read per chat and kept current: again on every new
  *  summary, on every consent event, and after an answer (which takes the card away). */
-function useLiveAsks(chatIds: readonly string[], revision: number) {
+function useLiveAsks(rows: readonly { chatId: string; asker: string }[], revision: number) {
   const { api, bus } = useShell();
-  const key = chatIds.join(',');
+  const key = rows.map((r) => `${r.chatId}/${r.asker}`).join(',');
   const [state, setState] = useState<{ map: ReadonlyMap<string, LiveAsk>; loading: boolean }>({ map: new Map(), loading: false });
   const [tick, setTick] = useState(0);
   useEffect(() => bus.on('consent', () => setTick((t) => t + 1)), [bus]);
   useEffect(() => {
-    const ids = key ? key.split(',') : [];
+    const ids = key ? key.split(',').map((k) => k.split('/') as [string, string]) : [];
     if (ids.length === 0) {
       setState({ map: new Map(), loading: false });
       return;
@@ -133,8 +136,8 @@ function useLiveAsks(chatIds: readonly string[], revision: number) {
     let live = true;
     setState((s) => ({ ...s, loading: true }));
     const now = Date.now();
-    const reads = ids.map(async (id): Promise<readonly [string, LiveAsk]> => {
-      const ask: LiveAsk = {};
+    const reads = ids.map(async ([row, id]): Promise<readonly [string, LiveAsk]> => {
+      const ask: LiveAsk = { chatId: id };
       const [got, consents] = await Promise.allSettled([chatOps(api).get(id), consentOps(api).list(id)]);
       if (got.status === 'fulfilled') {
         const worth = got.value.thread.interactions.filter(
@@ -149,7 +152,7 @@ function useLiveAsks(chatIds: readonly string[], revision: number) {
         ask.consent = pending.find((c) => c.expiresAt > now);
       }
       if (got.status === 'rejected' && consents.status === 'rejected') ask.failed = true;
-      return [id, ask] as const;
+      return [row, ask] as const;
     });
     void Promise.all(reads).then((pairs) => {
       if (live) setState({ map: new Map(pairs), loading: false });
@@ -171,7 +174,8 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
   const options = i?.options ?? [];
   const kind = i ? agentKind(i) : null;
   const answerHere = answersInRow({ interaction: i, consent: c });
-  const settle = useSettle(`${row.chatId}:${i?.id ?? c?.id ?? ''}`);
+  const asker = live?.chatId ?? row.chatId;
+  const settle = useSettle(`${asker}:${i?.id ?? c?.id ?? ''}`);
 
   const title = i
     ? askLine(i) || row.title
@@ -186,7 +190,7 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
     const exp = expiresIn(c.expiresAt, Date.now());
     if (exp) sub.push(exp);
   }
-  if (!answerHere) sub.push(row.reason);
+  if (!answerHere || asker !== row.chatId) sub.push(row.reason);
 
   const TileGlyph = i
     ? kind === 'question'
@@ -206,7 +210,7 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
 
   const decide = (allow: boolean) =>
     void act(row.chatId, async () => {
-      if (i) await chatOps(api).answer(row.chatId, i.id, { confirmed: allow });
+      if (i) await chatOps(api).answer(asker, i.id, { confirmed: allow });
       else if (c) await consentOps(api).decide({ requestId: c.id, decision: allow ? 'allow' : 'deny', grantMinutes: null, note: null });
       reload();
     });
@@ -228,7 +232,7 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
           onClick={(e) =>
             settle.counts(e, id) &&
             void act(row.chatId, async () => {
-              await chatOps(api).answer(row.chatId, i.id, optionAnswer('question', o));
+              await chatOps(api).answer(asker, i.id, optionAnswer('question', o));
               reload();
             })
           }
@@ -418,7 +422,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
   // The "Asking you" rows that can be answered here need the chat's own card: read per chat.
   const asking = useMemo(() => rows.filter((r) => r.group === 'needsYou'), [rows]);
   const live = useLiveAsks(
-    asking.map((r) => r.chatId),
+    asking.map((r) => ({ chatId: r.chatId, asker: askerOf(summary, r.chatId) })),
     summary?.revision ?? 0,
   );
 

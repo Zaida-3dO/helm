@@ -673,6 +673,7 @@ impl Mirror {
     pub async fn attention_rows(&self, chat_ids: &[String]) -> Result<Value, ApiError> {
         let mut needs_you = Vec::new();
         let mut flagged = Vec::new();
+        let mut asks = Vec::new();
         let mut unreachable = Vec::new();
         let mut by_device: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         for id in chat_ids {
@@ -711,13 +712,19 @@ impl Mirror {
                     continue;
                 }
             };
-            for (group, into) in [("needsYou", &mut needs_you), ("flagged", &mut flagged)] {
+            for (group, into) in [
+                ("needsYou", &mut needs_you),
+                ("flagged", &mut flagged),
+                ("asks", &mut asks),
+            ] {
                 if let Some(rows) = got.get(group).and_then(Value::as_array) {
                     into.extend(rows.iter().cloned());
                 }
             }
         }
-        Ok(json!({ "needsYou": needs_you, "flagged": flagged, "unreachable": unreachable }))
+        Ok(
+            json!({ "needsYou": needs_you, "flagged": flagged, "asks": asks, "unreachable": unreachable }),
+        )
     }
 
     /// Ask the device for a change, then show it in the copy here at once; the device's own news

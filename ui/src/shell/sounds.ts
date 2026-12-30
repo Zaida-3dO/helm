@@ -238,7 +238,9 @@ export function connectSounds(api: ApiFn, bus: Bus, hasFocus: () => boolean = ()
   const offA = bus.on('attention', (e) => {
     // Chats that need an answer (a question, an approval). A chat that merely finished is the
     // completion cue's business, so it does not sound twice.
-    const rows = (e.summary as { needsYou?: { chatId?: unknown }[] } | undefined)?.needsYou ?? [];
+    const s = e.summary as { needsYou?: { chatId?: unknown }[]; asks?: { chatId?: unknown; raised?: unknown }[] } | undefined;
+    // A chat that works under another waits there: its card sounds even when that chat already waits.
+    const rows = [...(s?.needsYou ?? []), ...(s?.asks ?? []).filter((a) => a.raised === true)];
     const now = new Set<string>();
     for (const r of rows) if (typeof r?.chatId === 'string') now.add(r.chatId);
     // A chat that no longer needs you may need you again later, and sounds again then.

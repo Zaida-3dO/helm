@@ -78,7 +78,7 @@ function About({ request: c, chatId, picture }: { request: ConsentRequest; chatI
   );
 }
 
-export function ConsentAsk({ request: c, chatId, remote, now, draft, setDraft, onPutAway, onDecide }: AskBodyProps & { request: ConsentRequest; chatId: string; remote: boolean; now: number; onDecide: (decision: 'allow' | 'deny', grantMinutes: number | null, note: string | null) => Promise<void> }) {
+export function ConsentAsk({ request: c, chatId, remote, now, draft, setDraft, onPutAway, by, onDecide }: AskBodyProps & { request: ConsentRequest; chatId: string; remote: boolean; now: number; onDecide: (decision: 'allow' | 'deny', grantMinutes: number | null, note: string | null) => Promise<void> }) {
   const settle = useSettle(c.id);
   const [error, setError] = useState<string | null>(null);
   // One decision in flight at a time: a double click sends one, not a refused second.
@@ -100,6 +100,7 @@ export function ConsentAsk({ request: c, chatId, remote, now, draft, setDraft, o
       kind="approve"
       meta={expiresIn(c.expiresAt, now)}
       title={<Inert text={summaryParts(c).title} />}
+      by={by}
       onPutAway={onPutAway}
       data-testid="allow-card"
       data-request={c.id}

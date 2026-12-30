@@ -434,6 +434,7 @@ mod tests {
             stalled,
             flagged,
             muted: vec![],
+            asks: vec![],
             triage: vec![],
             revision,
         }

@@ -35,6 +35,12 @@ export function answersInRow(ask: { interaction?: Interaction; consent?: Consent
   return !!c && c.appliesOnAllow && summaryParts(c).changes.length === 0 && !c.reason.trim() && !c.evidence.trim() && !c.picture;
 }
 
+/** The chat whose card a row stands for: its own, else the first that shows there. */
+export function askerOf(s: Pick<AttentionSummary, 'asks'> | null, chatId: string): string {
+  const here = (s?.asks ?? []).filter((a) => a.shownIn === chatId && a.raised);
+  return (here.find((a) => a.chatId === chatId) ?? here[0])?.chatId ?? chatId;
+}
+
 export type InboxGroup = 'needsYou' | 'flagged' | 'stalled' | 'unread';
 
 export interface InboxRow extends AttentionRow {

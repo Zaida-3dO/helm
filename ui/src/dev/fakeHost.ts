@@ -840,7 +840,15 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     // left out of the badge, the inbox and the muted list until the gate answers or fails.
     const awaiting = (i: Interaction) => i.attention && i.gate?.state !== 'checking';
     const busy = list.filter((c) => ['starting', 'running', 'stopping'].includes(c.chat.status));
-    const needs = list.filter((c) => c.thread.interactions.some(awaiting));
+    // Like the host: a card of a chat that works under another shows, and waits, in that one.
+    const asks = all
+      .filter((c) => c.thread.interactions.some(awaiting))
+      .map((c) => {
+        const a = c.thread.interactions.find(awaiting)?.attention;
+        const shownIn = (c.chat.parentChatId && all.find((p) => p.chat.id === c.chat.parentChatId)?.chat.id) || c.chat.id;
+        return { ...row(c, a === 'trust' ? 'approval' : String(a)), shownIn, raised: shownIn !== c.chat.id || !c.chat.muted };
+      });
+    const needs = list.filter((c) => asks.some((a) => a.shownIn === c.chat.id));
     // Like the host: only a manual mark needs attention; a clean finish is held in `finished`.
     const marked = list.filter((c) => c.chat.unread.markToken);
     const finished = list.filter((c) => !c.chat.unread.markToken && c.chat.unread.completionId && c.chat.status === 'idle' && !c.chat.error);
@@ -848,15 +856,16 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       badge: new Set([...needs, ...marked]).size,
       busy: all.filter((c) => ['starting', 'running', 'stopping'].includes(c.chat.status)).length,
       needsYou: needs.slice(0, 8).map((c) => {
-        const a = c.thread.interactions.find(awaiting)?.attention;
-        return row(c, a === 'trust' ? 'approval' : String(a));
+        const own = asks.find((a) => a.chatId === c.chat.id) ?? asks.find((a) => a.shownIn === c.chat.id)!;
+        return { ...row(c, own.kind), reason: own.chatId === c.chat.id ? own.kind : `"${own.title}" needs your approval` };
       }),
+      asks,
       running: busy.slice(0, 8).map((c) => row(c, 'running')),
       unread: marked.slice(0, 8).map((c) => row(c, 'unread')),
       finished: finished.slice(0, 8).map((c) => row(c, 'unread')),
       stalled: [],
       muted: all
-        .filter((c) => c.chat.muted && c.thread.interactions.some(awaiting))
+        .filter((c) => c.chat.muted && asks.some((a) => a.chatId === c.chat.id && a.shownIn === c.chat.id))
         .map((c) => {
           const a = c.thread.interactions.find(awaiting)?.attention;
           return { ...row(c, a === 'trust' ? 'approval' : String(a)), reason: a === 'plan' ? 'Has a plan for you to review' : 'Waiting for your approval' };

@@ -323,6 +323,7 @@ mod tests {
                 .map(|i| row(&format!("f{i}"), AttentionKind::Triage, ""))
                 .collect(),
             muted: vec![],
+            asks: vec![],
             triage: vec![],
             revision: 1,
         }

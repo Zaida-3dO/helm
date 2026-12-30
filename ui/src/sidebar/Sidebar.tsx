@@ -9,7 +9,7 @@ import type { EventBus } from '../api/events.ts';
 import type { ChatOps } from '../api/ops.ts';
 import { projectOps, type ProjectNode, type SidebarRow, type SidebarView } from '../api/projects.ts';
 import type { RowPreview } from '../api/generated/projects/index.ts';
-import type { AttentionKind, AttentionSummary } from '../api/types.ts';
+import type { AskRow, AttentionKind, AttentionSummary } from '../api/types.ts';
 import type { ChatStore } from '../state/store.ts';
 import { SETTINGS_DIALOG } from '../settings/index.ts';
 import { SEARCH_DIALOG } from '../search/index.ts';
@@ -204,11 +204,11 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const remoteIds = useMemo(() => [...other.chats.keys()], [other.chats]);
   const remoteKey = remoteIds.join(',');
   const [remoteRefs, setRemoteRefs] = useState<ReadonlyMap<string, ItemRef>>(() => new Map());
-  const [remoteAttn, setRemoteAttn] = useState<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[] }>({ needsYou: [], flagged: [] });
+  const [remoteAttn, setRemoteAttn] = useState<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks: AskRow[] }>({ needsYou: [], flagged: [], asks: [] });
   useEffect(() => {
     if (!remoteIds.length) {
       setRemoteRefs(new Map());
-      setRemoteAttn({ needsYou: [], flagged: [] });
+      setRemoteAttn({ needsYou: [], flagged: [], asks: [] });
       return;
     }
     let live = true;
@@ -218,14 +218,18 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       .catch(() => undefined);
     void devOps
       .attention(remoteIds)
-      .then((r) => live && setRemoteAttn({ needsYou: r.needsYou ?? [], flagged: r.flagged ?? [] }))
+      .then((r) => live && setRemoteAttn({ needsYou: r.needsYou ?? [], flagged: r.flagged ?? [], asks: r.asks ?? [] }))
       .catch(() => undefined);
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devOps, remoteKey]);
-  const remoteNeedsYouIds = useMemo(() => new Set([...remoteIds.filter((id) => other.chats.get(id)?.needsAttention), ...remoteAttn.needsYou.map((r) => r.chatId)]), [remoteIds, other.chats, remoteAttn]);
+  const remoteNeedsYouIds = useMemo(() => {
+    // A chat whose card shows in the chat it works under does not wait on the person itself.
+    const above = new Set(remoteAttn.asks.filter((a) => a.shownIn !== a.chatId).map((a) => a.chatId));
+    return new Set([...remoteIds.filter((id) => other.chats.get(id)?.needsAttention && !above.has(id)), ...remoteAttn.needsYou.map((r) => r.chatId)]);
+  }, [remoteIds, other.chats, remoteAttn]);
   const remoteFlagReasons = useMemo(() => new Map(remoteAttn.flagged.map((f) => [f.chatId, f.reason])), [remoteAttn]);
   // The other PC's chats shown here that wait on the person: this PC's summary never holds them, so
   // the Flagged tile counts them and the Flagged list shows them (read only), the same chats both times.

@@ -17,6 +17,11 @@
 //!   `triage` carries the idle check's priority and kind for the chats it listed, and the chats it
 //!   gave up on; it is never counted. A check's decision is a flagged row; its stall is a stalled
 //!   row; neither shows while the chat has an open wait or a working helper chat.
+//! - A card raised by a chat that works under another shows in the top chat of its chain
+//!   ([`helm_core::db::chain`]), and only that chat waits on the user for it: it is the one in
+//!   `needs_you`, naming the chat that asked. The asking chat is not counted, muted or not.
+//!   `asks` lists every chat holding a card and the chat that shows it; whoever answers or relays
+//!   the card itself goes by that list, as the card still belongs to the chat that asked.
 //! - `busy` counts starting, running and stopping chats.
 //! - The running, stalled, unread and finished groups list at most [`MAX_ROWS`] **per profile**,
 //!   newest activity first: every consumer shows one profile at a time, so one profile's busy
@@ -32,7 +37,7 @@
 use crate::runtime::Shared;
 use crate::types::*;
 use rusqlite::{params, Transaction};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The most rows each of the capped groups (running, stalled, unread, finished) lists per profile.
 pub const MAX_ROWS: usize = 8;
@@ -87,6 +92,8 @@ struct Cand {
     helpers: bool,
     /// Marked addressed or snoozed, with no activity since.
     quiet: bool,
+    /// The chat's newest activity.
+    stamp: i64,
     /// The idle check's reason, while its verdict is current and triage is on.
     flagged: Option<String>,
     /// What sort of verdict that is: a stall is listed with the stuck chats, not flagged.
@@ -116,6 +123,35 @@ pub fn reason(kind: AttentionKind, marked: bool) -> &'static str {
         AttentionKind::Stalled => "No output for a while; it may be stuck",
         AttentionKind::Triage => "May still need you",
     }
+}
+
+/// The reason a row is listed for a card of a chat that works under it; `more` other chats under
+/// it ask something too.
+fn reason_below(title: &str, kind: AttentionKind, more: usize) -> String {
+    let what = match kind {
+        AttentionKind::Question => "has a question for you",
+        AttentionKind::Plan => "has a plan for you to review",
+        _ => "needs your approval",
+    };
+    match more {
+        0 => format!("\"{title}\" {what}"),
+        1 => format!("\"{title}\" {what}, and 1 more chat is waiting"),
+        n => format!("\"{title}\" {what}, and {n} more chats are waiting"),
+    }
+}
+
+/// Whether the user set `chat` aside (addressed, or snoozed past `now`) at or after `stamp`.
+fn set_aside_since(
+    tx: &Transaction<'_>,
+    chat: &str,
+    stamp: i64,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM chat_attention WHERE chat_id = ?1
+           AND (addressed_at >= ?2 OR (snoozed_until > ?3 AND snoozed_at >= ?2)))",
+    )?
+    .query_row(params![chat, stamp, now], |r| r.get(0))
 }
 
 /// What a muted chat's live request is, for the Muted group.
@@ -186,7 +222,8 @@ pub fn compute(
          (SELECT f.question FROM chat_flags f WHERE f.chat_id = c.id), \
          (SELECT f.reason FROM chat_flags f WHERE f.chat_id = c.id), \
          (SELECT COALESCE(g.kind, 'decision') FROM chat_triage g WHERE {current}), \
-         COALESCE(c.profile_id, '')"
+         COALESCE(c.profile_id, ''), \
+         MAX(c.updated_at, COALESCE((SELECT a.last_activity_at FROM chat_activity a WHERE a.chat_id = c.id), 0))"
     );
     let read = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Cand> {
         Ok(Cand {
@@ -214,6 +251,7 @@ pub fn compute(
                 .as_deref()
                 .and_then(crate::triage::Kind::parse),
             profile: r.get(15)?,
+            stamp: r.get(16)?,
         })
     };
     let mut cands: Vec<Cand> = {
@@ -232,7 +270,18 @@ pub fn compute(
         rows.collect::<rusqlite::Result<_>>()?
     };
     let seen: HashSet<String> = cands.iter().map(|c| c.id.clone()).collect();
-    for id in needs.keys().filter(|id| !seen.contains(*id)) {
+    // Each chat holding a card, and the chat that shows it.
+    let mut shown_in: HashMap<&str, String> = HashMap::new();
+    for id in needs.keys() {
+        shown_in.insert(id, helm_core::db::chain::shown_in(tx, id)?);
+    }
+    let unseen: BTreeSet<&str> = needs
+        .keys()
+        .chain(shown_in.values())
+        .map(String::as_str)
+        .filter(|id| !seen.contains(*id))
+        .collect();
+    for id in unseen {
         let mut st = tx.prepare_cached(&format!(
             "SELECT {cols} FROM chats c JOIN projects p ON p.id = c.project_id
              WHERE c.id = ?2 AND c.archived = 0 AND c.side_source_id IS NULL"
@@ -241,6 +290,35 @@ pub fn compute(
         if let Some(c) = rows.next() {
             cands.push(c?);
         }
+    }
+    // The cards of the chats that work under each chat, the ones to raise there; and every card.
+    let mut asks: Vec<AskRow> = vec![];
+    let mut below: HashMap<&str, Vec<(&Cand, AttentionKind)>> = HashMap::new();
+    for c in &cands {
+        let (Some(kind), Some(top)) = (needs.get(&c.id), shown_in.get(c.id.as_str())) else {
+            continue;
+        };
+        let top = cands.iter().find(|t| &t.id == top).unwrap_or(c);
+        let raised = if top.id == c.id {
+            !c.quiet && !c.muted
+        } else {
+            // Set aside where it shows: out until the chat that asked, or the one that shows it,
+            // does something again.
+            let aside = c.quiet || (top.quiet && set_aside_since(tx, &top.id, c.stamp, now)?);
+            if !aside {
+                below.entry(&top.id).or_default().push((c, *kind));
+            }
+            !aside && !top.muted
+        };
+        asks.push(AskRow {
+            chat_id: c.id.clone(),
+            title: c.title.clone(),
+            project: c.project.clone(),
+            profile_id: c.profile.clone(),
+            kind: *kind,
+            shown_in: top.id.clone(),
+            raised,
+        });
     }
     let row = |c: &Cand, kind: AttentionKind| AttentionRow {
         chat_id: c.id.clone(),
@@ -260,6 +338,7 @@ pub fn compute(
         stalled: vec![],
         flagged: vec![],
         muted: vec![],
+        asks,
         triage: if triage_on {
             crate::triage::rows(tx, now)?
         } else {
@@ -283,22 +362,31 @@ pub fn compute(
                 }
             }
         }
-        // A chat marked addressed or snoozed is out until something happens in it.
-        if c.quiet {
+        // The first card from below, in its own words.
+        let from_below = below
+            .get(c.id.as_str())
+            .map(|b| (b[0].1, reason_below(&b[0].0.title, b[0].1, b.len() - 1)));
+        // A chat marked addressed or snoozed is out until something happens in it, or a chat that
+        // works under it asks something since: then it is listed for that alone.
+        if c.quiet && from_below.is_none() {
             continue;
         }
+        let on = !c.quiet;
+        let own = shown_in.get(c.id.as_str()).is_some_and(|t| *t == c.id);
+        let live_need = needs.get(&c.id).copied().filter(|_| on && own);
+        let asked = c.asked.as_ref().filter(|_| on);
         // A muted chat is out of the badge and every group but Running's busy count. What it holds
         // (a live request, or the question its agent flagged) is kept in the Muted group, where the
         // user can find it; it raises no notice.
         if c.muted {
-            let live = needs.get(&c.id).copied();
-            let held = match (live, &c.asked) {
-                (Some(k), _) => Some((muted_kind(k), reason(k, false).to_owned())),
-                (None, Some((question, why))) => Some((
+            let held = match (live_need, from_below, asked) {
+                (Some(k), _, _) => Some((muted_kind(k), reason(k, false).to_owned())),
+                (None, Some((k, why)), _) => Some((muted_kind(k), why)),
+                (None, None, Some((question, why))) => Some((
                     MutedKind::Flag,
                     format!("Asked by the agent: {question} (Why it blocks the work: {why})"),
                 )),
-                (None, None) => None,
+                (None, None, None) => None,
             };
             if let Some((kind, reason)) = held {
                 s.muted.push(MutedRow {
@@ -311,19 +399,21 @@ pub fn compute(
             }
             continue;
         }
-        // A live request (approval, question, plan) comes first; else the agent's own flag.
-        let live_need = needs.get(&c.id).copied();
-        let need = live_need.or(c.asked.as_ref().map(|_| AttentionKind::Question));
-        let unread = c.marked;
+        // A live request (approval, question, plan) comes first, then one from a chat below; else
+        // the agent's own flag.
+        let need = live_need
+            .or(from_below.as_ref().map(|(k, _)| *k))
+            .or(asked.map(|_| AttentionKind::Question));
+        let unread = on && c.marked;
         // A chat that only finished and has not been read is not listed as needing attention and
         // never counted; it sits in `finished` so the finished notices (a toast's withdraw-on-read,
         // the away alerts) still hold it while the reply is unread. A chat the user marked is in
         // `unread` and does not need the second row.
-        let finished = c.completion && !c.marked && c.status == ChatStatus::Idle && !c.error;
-        let stalled = c.stalled && c.status.is_busy();
+        let finished = on && c.completion && !c.marked && c.status == ChatStatus::Idle && !c.error;
+        let stalled = on && c.stalled && c.status.is_busy();
         // The idle check only speaks for a chat the host is not already listing. A decision is
         // flagged; a stall is listed with the stuck chats (the inbox offers Resume).
-        let checked = c.flagged.is_some() && !c.status.is_busy();
+        let checked = on && c.flagged.is_some() && !c.status.is_busy();
         let idle_stalled = checked && c.flagged_kind == Some(crate::triage::Kind::Stalled);
         let flagged = checked && !idle_stalled;
         if need.is_some() || unread || stalled || idle_stalled || flagged {
@@ -342,9 +432,13 @@ pub fn compute(
         }
         if let Some(k) = need {
             let mut r = row(c, k);
-            if let (None, Some((question, why))) = (live_need, &c.asked) {
-                r.reason =
-                    format!("Asked by the agent: {question} (Why it blocks the work: {why})");
+            match (live_need, from_below, asked) {
+                (None, Some((_, why)), _) => r.reason = why,
+                (None, None, Some((question, why))) => {
+                    r.reason =
+                        format!("Asked by the agent: {question} (Why it blocks the work: {why})");
+                }
+                _ => {}
             }
             s.needs_you.push(r);
         }
@@ -611,6 +705,115 @@ mod tests {
             0,
             "decided: no longer waiting"
         );
+    }
+
+    /// A card of a chat that works under another shows in the top chat of its chain, and only
+    /// that chat waits on the user for it.
+    #[test]
+    fn a_card_from_below_shows_in_the_top_chat_of_its_chain() {
+        let (_d, db) = temp_db();
+        let (top, mid, kid) = (chat(&db, "Lead"), chat(&db, "Middle"), chat(&db, "Parser"));
+        let set = |sql: &str, p: &[&str]| exec(&db, sql, p);
+        let nest = "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2";
+        set(nest, &[&top, &mid]);
+        set(nest, &[&mid, &kid]);
+        // Chats started by another chat are muted: their cards show above all the same.
+        for c in [&mid, &kid] {
+            set(
+                "INSERT INTO chat_mutes(chat_id, muted_at) VALUES (?1, 1)",
+                &[c],
+            );
+        }
+        let mut needs = Needs::from([(kid.clone(), AttentionKind::Approval)]);
+        // Where the card shows, whether it is raised, the badge and the rows that wait.
+        let look = |needs: &Needs| {
+            let s = summary(&db, needs);
+            let ask = s.asks.iter().find(|a| a.chat_id == kid).cloned();
+            let rows: Vec<(String, String)> = s
+                .needs_you
+                .iter()
+                .map(|r| (r.chat_id.clone(), r.reason.clone()))
+                .collect();
+            let ask = ask.map(|a| (a.shown_in, a.raised));
+            (ask, s.badge, rows, s.muted.len())
+        };
+        let at = |id: &str, why: &str| {
+            (
+                Some((id.to_owned(), true)),
+                1,
+                vec![(id.to_owned(), why.to_owned())],
+                0,
+            )
+        };
+        let from_parser = "\"Parser\" needs your approval";
+        assert_eq!(look(&needs), at(&top, from_parser));
+
+        // A second chat below waits too: one row and one badge, saying so.
+        needs.insert(mid.clone(), AttentionKind::Question);
+        let (_, badge, rows, _) = look(&needs);
+        assert_eq!((badge, rows.len()), (1, 1));
+        assert!(rows[0].1.ends_with("and 1 more chat is waiting"));
+        // The top chat's own request comes first in its row.
+        needs.insert(top.clone(), AttentionKind::Plan);
+        let s = summary(&db, &needs);
+        assert_eq!((s.badge, s.asks.len()), (1, 3));
+        assert_eq!(s.needs_you[0].reason, "Has a plan for you to review");
+        needs.remove(&mid);
+        needs.remove(&top);
+
+        // Set aside after the card came: out, though the card still shows there. Something new
+        // from the chat that asked brings it back, and nothing else of the chat set aside.
+        set(
+            "INSERT INTO unread_marks(chat_id, token, marked_at) VALUES (?1, 't', 1)",
+            &[&top],
+        );
+        set(
+            "INSERT INTO chat_attention(chat_id, addressed_at) VALUES (?1, 1000)",
+            &[&top],
+        );
+        assert_eq!(
+            look(&needs),
+            (Some((top.clone(), false)), 0, vec![], 0),
+            "set aside"
+        );
+        set("UPDATE chats SET updated_at = 2000 WHERE id = ?1", &[&kid]);
+        assert_eq!(look(&needs), at(&top, from_parser));
+        assert!(summary(&db, &needs).unread.is_empty());
+
+        // A muted top chat holds it in the Muted group.
+        set(
+            "INSERT INTO chat_mutes(chat_id, muted_at) VALUES (?1, 1)",
+            &[&top],
+        );
+        let s = summary(&db, &needs);
+        assert_eq!((s.badge, s.needs_you.len()), (0, 0));
+        assert_eq!(s.muted[0].reason, from_parser);
+        set("DELETE FROM chat_mutes", &[]);
+        set("DELETE FROM chat_attention", &[]);
+        set("DELETE FROM unread_marks", &[]);
+
+        // The top chat rolled over and its link was not moved: the newest session shows it.
+        let (second, newest) = (chat(&db, "Lead"), chat(&db, "Lead"));
+        let roll = "UPDATE chats SET archived = 1, next_session_id = ?1 WHERE id = ?2";
+        set(roll, &[&second, &top]);
+        set(roll, &[&newest, &second]);
+        assert_eq!(look(&needs), at(&newest, from_parser));
+
+        // Archived with nothing after it: the card shows in the chat below. Then in the chat that
+        // asked, when its parent is gone, is another person's or links back to it.
+        set("UPDATE chats SET archived = 1 WHERE id = ?1", &[&newest]);
+        assert_eq!(look(&needs), at(&mid, from_parser));
+        let own = "Waiting for your approval";
+        set(
+            "UPDATE chats SET profile_id = 'p-sam' WHERE id = ?1",
+            &[&mid],
+        );
+        assert_eq!(look(&needs), at(&kid, own));
+        set("UPDATE chats SET profile_id = '' WHERE id = ?1", &[&mid]);
+        set(nest, &[&kid, &mid]);
+        assert_eq!(look(&needs), at(&kid, own));
+        set("DELETE FROM chats WHERE id = ?1", &[&mid]);
+        assert_eq!(look(&needs), at(&kid, own));
     }
 
     #[test]

@@ -1,7 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConsentRequest } from '../api/consent.ts';
-import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
+import type { AskRow, ThreadState } from '../api/types.ts';
+import { asksBelow, askId, defaultIndex, expiredRequest, expiresIn, moveIndex, newerCards, openAsk, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
+
+test('a chat shows the cards of the chats that work under it, each chat once, and a late read undoes nothing', () => {
+  const ask = (chatId: string, shownIn: string): AskRow => ({ chatId, shownIn, title: chatId.toUpperCase(), project: 'p', profileId: '', kind: 'approval', raised: true });
+  const all = [ask('top', 'top'), ask('kid', 'top'), ask('kid', 'top'), ask('other', 'else')];
+  assert.deepEqual(asksBelow(all, 'top'), [{ chatId: 'kid', title: 'KID' }], 'not its own, which it holds already');
+  assert.deepEqual(asksBelow(all, 'kid'), []);
+  assert.deepEqual(asksBelow(undefined, 'top'), [], 'an older host sends none');
+  const by = asksBelow(all, 'top')[0]!;
+  assert.notEqual(askId('ui-1', by), askId('ui-1'), 'two chats may name their cards alike');
+
+  const thread = (revision: number) => ({ chatId: 'kid', revision, interactions: [] }) as unknown as ThreadState;
+  const held = newerCards(newerCards(undefined, { thread: thread(5) }), { pending: [] });
+  assert.equal(newerCards(held, { thread: thread(4) }).thread?.revision, 5);
+  assert.equal(newerCards(held, { thread: null }).thread?.revision, 5, 'a failed read keeps what shows');
+  assert.equal(newerCards(held, { thread: thread(6) }).thread?.revision, 6);
+  assert.deepEqual(newerCards(held, { thread: thread(6) }).pending, []);
+  assert.equal(newerCards(undefined, { thread: null }).thread, null);
+});
 
 test('1-9 pick an option that exists; other keys pick nothing', () => {
   assert.equal(pickIndex('1', 3), 0);

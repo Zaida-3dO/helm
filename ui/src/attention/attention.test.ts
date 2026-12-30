@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConsentRequest } from '../api/consent.ts';
 import type { AttentionRow, AttentionSummary, Interaction } from '../api/types.ts';
-import { answersInRow, askLine, countText, failedChecks, flagFor, inboxCount, inboxRows, mutedKindLabel, mutedRows, nextAttention, parseDelayMinutes, priorityFor, scopeAttention, snoozeChoices, triageKindFor, whenText } from './model.ts';
+import { answersInRow, askerOf, askLine, countText, failedChecks, flagFor, inboxCount, inboxRows, mutedKindLabel, mutedRows, nextAttention, parseDelayMinutes, priorityFor, scopeAttention, snoozeChoices, triageKindFor, whenText } from './model.ts';
 
 const row = (chatId: string, kind: AttentionRow['kind'] = 'question'): AttentionRow => ({ chatId, title: chatId, project: 'p', kind, reason: 'r', profileId: '' });
 const summary = (over: Partial<AttentionSummary> = {}): AttentionSummary => ({
@@ -15,6 +15,7 @@ const summary = (over: Partial<AttentionSummary> = {}): AttentionSummary => ({
   stalled: [],
   flagged: [],
   muted: [],
+  asks: [],
   triage: [],
   revision: 1,
   ...over,
@@ -74,6 +75,16 @@ test('a row answers a request only when its one line is all there is to it; anyt
   for (const [what, over, here] of requests) assert.equal(answersInRow({ consent: request(over) }), here, what);
   assert.equal(answersInRow({ interaction: card({ attention: 'plan' }), consent: request({}) }), false, 'the card on the row decides, not the request behind it');
   assert.equal(answersInRow({}), false);
+});
+
+test('a row answers the card of the chat that asked: its own first, else one that shows there and is raised', () => {
+  const ask = (chatId: string, shownIn: string, raised = true) => ({ chatId, shownIn, title: chatId, project: 'p', profileId: '', kind: 'approval' as const, raised });
+  const s = summary({ asks: [ask('kid', 'top'), ask('quiet', 'lead', false), ask('own', 'own')] });
+  assert.equal(askerOf(s, 'top'), 'kid');
+  assert.equal(askerOf({ asks: [...s.asks, ask('top', 'top')] }, 'top'), 'top');
+  assert.equal(askerOf(s, 'lead'), 'lead', 'set aside or muted: nothing to answer from the row');
+  assert.equal(askerOf(s, 'own'), 'own');
+  assert.equal(askerOf(null, 'x'), 'x');
 });
 
 test('the count is the badge, never fewer than the rows, with "+" when the host holds more', () => {

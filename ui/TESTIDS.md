@@ -87,6 +87,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `ask-over` | The open ask card at the foot of the chat: an approval, a question, a plan, or choices a reply ends on | the card inside has `data-settled` = `true` once its buttons count (a click before that does nothing) |
 | `ask-put-away` / `ask-clear` | The card's minus, which puts it away as a row, and the cross that clears an expired one | |
 | `ask-waiting` / `ask-open` / `asks-unread` | One row at the bottom of the chat for an ask that is not open, and its button that opens it; the row that stands there when the approvals could not be read | `ask-waiting`: `data-kind`, `data-expired` |
+| `ask-by` | On a card, the button that names the chat that asked, where that is a chat working under the open one; it opens it | `data-chat-id` |
 | `ask-expired` / `ask-again` | An approval that ran out of time, opened, and its Ask me again button | |
 | `ask-place` | The chip on an approval that opens the Settings page it changes | `data-page` = the page id |
 | `answer-popup` / `answer-option` / `answer-other` / `answer-send` | The card for choices a reply ends on: the card, one choice, the own-words field, and Send (only when several can be picked) | |

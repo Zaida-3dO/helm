@@ -3,13 +3,19 @@
 
 import type { ConsentRequest } from '../api/consent.ts';
 import type { InteractionAnswer } from '../api/ops.ts';
-import type { Interaction } from '../api/types.ts';
+import type { AskRow, Interaction, ThreadState } from '../api/types.ts';
 import type { ReplyQuestion } from '../actions/options.ts';
 
 /** Keys in the first 400 ms after a card (or a new step) appears are ignored. */
 export const KEY_GUARD_MS = 400;
 
 export type AskKind = 'question' | 'approve' | 'plan';
+
+/** The chat that asked, where its card shows in the chat it works under. */
+export interface From {
+  chatId: string;
+  title: string;
+}
 
 /** One thing a chat waits for the user on. */
 export type Ask = {
@@ -23,9 +29,35 @@ export type Ask = {
   /** Helm is checking whether it can answer this one itself. */
   checking?: boolean;
   expired?: boolean;
+  /** Set where another chat asked: one that works under the open one. */
+  by?: From;
 } & ({ from: 'agent'; card: Interaction } | { from: 'consent'; request: ConsentRequest } | { from: 'reply'; asked: ReplyQuestion });
 
 export const KIND_LABEL: Record<AskKind, string> = { question: 'Question', approve: 'Approve', plan: 'Plan' };
+
+/** The other chats whose cards the open chat shows, each once, in the host's order. */
+export function asksBelow(asks: readonly AskRow[] | undefined, chatId: string): From[] {
+  const out = new Map<string, From>();
+  for (const a of asks ?? []) if (a.shownIn === chatId && a.chatId !== chatId) out.set(a.chatId, { chatId: a.chatId, title: a.title });
+  return [...out.values()];
+}
+
+/** What a chat below asks: its thread (null when it could not be read) and its approvals. */
+export interface Cards {
+  thread?: ThreadState | null;
+  pending?: ConsentRequest[];
+}
+
+/** The cards with `next` read in: a thread read late never undoes a newer one. */
+export function newerCards(was: Cards | undefined, next: Cards): Cards {
+  const old = was?.thread && next.thread !== undefined && (next.thread === null || next.thread.revision < was.thread.revision);
+  return { ...was, ...next, ...(old ? { thread: was.thread } : {}) };
+}
+
+/** A card's id among all the open chat shows: two chats may name theirs alike. */
+export function askId(id: string, by?: From): string {
+  return by ? `${by.chatId}/${id}` : id;
+}
 
 /** The kind of the agent's own card. */
 export function agentKind(i: Pick<Interaction, 'attention'>): AskKind {

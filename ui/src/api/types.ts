@@ -6,6 +6,7 @@ import type { SendBehavior } from './generated/index.ts';
 
 export type {
   AttentionKind,
+  AskRow,
   AttentionRow,
   AttentionSummary,
   BackgroundTask,

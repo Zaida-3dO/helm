@@ -108,6 +108,8 @@ impl Host for ChatRuntime {
         self.attention().is_ok_and(|s| {
             s.needs_you.iter().any(|r| r.chat_id == chat_id)
                 || s.muted.iter().any(|r| r.chat_id == chat_id)
+                // A card it raised shows in the chat it works under, and waits there.
+                || s.asks.iter().any(|r| r.chat_id == chat_id)
         })
     }
 

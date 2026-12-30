@@ -2,11 +2,13 @@
 // (fixtures/w4-hosttools.json): a chat calls Helm's host tools through the in-process helm MCP
 // server and the request channel; the settings toast offers Undo; the Allow card ignores a click
 // before its settle window and decides after it; the decision reaches the agent once, as a note
-// from Helm.
+// from Helm. Last, the cards of a chat that works under another: they show in that one, which alone
+// waits on the user, and the answers reach the chat that asked.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,6 +141,48 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
       assert.deepEqual(await app!.cspViolations(), []);
     } finally {
       await shot(page(), OUT, "w4-hosttools-allow");
+    }
+  });
+
+  test("H4: the cards of a chat below show in the chat it works under, and the answers reach the chat that asked", async () => {
+    const waits = async () => ((await api(page(), "attention_get", {})) as { needsYou: Json[] }).needsYou.map((r) => r.chatId);
+    try {
+      const below = ((await api(page(), "chat_create", { cwd: work })) as { id: string }).id;
+      await api(page(), "chat_rename", { chatId: below, title: "Fix the parser" });
+      await api(page(), "chat_organize", { chatId: below, parentChatId: chat });
+      await api(page(), "chat_send", { chatId: below, submissionId: randomUUID(), text: "[HT-BELOW] fix it", action: "default", draftRevision: 0 });
+      // The open chat shows the approval; the question waits its turn in the row above the composer
+      // or the other way round, as they came. Each says which chat asked.
+      const answer = await until("the allow answer", () => mcpAnswer(14));
+      assert.match(String(((answer.result as Json).structuredContent as Json).note), /the chat they are talking to/);
+      await until("both cards in the chat above", async () => ((await page().locator(`.ask, ${tid("ask-waiting")}`).count()) === 2 ? true : undefined));
+      assert.equal(await page().getAttribute(tid("chat-view"), "data-chat-id"), chat);
+      assert.equal(await page().getAttribute(tid("ask-by"), "data-chat-id"), below);
+      assert.equal(await page().textContent(tid("ask-by")), "Fix the parser");
+      assert.deepEqual(await waits(), [chat], "only the chat above waits on the user");
+      await shot(page(), OUT, "w4-hosttools-below");
+
+      // A restart of the window keeps them.
+      await page().reload();
+      await page().waitForSelector(tid("chat-item", `[data-chat-id="${chat}"]`), { timeout: 30_000 });
+      await page().click(tid("chat-item", `[data-chat-id="${chat}"]`));
+      await until("both cards after a reload", async () => ((await page().locator(`.ask, ${tid("ask-waiting")}`).count()) === 2 ? true : undefined));
+
+      for (const kind of ["approve", "question"]) {
+        if ((await page().locator(`.ask[data-kind="${kind}"]`).count()) === 0) await page().locator(tid("ask-waiting", `[data-kind="${kind}"]`)).locator(tid("ask-open")).click();
+        await page().waitForSelector(`.ask[data-kind="${kind}"][data-settled="true"]`, { timeout: 10_000 });
+        await page().click(kind === "approve" ? tid("allow-allow") : tid("question-button", '[data-option="The release branch"]'));
+        await page().waitForSelector(`.ask[data-kind="${kind}"]`, { state: "detached", timeout: 10_000 });
+      }
+      const list = (await api(page(), "consent_list", { chatId: below })) as { pending: unknown[]; decided: Json[] };
+      assert.deepEqual([list.pending.length, list.decided[0].state, list.decided[0].decidedVia], [0, "allowed", "app"]);
+      // The question's answer reached the agent below, and its turn went on.
+      const got = await until("the answer below", () => fakeIn().find((r) => r.type === "control_response" && (r.response as Json).request_id === "q-below"));
+      assert.match(JSON.stringify(got), /The release branch/);
+      await until("nothing waits", async () => ((await waits()).length === 0 ? true : undefined));
+      assert.deepEqual(await app!.cspViolations(), []);
+    } finally {
+      await shot(page(), OUT, "w4-hosttools-below-after");
     }
   });
 });

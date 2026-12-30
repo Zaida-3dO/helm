@@ -5,7 +5,9 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode, Ref } from 'react';
 import { Button } from '../ui/index.ts';
 import { IconHelp, IconHourglass, IconMinus, IconPlan, IconSend, IconShield, IconX } from '../ui/icons.tsx';
-import { KIND_LABEL, type AskKind } from './model.ts';
+import { handleLink } from '../panel/links.ts';
+import { chatHref } from '../markdown/links.ts';
+import { KIND_LABEL, type AskKind, type From } from './model.ts';
 import './ask.css';
 
 export function AskIcon({ kind, expired, size = 15 }: { kind: AskKind; expired?: boolean; size?: number }) {
@@ -20,6 +22,8 @@ export interface AskFrameProps extends Omit<HTMLAttributes<HTMLDivElement>, 'tit
   /** What stands beside the kind: "1 of 2", "expires in 24 min". */
   meta?: ReactNode;
   title: ReactNode;
+  /** The chat that asked, where it is not the open one. */
+  by?: From;
   expired?: boolean;
   /** The minus: the card waits in the bottom row. */
   onPutAway?: () => void;
@@ -30,7 +34,7 @@ export interface AskFrameProps extends Omit<HTMLAttributes<HTMLDivElement>, 'tit
   boxRef?: Ref<HTMLDivElement>;
 }
 
-export function AskFrame({ kind, label, meta, title, expired, onPutAway, onClear, foot, children, boxRef, className, ...rest }: AskFrameProps) {
+export function AskFrame({ kind, label, meta, title, by, expired, onPutAway, onClear, foot, children, boxRef, className, ...rest }: AskFrameProps) {
   return (
     <div ref={boxRef} role="group" aria-label={KIND_LABEL[kind]} tabIndex={-1} className={`ask${className ? ` ${className}` : ''}`} data-kind={kind} data-expired={expired || undefined} {...rest}>
       <header className="ask-head">
@@ -51,6 +55,14 @@ export function AskFrame({ kind, label, meta, title, expired, onPutAway, onClear
         )}
       </header>
       <div className="ask-body">
+        {by && (
+          <div className="ask-by">
+            Asked by{' '}
+            <button type="button" className="ask-by-chat" data-testid="ask-by" data-chat-id={by.chatId} title="Open that chat" onClick={() => void handleLink({ kind: 'chat', href: chatHref(by.chatId) }, { chatId: by.chatId })}>
+              {by.title}
+            </button>
+          </div>
+        )}
         <div className="ask-title" dir="auto">
           {title}
         </div>

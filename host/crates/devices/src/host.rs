@@ -2186,6 +2186,24 @@ impl ChatPort for HostPort {
             Ok(json!({
                 "needsYou": pick("needsYou"),
                 "flagged": pick("flagged"),
+                // The cards these chats show or raised, so a card of a chat that works under one
+                // of them shows there on the other PC too.
+                "asks": summary
+                    .get("asks")
+                    .and_then(Value::as_array)
+                    .map(|rows| {
+                        rows.iter()
+                            .filter(|r| {
+                                ["chatId", "shownIn"].iter().any(|k| {
+                                    r.get(k)
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|c| want.contains(c))
+                                })
+                            })
+                            .cloned()
+                            .collect::<Vec<Value>>()
+                    })
+                    .unwrap_or_default(),
             }))
         })
     }

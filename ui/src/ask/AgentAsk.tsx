@@ -53,7 +53,7 @@ function points(about: { pros: string; cons: string; cost: string } | undefined)
 /** An answer that lets something happen: never given by Enter or a number key. */
 const allows = (option: string) => option !== 'Deny' && option !== 'Stop turn' && option !== 'Keep planning';
 
-export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, byUser }: AskBodyProps & { card: Interaction; onAnswer: (requestId: string, answer: InteractionAnswer) => void; lock: string | null }) {
+export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, byUser, by }: AskBodyProps & { card: Interaction; onAnswer: (requestId: string, answer: InteractionAnswer) => void; lock: string | null }) {
   const kind = agentKind(i);
   const step = `${i.id}:${i.step ?? 0}`;
   const settle = useSettle(step);
@@ -126,6 +126,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
       kind={kind}
       meta={[steps > 1 ? `${at + 1} of ${steps}` : '', i.header ?? ''].filter(Boolean).join(' · ')}
       title={kind === 'question' ? i.title || 'Your agent needs an answer' : <Inert text={i.title ?? ''} />}
+      by={by}
       onPutAway={onPutAway}
       data-testid="interaction-card"
       data-attention={kind === 'approve' ? 'approval' : kind}

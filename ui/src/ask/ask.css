@@ -66,6 +66,25 @@
   overflow: auto;
   padding: 2px calc(18 * var(--ui-unit)) var(--space-1);
 }
+.ask-by {
+  color: var(--secondary);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+.ask-by-chat,
+.ask-by-chat:hover:not(:disabled) {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+.ask-by-chat:hover:not(:disabled) {
+  text-decoration: underline;
+}
 .ask-title {
   font-size: var(--type-lg);
   font-weight: 600;

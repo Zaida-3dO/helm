@@ -532,7 +532,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     rows: view.rows,
     remote: !!remote,
     lock: remote && !remote.state.live ? remote.state.text : null,
-    onAnswer: (id, a) => void ops.answer(chatId, id, a).catch(() => undefined),
+    onAnswer: (asker, id, a) => void ops.answer(asker, id, a).catch(() => undefined),
   });
 
   if (!chat) return <div className="chat-loading muted">{notice ?? 'Loading the chat…'}</div>;

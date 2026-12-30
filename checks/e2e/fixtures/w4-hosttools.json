@@ -1,5 +1,5 @@
 {
-  "description": "w4-hosttools e2e: a [HT-TOOLS] prompt calls Helm's host tools through the helm MCP server (list chats, update a setting, request an Allow); any other prompt (the decision note) is answered 'noted'.",
+  "description": "w4-hosttools e2e: a [HT-TOOLS] prompt calls Helm's host tools through the helm MCP server (list chats, update a setting, request an Allow); a [HT-BELOW] prompt requests an Allow and then asks a question, which ends its turn when answered; any other prompt (the decision note) is answered 'noted'.",
   "steps": [
     {
       "repeat": [
@@ -115,10 +115,103 @@
           ],
           "else": [
             {
-              "text": "noted"
-            },
-            {
-              "result": "noted"
+              "if": {
+                "saved": "p",
+                "contains": "[HT-BELOW]"
+              },
+              "then": [
+                {
+                  "mcp": {
+                    "message": {
+                      "jsonrpc": "2.0",
+                      "id": 0,
+                      "method": "initialize",
+                      "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {}
+                      }
+                    }
+                  },
+                  "as": "mcpinit"
+                },
+                {
+                  "mcp": {
+                    "hook": {
+                      "toolUseId": "tu_below"
+                    },
+                    "message": {
+                      "jsonrpc": "2.0",
+                      "id": 14,
+                      "method": "tools/call",
+                      "params": {
+                        "name": "app_request_allow",
+                        "arguments": {
+                          "action": "test_action",
+                          "target": {
+                            "name": "below"
+                          },
+                          "reason": "The chat below asks for this."
+                        }
+                      }
+                    }
+                  },
+                  "as": "tu_below"
+                },
+                {
+                  "emit": {
+                    "type": "control_request",
+                    "request_id": "q-below",
+                    "request": {
+                      "subtype": "can_use_tool",
+                      "tool_name": "AskUserQuestion",
+                      "input": {
+                        "questions": [
+                          {
+                            "question": "Which branch should the fix go on?",
+                            "header": "Branch",
+                            "options": [
+                              {
+                                "label": "The release branch",
+                                "description": "Ships with the next version"
+                              },
+                              {
+                                "label": "A branch of its own",
+                                "description": "Reviewed by itself"
+                              }
+                            ],
+                            "multiSelect": false
+                          }
+                        ]
+                      },
+                      "tool_use_id": "tu_q_below"
+                    }
+                  }
+                },
+                {
+                  "await": {
+                    "type": "control_response",
+                    "response": {
+                      "request_id": "q-below"
+                    }
+                  },
+                  "as": "ans",
+                  "timeoutMs": 600000
+                },
+                {
+                  "text": "Thanks, carrying on."
+                },
+                {
+                  "result": "done"
+                }
+              ],
+              "else": [
+                {
+                  "text": "noted"
+                },
+                {
+                  "result": "noted"
+                }
+              ]
             }
           ]
         }

@@ -20,6 +20,7 @@
 // the chat's own words are.)
 
 import type { Api } from './client.ts';
+import type { AskRow } from './generated/AskRow.ts';
 import type { AttentionKind } from './generated/AttentionKind.ts';
 import type { ItemLink } from './itemlinks.ts';
 import type { ModelCatalogue } from './types.ts';
@@ -67,8 +68,9 @@ export function remoteChatOps(api: Api) {
     /** Board-item links of chats that run on other PCs, read from the PCs that run them. Same
      * shape as the local `item_links_for_chats`, so the sidebar can merge the two. */
     itemLinks: (chatIds: string[]) => api<{ links: ItemLink[] }>('devices_item_links', { chatIds }),
-    /** Needs-you and flag rows of chats that run on other PCs. */
-    attention: (chatIds: string[]) => api<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[] }>('devices_attention', { chatIds }),
+    /** Needs-you and flag rows of chats that run on other PCs, and the cards they show or raised
+     *  (`asks` is missing from an older Helm). */
+    attention: (chatIds: string[]) => api<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks?: AskRow[] }>('devices_attention', { chatIds }),
   };
 }
 
