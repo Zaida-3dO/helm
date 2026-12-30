@@ -553,7 +553,7 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         .await
         .unwrap(),
     );
-    let (sidb, _) = h.send(&b, "job b", "default").await;
+    let sidb = h.send_from_agent(&b, "job b");
     let c = new_id(
         h.call(
             "chat_create",
@@ -562,7 +562,7 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         .await
         .unwrap(),
     );
-    let (sidc, _) = h.send(&c, "job c", "default").await;
+    let sidc = h.send_from_agent(&c, "job c");
     h.until("both waits are recorded", |h| {
         h.status(&b) == "starting"
             && h.state(&sidb) == "saved"
@@ -641,7 +641,7 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         .await
         .unwrap(),
     );
-    let (sidd, _) = h.send(&d, "job d", "default").await;
+    let sidd = h.send_from_agent(&d, "job d");
     h.until("D waits in the line", |h| {
         h.status(&d) == "starting"
             && h.state(&sidd) == "saved"
@@ -720,7 +720,7 @@ async fn local_turns_wait_on_what_the_server_says_it_carries() {
         .await
         .unwrap(),
     );
-    let (sidb, _) = h.send(&b, "job b", "default").await;
+    let sidb = h.send_from_agent(&b, "job b");
     h.until("B waits on the server's busy word", |h| {
         h.status(&b) == "starting"
             && h.state(&sidb) == "saved"

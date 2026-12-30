@@ -1242,7 +1242,7 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         .await
         .unwrap(),
     );
-    let (sid3, _) = h.send(&third, "job three", "default").await;
+    let sid3 = h.send_from_agent(&third, "job three");
     h.until("the third waits at its start", |h| {
         h.status(&third) == "starting" && h.state(&sid3) == "saved" && !asked(h, &third)
     })
@@ -1330,7 +1330,7 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         .await
         .unwrap(),
     );
-    let (sid5, _) = h.send(&c5, "job five", "default").await;
+    let sid5 = h.send_from_agent(&c5, "job five");
     h.until("the fifth waits for the place", |h| {
         h.status(&c5) == "starting" && !asked(h, &c5)
     })
@@ -1343,7 +1343,7 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         .await
         .unwrap(),
     );
-    let (sid6, _) = h.send(&c6, "job six", "default").await;
+    let sid6 = h.send_from_agent(&c6, "job six");
     let ahead_of = |h: &H, id: &str| {
         h.col(&format!(
             "SELECT COALESCE(local_ahead, 'NULL') FROM chat_activity WHERE chat_id = '{id}'"

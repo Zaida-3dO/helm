@@ -496,6 +496,25 @@ impl H {
         (sid, r)
     }
 
+    /// A message from another chat: unlike a typed one, it waits its turn on a local server.
+    pub fn send_from_agent(&self, chat: &str, text: &str) -> String {
+        let sid = uuid::Uuid::new_v4().to_string();
+        crate::submit::host_send(
+            &self.rt,
+            crate::submit::HostSend {
+                chat_id: chat,
+                submission_id: &sid,
+                text,
+                origin: crate::types::SubmissionOrigin::OtherChat,
+                page: None,
+                kind: None,
+                wait: None,
+            },
+        )
+        .unwrap();
+        sid
+    }
+
     /// The next worker a chat starts, waited for as [`H::until`] waits. A test that expects no
     /// worker checks for that itself.
     #[track_caller]
