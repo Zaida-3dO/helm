@@ -164,6 +164,7 @@ pub enum AlertLevel {
     Today,
     Soon,
     Note,
+    Message,
     Over,
 }
 
@@ -174,6 +175,7 @@ impl AlertLevel {
             "today" => AlertLevel::Today,
             "soon" => AlertLevel::Soon,
             "note" => AlertLevel::Note,
+            "message" => AlertLevel::Message,
             "over" => AlertLevel::Over,
             _ => return None,
         })
@@ -195,6 +197,10 @@ pub struct TelegramAlert {
     /// The bot has sent it, as message `message_id`. Otherwise Helm is asked to keep it.
     pub sent: bool,
     pub message_id: Option<i64>,
+    /// The program that posted a `message` the gate is to read.
+    pub from: Option<String>,
+    /// Who it says asked for it, and in what words.
+    pub asked: Option<String>,
 }
 
 /// Who wrote a Telegram group message, as the hub saw them. Anyone in a listed group may write:
@@ -1884,6 +1890,8 @@ impl Client {
                     sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
                     sent: v.get("sent").and_then(Value::as_bool) == Some(true),
                     message_id: v.get("messageId").and_then(Value::as_i64),
+                    from: s("from"),
+                    asked: s("asked"),
                 };
                 let sent = alert.sent;
                 let sink = self.sink.clone();

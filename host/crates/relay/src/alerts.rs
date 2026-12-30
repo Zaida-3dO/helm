@@ -4,6 +4,8 @@
 //! - an alert that can wait, offered to Helm before the bot says anything. One that needs a look
 //!   soon gets a line on the person's pinned list, one that is background is held for their
 //!   digest. `Ok` means Helm has it; anything else and the bot sends it itself.
+//! - a `message` from a program on the home network, offered the same way: it waits in the
+//!   person's ledger like a chat's message, and their Telegram chat decides what becomes of it.
 //! - word of a message the bot has sent, noted as being on the person's phone, so their Telegram
 //!   chat answers or edits it instead of saying the same again.
 //! - word that what one was about is over: its line comes off the pinned list.
@@ -39,6 +41,7 @@ pub(crate) fn take(
     match a.level {
         AlertLevel::Soon => on_the_list(c, line.ok_or("there is no line to the hub")?, a, now),
         AlertLevel::Note => for_the_digest(c, a, now),
+        AlertLevel::Message => for_the_gate(c, a, now),
         AlertLevel::Wake | AlertLevel::Today => Err("that one rings now".into()),
         AlertLevel::Over => unreachable!("handled above"),
     }
@@ -117,6 +120,45 @@ fn for_the_digest(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
             now,
         )?;
         tg_ledger::decide(tx, &id, State::Held, None, None, None, now)?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .map_err(|_| "it could not be kept".to_owned())
+}
+
+/// A `message`: a row the person's Telegram chat decides, like a message from a chat. Past the
+/// hourly limit for the queue it is kept back for the digest, so a program that posts in a loop
+/// does not reach the phone that way.
+fn for_the_gate(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
+    let app = a.from.as_deref().unwrap_or("on the home network");
+    let from = match &a.topic {
+        Some(t) => format!("the app {app} ({t})"),
+        None => format!("the app {app}"),
+    };
+    // Only a chat's quote is checked against what somebody really wrote, so say this one is not.
+    let asked = a
+        .asked
+        .as_ref()
+        .map(|w| format!("{w} (the app's word for it, not checked by Helm)"));
+    let in_budget = crate::notify::INTAKE.take(&c.profile_id, now);
+    c.db.write(|tx| {
+        let id = tg_ledger::insert(
+            tx,
+            &tg_ledger::NewRow {
+                profile_id: &c.profile_id,
+                from_chat_id: "",
+                from_title: &from,
+                kind: Kind::Message,
+                text: a.text.trim(),
+                options: &[],
+                ask_id: Some(&row_name(&a.id)),
+                asked: asked.as_deref(),
+            },
+            now,
+        )?;
+        if !in_budget {
+            let why = Some("the hourly limit for the queue is reached");
+            tg_ledger::decide(tx, &id, State::Held, None, why, None, now)?;
+        }
         Ok::<_, rusqlite::Error>(())
     })
     .map_err(|_| "it could not be kept".to_owned())
@@ -283,6 +325,8 @@ mod tests {
             sent_at: 0,
             sent: false,
             message_id: None,
+            from: None,
+            asked: None,
         };
         let long = "a very long name of a thing that goes on and on";
         for (topic, onto, want) in [

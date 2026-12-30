@@ -1,5 +1,5 @@
 //! Alerts from other programs, over HTTP, against a recording fake Bot API: who may post them, the
-//! four levels, never twice, taken back, repeats, pictures, and what Helm is told.
+//! five levels, never twice, taken back, repeats, pictures, and what Helm is told.
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -274,6 +274,32 @@ async fn only_a_well_formed_alert_from_an_alert_token_for_this_bot_is_sent() {
         (ALERTS, with("to", json!("Zed")), 404, "knows nobody"),
         (ALERTS, with("to", json!("Cy")), 409, "no linked Telegram"),
         (ALERTS, with("bot", json!("778")), 409, "another bot"),
+        // Only a `message` may leave out who it is for, and it goes by the gate or not at all.
+        (ALERTS, with("to", Value::Null), 400, "to is missing"),
+        (
+            ALERTS,
+            json!({ "id": "m", "level": "message", "text": "Hi", "buzz": true }),
+            400,
+            "no buzz",
+        ),
+        (
+            ALERTS,
+            json!({ "id": "m", "to": "Bea", "level": "message", "text": "Hi" }),
+            400,
+            "needs asked",
+        ),
+        (
+            ALERTS,
+            json!({ "id": "m", "to": "everyone", "level": "message", "text": "Hi", "asked": " " }),
+            400,
+            "needs asked",
+        ),
+        (
+            ALERTS,
+            json!({ "id": "m", "level": "message", "text": "Hi", "asked": "x".repeat(301) }),
+            400,
+            "asked is longer",
+        ),
     ];
     for (token, body, code, why) in rows {
         let (got, v) = h.ask("POST", "/alert", token, body).await;
@@ -285,6 +311,41 @@ async fn only_a_well_formed_alert_from_an_alert_token_for_this_bot_is_sent() {
     assert_eq!(h.state_of(with("bot", json!("777"))).await, "sent");
     assert_eq!(h.state_of(with("bot", json!(777))).await, "sent");
     assert_eq!(h.api.said().len(), 1, "one name is one message");
+    // A `message` goes to the token's own person unless it names another and says who asked.
+    let rows = [
+        ("m1", None, None, vec!["Ann"]),
+        ("m2", Some("Ann"), None, vec!["Ann"]),
+        (
+            "m3",
+            Some("Bea"),
+            Some("Ann: tell Bea the bins are out"),
+            vec!["Bea"],
+        ),
+        (
+            "m4",
+            Some("everyone"),
+            Some("Ann: tell us all"),
+            vec!["Ann", "Bea"],
+        ),
+    ];
+    for (id, to, asked, people) in rows {
+        let body = json!({ "id": id, "to": to, "level": "message", "text": "Hi", "asked": asked });
+        for _ in 0..2 {
+            let (code, v) = h.post(body.clone()).await;
+            assert_eq!(code, 200, "{v}");
+            let got: Vec<&str> = v["people"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["person"].as_str().unwrap())
+                .collect();
+            assert_eq!(got, people, "{id}");
+        }
+        let said = h.api.said();
+        assert_eq!(said.len(), people.len(), "{id} went once to each");
+        // With no PC to take it, a silent message.
+        assert!(said.iter().all(|s| s.3), "{said:?}");
+    }
     // The token opens nothing else.
     let (code, _) = h.ask("POST", "/mcp", ALERTS, json!({})).await;
     assert_eq!(code, 403);
@@ -622,4 +683,33 @@ async fn helm_keeps_what_can_wait_and_learns_what_was_said() {
         vec!["dishwasher", "dishwasher", "dishwasher", "cat"]
     );
     assert_eq!(sent[1], Value::Null);
+
+    // A `message` is offered with what the gate needs to know. A PC that does not know the level
+    // never answers it, so it goes in silence.
+    frames(&mut pc, "telegram_alert");
+    h.api.said();
+    let message = json!({ "id": "g", "level": "message", "text": "Dinner is ready",
+        "asked": "Ann: tell me when it is" });
+    assert_eq!(h.state_of(message).await, "kept");
+    let offered = frames(&mut pc, "telegram_alert").pop().unwrap();
+    assert_eq!(
+        (&offered["level"], &offered["from"], &offered["asked"]),
+        (
+            &json!("message"),
+            &json!("sensors"),
+            &json!("Ann: tell me when it is")
+        )
+    );
+    assert_eq!(h.api.said(), vec![]);
+    h.bot.tick_alerts(now_ms() + TAKE_WITHIN_MS + 1000).await;
+    assert_eq!(
+        h.api.said(),
+        vec![(
+            "sendMessage".to_owned(),
+            ANN,
+            "Dinner is ready".to_owned(),
+            true,
+            None
+        )]
+    );
 }

@@ -690,6 +690,8 @@ async fn alerts_are_kept_or_left_to_the_bot_and_told_with_the_next_message() {
         sent_at: 0,
         sent,
         message_id: sent.then_some(40),
+        from: None,
+        asked: None,
     };
     let take = |a: TelegramAlert| {
         let (c, line) = (e.ctx.clone(), line.clone());
@@ -754,6 +756,28 @@ async fn alerts_are_kept_or_left_to_the_bot_and_told_with_the_next_message() {
     assert!(on_phone
         .iter()
         .any(|m| m.message_id == Some(40) && m.text == "weekly check needs a look"));
+
+    // An app's message waits for the person's Telegram chat like a chat's own, and only one that
+    // says who asked may reach a phone that gets nothing else. Word that the bot sent it closes it.
+    for (id, asked) in [("m1", None), ("m2", Some("Sam: tell me"))] {
+        let mut m = alert(id, AlertLevel::Message, "washer", false);
+        (m.from, m.asked) = (Some("sensors".into()), asked.map(str::to_owned));
+        take(m).await.unwrap().unwrap();
+    }
+    let waiting = rows(&[State::Pending]);
+    assert_eq!(waiting.len(), 2);
+    for r in &waiting {
+        assert_eq!(r.kind, crate::tg_ledger::Kind::Message);
+        assert_eq!(r.from_title, "the app sensors (washer)");
+        assert_eq!(r.wanted(), r.asked.is_some(), "{r:?}");
+    }
+    for id in ["m1", "m2"] {
+        take(alert(id, AlertLevel::Message, "washer", true))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(rows(&[State::Pending]).is_empty());
 
     // One that rings is the bot's to send.
     assert!(take(alert("4", AlertLevel::Wake, "water", false))

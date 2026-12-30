@@ -525,8 +525,9 @@ Content-Type: application/json
 | Field | |
 |---|---|
 | `id` | The sender's own name for this alert, 120 characters at most. Required |
-| `to` | A person's name, or `everyone` with a linked Telegram account. Required |
-| `level` | `wake`, `today`, `soon`, `note` or `over`, below. Required |
+| `to` | A person's name, or `everyone` with a linked Telegram account. Required, except for `message`, where it defaults to the token's own person |
+| `level` | `wake`, `today`, `soon`, `note`, `message` or `over`, below. Required |
+| `asked` | For `message` only: one short sentence (300 characters at most) saying who asked for this and in what words. Required when `to` names anyone but the token's own person |
 | `text` | What to say, with the markup the bot keeps (`<b>`, `<i>` and so on). Required unless there is a picture or the level is `over` |
 | `onto`, `again` | The `id` of the earlier alert this one is about, and a short text for the reply under it |
 | `buzz` | `true`: the phone buzzes whatever the level |
@@ -540,6 +541,7 @@ Content-Type: application/json
 | `today` | A new message that buzzes |
 | `soon` | Helm puts it on its own list of open things. With no Helm to take it within a minute, a silent message |
 | `note` | Helm keeps it for its next digest. With no Helm to take it within a minute, a silent message |
+| `message` | The person's own Telegram chat decides whether it goes now, later or never, and may reword it. With no Helm to take it within a minute, or with that person's queue off, a silent message. Takes no `buzz` and no `picture` |
 | `over` | Never a message: Helm takes the line for that `topic` off its list. Offered every minute until a PC takes it, for a week |
 
 - **The answer** is `{id, state, people: [{person, state, messageId}]}`, within about 8 seconds. `sent`:
@@ -557,7 +559,34 @@ Content-Type: application/json
   A `wake` alert onto one somebody is already on goes out once, as `today`.
 - **To Helm.** A PC whose `device` frame says `alerts: true` gets `telegram_alert {id, personId, level,
   text, topic, picture, onto, sentAt, sent, messageId}`: with `sent` false to put a `soon` or `note`
-  alert on its list (or take an `over` one off), answered with `telegram_alert_ack {id}`, and with `sent` true to know what went to the phone.
+  alert on its list (or take an `over` one off) or to hand a `message` to the gate (its frame also has `from`,
+  the client's name, and `asked`), answered with `telegram_alert_ack {id}`, and with `sent` true to know what went
+  to the phone. A Helm that does not know a level leaves it unanswered, so the bot sends it.
+
+#### A message from your own app
+
+Any program on the home network can send a person a message that goes through their Telegram gate. Make it a token
+of its own, on the hub, once (the person named here is who it writes to when it leaves out `to`):
+
+```
+helm-hub client add --person <name> --machine <app-name> --scopes alert
+```
+
+Then post it. The `id` is yours to choose; the same one is never sent twice, so make it name the thing said:
+
+```
+curl -X POST http://<hub-address>:<port>/alert \
+  -H "Authorization: Bearer <alert-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"id": "backup-2026-01-31", "level": "message", "text": "The photo backup finished: 214 new pictures."}'
+```
+
+To write to somebody else, or to `everyone`, name them in `to` and say who asked:
+
+```
+  -d '{"id": "bins-2026-01-31", "to": "<name>", "level": "message", "text": "Bins go out tonight.",
+       "asked": "Sam asked: tell them about the bins tonight"}'
+```
 
 Alerts are kept in the hub's database for 30 days.
 

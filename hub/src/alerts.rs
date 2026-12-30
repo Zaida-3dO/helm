@@ -4,7 +4,7 @@
 //! pictures to show) posts it to `POST /alert`, and the bot tells the person. The bot then knows
 //! what it said, so the person can answer "done" and be understood.
 //!
-//! **Four levels**, by how much they may disturb:
+//! **Five levels**, by how much they may disturb:
 //!
 //! | level | how it arrives |
 //! |---|---|
@@ -12,6 +12,10 @@
 //! | `today` | a new message that buzzes |
 //! | `soon` | Helm puts it on its own list of open things; with no Helm to take it, a silent message |
 //! | `note` | Helm keeps it for its next digest; with no Helm to take it, a silent message |
+//! | `message` | the person's own Telegram gate decides whether it goes now, later or never, and may reword it; with no Helm to take it, a silent message |
+//!
+//! A `message` with no `to` is for the person whose token posted it. One for anybody else has to
+//! say in `asked` who asked for it and in what words, which goes with it to the gate.
 //!
 //! A fifth word, `over`, says that what an alert with the same topic was about has stopped: Helm
 //! takes its line off the list. It is never a message, and is offered until a PC takes it.
@@ -30,7 +34,7 @@
 //! What was sent goes down the line with the person's next message (`alerts` on the `telegram`
 //! frame), so Helm knows what "done" is about even when the PC was off.
 
-use crate::auth::Scope;
+use crate::auth::{Client, Scope};
 use crate::relay::{Channel, Line};
 use crate::server::{client_of, refused, unauthorized, AppState};
 use crate::telegram::{now_ms, ApiError, Bridge, Handled, Outgoing, Telegram, MAX_TEXT};
@@ -73,6 +77,8 @@ const MAX_BODY: usize = 28 * 1024 * 1024;
 const MAX_PHOTO: usize = 10 * 1024 * 1024;
 const MAX_ID: usize = 120;
 const MAX_TOPIC: usize = 200;
+/// `asked` is one short sentence.
+const MAX_ASKED: usize = 300;
 
 /// The button under a `wake` alert, and what its message and the tapper are told.
 pub const ON_IT: &str = "I'm on it";
@@ -86,6 +92,7 @@ pub enum Level {
     Today,
     Soon,
     Note,
+    Message,
     Over,
 }
 
@@ -96,6 +103,7 @@ impl Level {
             "today" => Level::Today,
             "soon" => Level::Soon,
             "note" => Level::Note,
+            "message" => Level::Message,
             "over" => Level::Over,
             _ => return None,
         })
@@ -107,6 +115,7 @@ impl Level {
             Level::Today => "today",
             Level::Soon => "soon",
             Level::Note => "note",
+            Level::Message => "message",
             Level::Over => "over",
         }
     }
@@ -553,7 +562,7 @@ impl Picture {
 #[derive(Debug, Clone)]
 pub struct Ask {
     pub id: String,
-    /// A person's name, or `everyone`.
+    /// A person's name, or `everyone`. Empty only for a `message` to the token's own person.
     pub to: String,
     pub level: Level,
     pub text: String,
@@ -568,6 +577,10 @@ pub struct Ask {
     /// that may both speak to a person never do so in two chats.
     pub bot: Option<String>,
     pub picture: Option<Picture>,
+    /// Who asked for a `message` and in what words.
+    pub asked: Option<String>,
+    /// The name of the client that posted it, for the gate that reads a `message`.
+    pub from: String,
 }
 
 impl Ask {
@@ -584,7 +597,8 @@ impl Ask {
             return Err(format!("id is longer than {MAX_ID} characters"));
         }
         let level = text("level").unwrap_or_default();
-        let level = Level::parse(&level).ok_or("level must be wake, today, soon, note or over")?;
+        let level =
+            Level::parse(&level).ok_or("level must be wake, today, soon, note, message or over")?;
         let picture = match v.get("picture") {
             None | Some(Value::Null) => None,
             Some(p) => {
@@ -613,20 +627,40 @@ impl Ask {
         if said.chars().count() > MAX_TEXT - 100 {
             return Err(format!("text is longer than {} characters", MAX_TEXT - 100));
         }
+        let buzz = v.get("buzz").and_then(Value::as_bool).unwrap_or(false);
+        let gated = level == Level::Message;
+        // Either would have to go straight from the hub, past the gate.
+        if gated && (buzz || picture.is_some()) {
+            return Err("a message goes through the person's gate: no buzz and no picture".into());
+        }
+        let asked = text("asked").filter(|_| gated);
+        if asked
+            .as_ref()
+            .is_some_and(|a| a.chars().count() > MAX_ASKED)
+        {
+            return Err(format!("asked is longer than {MAX_ASKED} characters"));
+        }
+        let to = match text("to") {
+            Some(to) => to,
+            None if gated => String::new(),
+            None => return Err("to is missing: a person's name, or everyone".into()),
+        };
         Ok(Ask {
             id,
-            to: text("to").ok_or("to is missing: a person's name, or everyone")?,
+            to,
             level,
             text: said,
             onto: text("onto"),
             again: text("again"),
-            buzz: v.get("buzz").and_then(Value::as_bool).unwrap_or(false),
+            buzz,
             topic: text("topic").map(|t| t.chars().take(MAX_TOPIC).collect()),
             bot: match v.get("bot") {
                 Some(Value::Number(n)) => Some(n.to_string()),
                 _ => text("bot"),
             },
             picture,
+            asked,
+            from: String::new(),
         })
     }
 }
@@ -648,7 +682,9 @@ fn on_it_button(key: i64) -> Value {
 
 impl Telegram {
     /// Tell people something. The answer says, for each, what became of it.
-    pub async fn alert(self: &Arc<Self>, client: i64, ask: Ask) -> Result<Value, Refusal> {
+    pub async fn alert(self: &Arc<Self>, by: &Client, mut ask: Ask) -> Result<Value, Refusal> {
+        let client = by.id;
+        ask.from = by.name.clone();
         let conflict = |why: &str| (StatusCode::CONFLICT, why.to_owned());
         let (Some(store), Some(_)) = (self.alerts.clone(), self.lines()) else {
             return Err(conflict("alerts are off on this hub; nothing was sent"));
@@ -661,7 +697,16 @@ impl Telegram {
                 ));
             }
         }
+        if ask.to.is_empty() {
+            ask.to = by.person.clone();
+        }
         let people = self.people_named(&ask.to)?;
+        let others = ask.to == "everyone" || people.iter().any(|(p, _)| *p != by.person_id);
+        if ask.level == Level::Message && others && ask.asked.is_none() {
+            let why = "a message to anyone but the token's own person needs asked: one sentence \
+                       saying who asked for it and in what words; nothing was sent";
+            return Err((StatusCode::BAD_REQUEST, why.to_owned()));
+        }
         let ask = Arc::new(ask);
         let mut going = Vec::new();
         for (person, bridge) in people {
@@ -780,7 +825,7 @@ impl Telegram {
                 .step(row.key, Standing::Sending, Standing::Offered, due)
                 .unwrap_or(false)
             {
-                self.to_helm(&row, None, false);
+                self.to_helm(&row, None, false, None);
             }
             return;
         }
@@ -788,7 +833,7 @@ impl Telegram {
             // Stored before it is offered, so an answer that comes at once finds it.
             let due = Some(now_ms() + TAKE_WITHIN_MS);
             let moved = store.step(row.key, Standing::Sending, Standing::Offered, due);
-            if moved.unwrap_or(false) && self.to_helm(&row, earlier.as_ref(), false) {
+            if moved.unwrap_or(false) && self.to_helm(&row, earlier.as_ref(), false, Some(ask)) {
                 return;
             }
             let _ = store.step(row.key, Standing::Offered, Standing::Sending, None);
@@ -861,13 +906,15 @@ impl Telegram {
         }
         if sent.is_ok() {
             if let Ok(Some(row)) = store.by_key(row.key) {
-                self.to_helm(&row, None, true);
+                self.to_helm(&row, None, true, None);
             }
         }
     }
 
     /// Hand an alert to the PC that takes this person's Telegram, when it understands them.
-    fn to_helm(&self, row: &Row, onto: Option<&Row>, sent: bool) -> bool {
+    /// `ask` comes with one that PC is asked to keep, for what only the post says.
+    fn to_helm(&self, row: &Row, onto: Option<&Row>, sent: bool, ask: Option<&Ask>) -> bool {
+        let gated = ask.filter(|_| row.level == Level::Message);
         let line: Option<Arc<Line>> = self
             .lines()
             .and_then(|l| l.route_for(row.person, Channel::Telegram))
@@ -879,6 +926,7 @@ impl Telegram {
                 "text": row.text, "topic": row.topic, "picture": row.picture,
                 "onto": onto.map(|o| o.key.to_string()),
                 "sentAt": row.at, "sent": sent, "messageId": row.message,
+                "from": gated.map(|a| &a.from), "asked": gated.and_then(|a| a.asked.as_ref()),
             }))
         })
     }
@@ -973,7 +1021,7 @@ impl Telegram {
                     }
                 }
                 Standing::Offered if row.level == Level::Over => {
-                    self.to_helm(&row, None, false);
+                    self.to_helm(&row, None, false, None);
                 }
                 Standing::Offered => {
                     let moved = store.step(row.key, Standing::Offered, Standing::Sending, None);
@@ -1024,8 +1072,11 @@ pub fn routes() -> Router<Arc<AppState>> {
         .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
-/// The bot, and the caller's number when it may post alerts.
-fn may_alert(state: &AppState, headers: &HeaderMap) -> Result<(Arc<Telegram>, i64), Box<Response>> {
+/// The bot, and the caller when it may post alerts.
+fn may_alert(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Arc<Telegram>, Client), Box<Response>> {
     let client = client_of(state, headers).ok_or_else(|| Box::new(unauthorized()))?;
     if !client.has(Scope::Alert) {
         return Err(Box::new(refused(
@@ -1039,7 +1090,7 @@ fn may_alert(state: &AppState, headers: &HeaderMap) -> Result<(Arc<Telegram>, i6
             "the Telegram bot is off on this hub; nothing was sent",
         ))
     })?;
-    Ok((bot, client.id))
+    Ok((bot, client))
 }
 
 fn answer(what: &str, r: Result<Value, Refusal>) -> Response {
@@ -1068,7 +1119,7 @@ async fn post_alert(
         .map_err(|_| "the body is not JSON".to_owned())
         .and_then(|v| Ask::parse(&v));
     match ask {
-        Ok(ask) => answer("post", bot.alert(client, ask).await),
+        Ok(ask) => answer("post", bot.alert(&client, ask).await),
         Err(why) => refused(StatusCode::BAD_REQUEST, &format!("{why}; nothing was sent")),
     }
 }
@@ -1079,7 +1130,7 @@ async fn delete_alert(
     headers: HeaderMap,
 ) -> Response {
     match may_alert(&state, &headers) {
-        Ok((bot, client)) => answer("withdraw", bot.withdraw_alert(client, &id).await),
+        Ok((bot, client)) => answer("withdraw", bot.withdraw_alert(client.id, &id).await),
         Err(no) => *no,
     }
 }

@@ -162,13 +162,15 @@ pub(crate) struct Row {
 impl Row {
     /// Whether it may reach the phone of a person who gets only what was asked for: a request
     /// comes with it, the hub sent it (a reminder, a home alert), or it is the digest of such rows.
+    /// An app's `message` shares the alert's name and is a message: it needs its request.
     pub(crate) fn wanted(&self) -> bool {
         self.asked.is_some()
             || self.kind == Kind::Digest
-            || self
-                .ask_id
-                .as_deref()
-                .is_some_and(crate::alerts::is_row_name)
+            || (self.kind == Kind::Alert
+                && self
+                    .ask_id
+                    .as_deref()
+                    .is_some_and(crate::alerts::is_row_name))
     }
 
     /// Its text collapsed onto one line, for listing it in a message.
