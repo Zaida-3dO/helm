@@ -4,7 +4,8 @@
 //! Accepted forms: `~` and `~/…` (the user's home folder), `X:\…` / `X:/…`, Git Bash's `/c/…`,
 //! and paths relative to the chat's project folder (`./x`, `../x`, `dir/file.ext`). A bare name
 //! (one word, no separator) is also looked for under the folders named in the same message
-//! (`hints`), in order, before the chat's own folder, and the first file that exists opens. The
+//! (`hints`), in order, then among the files the chat lately wrote (`recent`, newest first), and
+//! only then in the chat's own folder; the first file that exists opens. The
 //! drive letter's colon is part of the path; line suffixes were split off by the renderer. `.` and
 //! `..` are resolved lexically, then the result goes through the full read gate (lexical check, no
 //! links along the path, private roots) before its existence is checked, so a missing file is
@@ -93,33 +94,52 @@ fn is_bare_name(raw: &str) -> bool {
         && !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
-/// Resolves and checks a written path. `hints` are the absolute folders named in the same message:
-/// a bare name is looked for under each of them, in order, before the chat's own folder, and the
-/// first file that exists opens. A hint the gate refuses (a share, a device path) is skipped, and
-/// the chat folder still gets its turn. Errors are sentences for the user.
+/// What stands at a candidate path, if the gate lets it through and it exists.
+fn existing(candidate: &str, home: Option<&Path>, roots: &PrivateRoots) -> Option<Resolved> {
+    let abs = to_absolute(candidate, home, None).ok()?;
+    let path = admit(&abs.to_string_lossy(), roots).ok()?;
+    let m = std::fs::symlink_metadata(&path).ok()?;
+    Some(if m.is_dir() {
+        Resolved::Dir(path)
+    } else {
+        Resolved::File(path)
+    })
+}
+
+/// The last part of a written path, lower-cased, for comparing names.
+fn file_name_of(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// Resolves and checks a written path. `hints` are the absolute folders named in the same message
+/// and `recent` gives the files the chat lately wrote, newest first. A bare name is looked for under
+/// each hint, then among the recent files, then in the chat's own folder, and the first file that
+/// exists opens. A candidate the gate refuses (a share, a device path) is skipped. Errors are
+/// sentences for the user.
 pub fn resolve(
     raw: &str,
     home: Option<&Path>,
     folder: Option<&Path>,
     hints: &[String],
+    recent: impl FnOnce() -> Vec<String>,
     roots: &PrivateRoots,
 ) -> Result<Resolved, String> {
     if is_bare_name(raw) {
         for hint in hints {
-            let candidate = format!("{hint}\\{raw}");
-            if let Ok(abs) = to_absolute(&candidate, home, None) {
-                if let Ok(path) = admit(&abs.to_string_lossy(), roots) {
-                    match std::fs::symlink_metadata(&path) {
-                        Ok(m) => {
-                            return Ok(if m.is_dir() {
-                                Resolved::Dir(path)
-                            } else {
-                                Resolved::File(path)
-                            })
-                        }
-                        Err(_) => continue,
-                    }
-                }
+            if let Some(found) = existing(&format!("{hint}\\{raw}"), home, roots) {
+                return Ok(found);
+            }
+        }
+        let name = file_name_of(raw.trim());
+        for path in recent() {
+            if file_name_of(&path) != name {
+                continue;
+            }
+            if let Some(found @ Resolved::File(_)) = existing(&path, home, roots) {
+                return Ok(found);
             }
         }
     }
@@ -207,20 +227,20 @@ mod tests {
         let roots = PrivateRoots::new(&[dir.path().join("Helm")]);
         let f = Some(dir.path());
         assert_eq!(
-            resolve("src/a.ts", None, f, &[], &roots).unwrap(),
+            resolve("src/a.ts", None, f, &[], Vec::new, &roots).unwrap(),
             Resolved::File(dir.path().join("src").join("a.ts"))
         );
         assert_eq!(
-            resolve("./src", None, f, &[], &roots).unwrap(),
+            resolve("./src", None, f, &[], Vec::new, &roots).unwrap(),
             Resolved::Dir(dir.path().join("src"))
         );
-        let missing = resolve("src/nope.ts", None, f, &[], &roots).unwrap_err();
+        let missing = resolve("src/nope.ts", None, f, &[], Vec::new, &roots).unwrap_err();
         assert!(missing.starts_with("Not found: "), "{missing}");
         assert_eq!(
-            resolve("Helm/db", None, f, &[], &roots).unwrap_err(),
+            resolve("Helm/db", None, f, &[], Vec::new, &roots).unwrap_err(),
             crate::viewer::PRIVATE_MESSAGE
         );
-        assert!(resolve("src/NUL", None, f, &[], &roots).is_err());
+        assert!(resolve("src/NUL", None, f, &[], Vec::new, &roots).is_err());
     }
 
     #[test]
@@ -238,16 +258,16 @@ mod tests {
 
         // The name lives under the folder the message named, not the chat's: the hint wins.
         assert_eq!(
-            resolve("income.ts", None, f, &hints, &roots).unwrap(),
+            resolve("income.ts", None, f, &hints, Vec::new, &roots).unwrap(),
             Resolved::File(named.join("income.ts"))
         );
         // A name the hint lacks still resolves under the chat folder.
         assert_eq!(
-            resolve("both.ts", None, f, &hints, &roots).unwrap(),
+            resolve("both.ts", None, f, &hints, Vec::new, &roots).unwrap(),
             Resolved::File(chat.join("both.ts"))
         );
         // Absent everywhere: a miss, naming the chat folder's candidate as before.
-        let missing = resolve("gone.ts", None, f, &hints, &roots).unwrap_err();
+        let missing = resolve("gone.ts", None, f, &hints, Vec::new, &roots).unwrap_err();
         assert!(missing.starts_with("Not found: "), "{missing}");
         assert!(
             missing.contains(&chat.to_string_lossy().replace('/', "\\")),
@@ -260,7 +280,7 @@ mod tests {
             named.to_string_lossy().into_owned(),
         ];
         assert_eq!(
-            resolve("income.ts", None, f, &with_share, &roots).unwrap(),
+            resolve("income.ts", None, f, &with_share, Vec::new, &roots).unwrap(),
             Resolved::File(named.join("income.ts"))
         );
         // A written path names its own place: the hints are not consulted for it.
@@ -270,6 +290,7 @@ mod tests {
                 None,
                 f,
                 &hints,
+                Vec::new,
                 &roots
             )
             .unwrap(),
@@ -278,9 +299,41 @@ mod tests {
         // With no folder to fall back on, a bare name still answers from the hints, and misses
         // with the folder error it would have had anyway.
         assert_eq!(
-            resolve("income.ts", None, None, &hints, &roots).unwrap(),
+            resolve("income.ts", None, None, &hints, Vec::new, &roots).unwrap(),
             Resolved::File(named.join("income.ts"))
         );
-        assert!(resolve("gone.ts", None, None, &hints, &roots).is_err());
+        assert!(resolve("gone.ts", None, None, &hints, Vec::new, &roots).is_err());
+
+        // A file the chat lately wrote somewhere else is found by its name, whatever its case, and
+        // ahead of the chat folder's; a message folder still comes first. The newest one that still
+        // exists wins.
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("Shot.png"), "x").unwrap();
+        std::fs::write(out.join("both.ts"), "x").unwrap();
+        std::fs::write(out.join("income.ts"), "x").unwrap();
+        let wrote = || {
+            vec![
+                dir.path()
+                    .join("deleted")
+                    .join("shot.png")
+                    .to_string_lossy()
+                    .into_owned(),
+                out.join("Shot.png").to_string_lossy().into_owned(),
+                out.join("both.ts").to_string_lossy().into_owned(),
+                out.join("income.ts").to_string_lossy().into_owned(),
+            ]
+        };
+        for (raw, want) in [
+            ("shot.png", out.join("Shot.png")),
+            ("both.ts", out.join("both.ts")),
+            ("income.ts", named.join("income.ts")),
+        ] {
+            assert_eq!(
+                resolve(raw, None, f, &hints, wrote, &roots).unwrap(),
+                Resolved::File(want),
+                "{raw}"
+            );
+        }
     }
 }

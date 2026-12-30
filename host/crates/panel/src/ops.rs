@@ -10,7 +10,7 @@
 //! | `file_reveal` | maintenance | `{path}` → `null`: Explorer with the item selected |
 //! | `image_file_reveal` / `image_file_open` | blocking | `{chatId, galleryId, index}` (a picture an agent showed) or `{chatId, attachmentId}` (a picture the user sent) → `null`: Explorer with the picture's file selected / the PC's default picture app. The host finds the file from what it stored, never from a path the caller names; a shown picture with no remembered file answers `no_file` |
 //! | `chat_folder` | blocking | `{chatId}` → `{path \| null}`: the chat's project folder |
-//! | `path_resolve` | blocking | `{chatId?, path, hints?}` → `{path, kind: "file" \| "dir"}`: a path written in a reply; `hints` are the absolute folders named in the same message, tried for a bare name before the chat's folder |
+//! | `path_resolve` | blocking | `{chatId?, path, hints?}` → `{path, kind: "file" \| "dir"}`: a path written in a reply; `hints` are the absolute folders named in the same message; a bare name is tried under them, then among the files the chat lately wrote, then in the chat's folder |
 //! | `quick_open` | heavy | `{chatId?, query, reload?}` → `{mode: "path" \| "files", items, partial}` |
 //! | `changes` | heavy | `{chatId}` → `{repoTop, branch, records, truncated}` |
 //! | `diff` | heavy | `{chatId, path, side: "head" \| "staged" \| "unstaged", from?}` → `{patch, fullContext, truncated}` |
@@ -346,6 +346,15 @@ struct ResolveArgs {
 /// How many hint folders one `path_resolve` call may name.
 const HINT_LIMIT: usize = 8;
 
+/// The files the chat lately wrote, newest first. A read that fails only costs this lookup.
+fn recent_files(ctx: &OpCtx, chat_id: Option<&str>) -> Vec<String> {
+    let (Some(id), Ok(db)) = (chat_id, ctx.services.need::<Database>()) else {
+        return Vec::new();
+    };
+    db.snapshot(|tx| turns::recent_files(tx, id))
+        .unwrap_or_default()
+}
+
 fn path_resolve(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ResolveArgs = parse(args)?;
     if a.hints.len() > HINT_LIMIT {
@@ -361,6 +370,7 @@ fn path_resolve(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         home.as_deref(),
         folder.as_deref(),
         &a.hints,
+        || recent_files(ctx, a.chat_id.as_deref()),
         &private_roots(ctx),
     ) {
         Ok(resolve::Resolved::File(p)) => Ok(json!({"path": p.to_string_lossy(), "kind": "file"})),

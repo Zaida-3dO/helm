@@ -139,6 +139,47 @@ fn load_rows(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<Row>> 
     Ok(rows)
 }
 
+/// How many of a chat's latest writing calls are looked through for a file by name.
+const RECENT_CALLS: usize = 400;
+
+/// The files a chat's edit tools and shell commands lately changed, newest first, as written.
+pub fn recent_files(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<String>> {
+    // A Bash call's changes are logged beside it, under `s:` where the call itself is `t:`.
+    let mut st = tx.prepare(
+        "SELECT e.raw FROM messages m JOIN entries e ON e.chat_id = m.chat_id AND e.entry_id =
+           CASE WHEN m.tool_name = 'Bash' THEN 's:' || substr(m.entry_id, 3) ELSE m.entry_id END
+         WHERE m.chat_id = ?1 AND m.active = 1 AND m.status = 'complete'
+           AND m.tool_name IN ('Edit', 'MultiEdit', 'Write', 'Bash')
+         ORDER BY m.sequence DESC, m.id DESC LIMIT ?2",
+    )?;
+    let raws = st.query_map(params![chat_id, RECENT_CALLS as i64], |r| {
+        r.get::<_, Option<String>>(0)
+    })?;
+    let mut out = Vec::new();
+    for raw in raws {
+        let Some(raw) = raw?.and_then(|r| serde_json::from_str::<Value>(&r).ok()) else {
+            continue;
+        };
+        if raw.get("isError").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(paths) = raw.get("paths").and_then(Value::as_array) {
+            out.extend(paths.iter().filter_map(Value::as_str).map(str::to_owned));
+        } else if let Some(args) = raw
+            .get("args")
+            .and_then(Value::as_str)
+            .and_then(|a| serde_json::from_str::<Value>(a).ok())
+        {
+            out.extend(
+                args.get("file_path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Ok(out)
+}
+
 /// Splits rows into turns at each user message.
 fn split_turns(rows: &[Row]) -> Vec<std::ops::Range<usize>> {
     let mut turns: Vec<std::ops::Range<usize>> = Vec::new();
@@ -521,6 +562,18 @@ mod tests {
         let out = db
             .write(|tx| review_turns(tx, "c", &[end1, end2], false))
             .unwrap();
+        // The same calls, newest first, are where a bare file name is looked for; a failed one is not.
+        let recent = db.write(|tx| recent_files(tx, "c")).unwrap();
+        assert_eq!(
+            recent,
+            [
+                "c:\\x\\A.ts",
+                "C:/x/sed.txt",
+                "C:/x/new.md",
+                "C:/X/A.ts",
+                "C:/x/a.ts"
+            ]
+        );
         let t1 = out.iter().find(|t| t.message_id == end1).unwrap();
         let by: HashMap<_, _> = t1
             .files
