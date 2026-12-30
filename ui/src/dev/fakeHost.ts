@@ -904,7 +904,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     program: 'C:\\ComfyUI\\python_embeded\\python.exe',
     args: '-s ComfyUI\\main.py',
   };
-  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
+  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shareHosts: [], shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
   const leaving = new Set<string>();

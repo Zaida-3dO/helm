@@ -43,6 +43,8 @@ export interface RuntimeSettings {
   toolOutputCap: boolean;
   /** Claude Code's own schedule tools may be offered; each call is redirected to Helm's schedules. */
   scheduleTools: boolean;
+  /** Where each network share lives for SSH: `X:=host:/folder`. */
+  shareHosts: string[];
   /** Record which files shell commands change, for the turn's change card. */
   shellChanges: boolean;
   /** Agents, their tools and Helm's helpers run at below-normal priority. */

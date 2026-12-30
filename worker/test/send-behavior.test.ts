@@ -183,7 +183,10 @@ describe("shell commands", () => {
       await s.host.ready();
       const init = s.received().find(ctl("initialize"))!;
       assert.deepEqual((init.request as Json).hooks, {
-        PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-kill-by-name"] }],
+        PreToolUse: [
+          { matcher: "Bash|PowerShell", hookCallbackIds: ["helm-kill-by-name"] },
+          ...(process.platform === "win32" ? [{ matcher: "Bash|PowerShell|Grep|Glob", hookCallbackIds: ["helm-network-share"] }] : []),
+        ],
         PostToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-moved-command"] }],
         SubagentStop: [{ hookCallbackIds: ["helm-helper-stop"], timeout: 10_800 }],
       });

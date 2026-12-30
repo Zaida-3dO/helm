@@ -200,6 +200,8 @@ pub struct RuntimeSettings {
     pub tool_output_cap: bool,
     /// Claude Code's own schedule tools may be offered; each call is redirected to Helm's schedules.
     pub schedule_tools: bool,
+    /// Where each network share lives for SSH: `X:=host:/folder`.
+    pub share_hosts: Vec<String>,
     /// Record which files shell commands change, for the turn's change card.
     pub shell_changes: bool,
     /// Run agents, their tools and Helm's helpers at below-normal priority.
@@ -227,6 +229,7 @@ pub struct RuntimeSettingsPatch {
     pub subagent_soft_turns: Option<u32>,
     pub tool_output_cap: Option<bool>,
     pub schedule_tools: Option<bool>,
+    pub share_hosts: Option<Vec<String>>,
     pub shell_changes: Option<bool>,
     pub low_priority: Option<bool>,
     /// An empty string clears it (Claude Code's default).
@@ -297,6 +300,7 @@ fn read_settings(ctx: &OpCtx, named: Option<&str>) -> Result<RuntimeSettings, Ap
         subagent_soft_turns: rt.subagent_soft_turns,
         tool_output_cap: rt.tool_output_cap,
         schedule_tools: rt.schedule_tools,
+        share_hosts: rt.share_hosts,
         shell_changes: rt.shell_changes,
         low_priority: rt.low_priority,
         model,
@@ -367,6 +371,16 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 .map_err(ApiError::bad_args)?;
         }
     }
+    if let Some(lines) = p.share_hosts.as_deref() {
+        if let Some(bad) = lines
+            .iter()
+            .find(|l| !helm_workers::launch::valid_share_host(l))
+        {
+            return Err(ApiError::bad_args(format!(
+                "A network share line reads X:=host:/folder; this one does not: {bad}"
+            )));
+        }
+    }
     let profile = ctx.services.need::<Profile>()?;
     let db = ctx.services.need::<Database>()?;
     if p.executable.is_some()
@@ -381,6 +395,7 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         || p.schedule_tools.is_some()
         || p.shell_changes.is_some()
         || p.low_priority.is_some()
+        || p.share_hosts.is_some()
     {
         let (mut rt, _) = ClaudeRuntime::load(&profile.dir);
         if let Some(x) = p.executable {
@@ -411,6 +426,9 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }
         if let Some(v) = p.tool_output_cap {
             rt.tool_output_cap = v;
+        }
+        if let Some(v) = p.share_hosts {
+            rt.share_hosts = v;
         }
         if let Some(w) = p.schedule_tools {
             rt.schedule_tools = w;

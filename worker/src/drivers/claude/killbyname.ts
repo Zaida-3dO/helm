@@ -305,7 +305,7 @@ const VALUE_FLAGS: Record<string, Set<string>> = {
 const SHELLS_WITH_C = new Set(["bash", "sh", "zsh", "dash", "cmd", "powershell", "pwsh"]);
 
 /** The command name without path, extension or case: `C:\x\taskkill.exe` → `taskkill`. */
-function baseName(w: string): string {
+export function baseName(w: string): string {
   const last = w.split(/[\\/]/).pop() ?? w;
   return last.replace(/\.(exe|cmd|bat|ps1|sh)$/i, "").toLowerCase();
 }
@@ -316,26 +316,52 @@ function skipFlags(wrapper: string, words: string[], i: number): number {
   return i;
 }
 
-function killInWords(words: string[], depth: number): string | undefined {
+/** `words` from its command-position word on: assignments, keywords and wrappers skipped. */
+export function commandWords(words: string[]): string[] {
   let i = 0;
-  // Skip environment assignments, keywords and wrappers to reach the command-position word.
   while (i < words.length) {
     const wrapper = baseName(words[i]);
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || KEYWORDS.has(words[i])) i++;
     else if (WRAPPERS.has(wrapper)) i = skipFlags(wrapper, words, i + 1);
+    else if (wrapper === "timeout") i = skipFlags("timeout", words, i + 1) + 1;
     else break;
   }
-  if (i >= words.length) return undefined;
-  const cmd = baseName(words[i]);
-  const args = words.slice(i + 1);
-  // A shell given a command string: look at what it runs.
-  if (SHELLS_WITH_C.has(cmd)) {
-    const k = args.findIndex((a) => /^(-c|\/c|\/k|-c?ommand)$/i.test(a));
-    return k !== -1 && args[k + 1] !== undefined ? killInLine(args.slice(k + 1).join(" "), depth + 1) : undefined;
+  return words.slice(i);
+}
+
+/** The command string a shell is given (`bash -c '…'`, `cmd /c …`), if `words` starts one. */
+function shellString(words: string[]): string | undefined {
+  if (!SHELLS_WITH_C.has(baseName(words[0]))) return undefined;
+  const args = words.slice(1);
+  const k = args.findIndex((a) => /^(-c|\/c|\/k|-c?ommand)$/i.test(a));
+  return k !== -1 && args[k + 1] !== undefined ? args.slice(k + 1).join(" ") : undefined;
+}
+
+/** Every simple command of a line, in order, then those of its substitutions; nested shells opened.
+ *  `pipedInto`: it reads from a pipe. Throws on a line it cannot follow. */
+export function commandsIn(line: string, depth = 0): { words: string[]; pipedInto: boolean }[] {
+  if (depth > MAX_DEPTH) throw new ParseError("nested too deeply");
+  const subs: string[] = [];
+  const out: { words: string[]; pipedInto: boolean }[] = [];
+  let pipedInto = false;
+  for (const c of splitCommands(tokenize(line), subs)) {
+    const words = commandWords(c.words);
+    const inner = words.length ? shellString(words) : undefined;
+    if (inner !== undefined) out.push(...commandsIn(inner, depth + 1));
+    else out.push({ words: c.words, pipedInto });
+    pipedInto = c.piped;
   }
-  // `timeout 30 cmd` runs cmd after the duration.
-  if (cmd === "timeout") return killInWords(args.slice(skipFlags("timeout", args, 0) + 1), depth);
-  return killByName(cmd, args);
+  for (const s of subs) out.push(...commandsIn(s, depth + 1));
+  return out;
+}
+
+function killInWords(words: string[], depth: number): string | undefined {
+  const [first, ...args] = commandWords(words);
+  if (first === undefined) return undefined;
+  // A shell given a command string: look at what it runs.
+  const inner = shellString([first, ...args]);
+  if (inner !== undefined) return killInLine(inner, depth + 1);
+  return killByName(baseName(first), args);
 }
 
 function killInLine(line: string, depth: number): string | undefined {

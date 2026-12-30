@@ -13,6 +13,7 @@
 //! | `fastMode` | Claude Code's fast mode, as the default new chats start with | direct |
 //! | `worktreeTools` | let Claude Code's own worktree tools through | direct |
 //! | `scheduleTools` | let Claude Code's own schedule tools be offered | direct |
+//! | `shareHosts` | where each network share lives for SSH | direct |
 //! | `hiddenClaudeSkills` | Claude Code's own skills left out of the list a chat reads | direct |
 //! | `skipPermissions` | launch chats with permissions bypassed, or asking | approval |
 //! | `subagentLimits` | which chats get sub-agent limits: `off` or `all` | direct |
@@ -42,8 +43,10 @@ pub const SKIP_PERMISSIONS: &str = "skipPermissions";
 pub const SUBAGENT_LIMITS: &str = "subagentLimits";
 pub const HARD_STOP: &str = "subagentHardStop";
 pub const EXECUTABLE: &str = "claudeExecutable";
+pub const SHARE_HOSTS: &str = "shareHosts";
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 13] = [
+    SHARE_HOSTS,
     SHELL_CHANGES,
     LOW_PRIORITY,
     TOOL_OUTPUT_CAP,
@@ -79,6 +82,7 @@ fn value_of(rt: &ClaudeRuntime, key: &str) -> Value {
         WORKTREE_TOOLS => json!(rt.worktree_tools),
         SCHEDULE_TOOLS => json!(rt.schedule_tools),
         HIDDEN_SKILLS => json!(rt.hidden_claude_skills),
+        SHARE_HOSTS => json!(rt.share_hosts),
         SKIP_PERMISSIONS => json!(rt.skip_permissions),
         SUBAGENT_LIMITS => serde_json::to_value(rt.subagent_limits).unwrap_or(Value::Null),
         HARD_STOP => json!(rt.subagent_hard_stop),
@@ -107,6 +111,19 @@ fn changed(rt: &ClaudeRuntime, key: &str, value: &Value) -> Result<ClaudeRuntime
         SCHEDULE_TOOLS => out.schedule_tools = flag()?,
         SKIP_PERMISSIONS => out.skip_permissions = flag()?,
         HARD_STOP => out.subagent_hard_stop = flag()?,
+        SHARE_HOSTS => {
+            out.share_hosts = serde_json::from_value::<Vec<String>>(v)
+                .ok()
+                .filter(|lines| {
+                    lines.len() <= 32
+                        && lines
+                            .iter()
+                            .all(|l| helm_workers::launch::valid_share_host(l))
+                })
+                .ok_or_else(|| {
+                    format!("{key} is a list of up to 32 lines like X:=host:/folder.")
+                })?;
+        }
         HIDDEN_SKILLS => {
             out.hidden_claude_skills = serde_json::from_value::<Vec<String>>(v)
                 .ok()
@@ -193,6 +210,7 @@ impl SettingsExtension for RuntimeKeys {
             WORKTREE_TOOLS => "Let Claude Code's own worktree tools (EnterWorktree, ExitWorktree) through to chats.",
             SCHEDULE_TOOLS => "Let Claude Code's own schedule tools be offered; each call is redirected to Helm's schedules.",
             HIDDEN_SKILLS => "Claude Code's own skills left out of the list every chat reads at its start, to keep that start small; the person can still type one as a command. \"claude.ai\" stands for the skills that come with the Claude account: those are not loaded at all, not even when typed, until \"claude.ai\" is taken off the list. A value replaces the whole list. Leave workflow-authoring out of it: hiding that one makes a chat's start larger.",
+            SHARE_HOSTS => "Where each mapped drive or network share lives for SSH, one line each: X:=host:/folder or \\\\server\\share=host:/folder. Git, recursive searches, installs and builds on a share are held once with the SSH call to make. A value replaces the whole list.",
             SKIP_PERMISSIONS => "Launch chats with permissions bypassed (true) or asking (false).",
             HARD_STOP => "Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).",
             SOFT_TURNS => "Turns before a sub-agent is told to hand off; the hard stop comes 30% later.",
@@ -209,6 +227,7 @@ impl SettingsExtension for RuntimeKeys {
             }),
             SUBAGENT_LIMITS => json!({"type": "enum", "allowed": ["off", "all"]}),
             HIDDEN_SKILLS => json!({"type": "array", "items": "a skill name", "maxItems": 64}),
+            SHARE_HOSTS => json!({"type": "array", "items": "X:=host:/folder", "maxItems": 32}),
             EXECUTABLE => json!({"type": "string", "maxLength": 500}),
             _ => json!({"type": "boolean"}),
         };
@@ -301,10 +320,19 @@ mod tests {
             (FAST_MODE, json!("yes"), "true or false"),
             (EXECUTABLE, json!("claude.exe"), "absolute path"),
             (EXECUTABLE, json!(7), "absolute path"),
+            (SHARE_HOSTS, json!(["X:=host"]), "X:=host:/folder"),
         ] {
             let why = go(&|tx| ext.apply(tx, key, &bad)).unwrap_err();
             assert!(why.contains(part), "{key}: {why}");
         }
+        go(&|tx| {
+            ext.apply(
+                tx,
+                SHARE_HOSTS,
+                &json!(["X:=box:/share/x", "\\\\nas\\web=box:/w"]),
+            )
+        })
+        .unwrap();
         // null restores a default; Undo puts a value back.
         let (before, _) = go(&|tx| ext.apply(tx, SOFT_TURNS, &Value::Null)).unwrap();
         assert_eq!(read(SOFT_TURNS), json!(100));

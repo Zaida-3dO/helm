@@ -18,6 +18,7 @@ import { HELPER_RULES_HOOK_ID, helperRulesHook, helperRulesReply } from "./helpe
 import { Interactions } from "./interactions.ts";
 import { BUDGET_HOOK_ID, SubagentBudget, subagentRule } from "./limits.ts";
 import { killRefusal, SHELL_TOOLS_MATCHER } from "./killbyname.ts";
+import { SHARE_HOOK_ID, SHARE_MATCHER, ShareGuard } from "./shareguard.ts";
 import { HELPER_STOP_HOOK_ID, HelperWaits, helperStopHook, MOVED_COMMAND_HOOK_ID } from "./longcmd.ts";
 import { dangerLine } from "./dangerlog.ts";
 import { RULE_NOTES_HOOK_ID, RuleNotes } from "./rulenotes.ts";
@@ -270,6 +271,9 @@ export class ClaudeDriver implements Driver {
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
   private readonly subagentModel: SubagentModelGuard | undefined;
 
+  /** Holds bulk work on a network share once (Windows only; shareguard.ts). */
+  private readonly shares: ShareGuard | undefined;
+
   constructor(launch: Launch, channel: HostChannel, deps: DriverDeps) {
     this.launch = launch;
     this.ch = channel;
@@ -281,6 +285,7 @@ export class ClaudeDriver implements Driver {
     this.effort = isEffort(c.effort) ? c.effort : DEFAULT_EFFORT;
     this.isLocal = c.local !== undefined;
     this.subagentModel = this.isLocal ? new SubagentModelGuard({ agentsFile: c.agentsFile, cwd: launch.cwd, home: os.homedir() }) : undefined;
+    this.shares = process.platform === "win32" ? new ShareGuard(c.shareHosts) : undefined;
     this.budget = new SubagentBudget({ softTurns: typeof c.subagentSoftTurns === "number" && c.subagentSoftTurns > 0 ? c.subagentSoftTurns : 0, hardStop: c.subagentHardStop === true });
     if (c.shellChanges === true) this.shellChanges = new ShellChangeCapture();
     this.translator = new StreamTranslator({ emit: (e) => this.onTranslated(e), diag: deps.diag });
@@ -404,6 +409,7 @@ export class ClaudeDriver implements Driver {
 
     const initRequest: Json = { subtype: "initialize" };
     const preToolUse: Json[] = [{ matcher: SHELL_TOOLS_MATCHER, hookCallbackIds: [KILL_HOOK_ID] }];
+    if (this.shares) preToolUse.push({ matcher: SHARE_MATCHER, hookCallbackIds: [SHARE_HOOK_ID] });
     if (this.hostTools) {
       preToolUse.push({ matcher: `${toolPrefix}.*`, hookCallbackIds: [HOST_TOOL_HOOK_ID] });
       if (this.mcp) preToolUse.push({ matcher: "mcp__.*", hookCallbackIds: [DUPLICATE_MCP_HOOK_ID] });
@@ -921,6 +927,13 @@ export class ClaudeDriver implements Driver {
     if (req.callback_id === SUBAGENT_MODEL_HOOK_ID && this.subagentModel) {
       const reason = this.subagentModel.decide(obj(input.tool_input));
       return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
+    }
+    if (req.callback_id === SHARE_HOOK_ID && this.shares) {
+      const cwd = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : this.launch.cwd || undefined;
+      void this.shares.decide({ tool: String(input.tool_name ?? ""), input: obj(input.tool_input), cwd }).then((reason) =>
+        this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {}),
+      );
+      return;
     }
     if (req.callback_id === HELPER_RULES_HOOK_ID) return this.controlReply(requestId, helperRulesReply(this.launch.claude?.helperRules));
     if (req.callback_id === IMAGE_READ_HOOK_ID) {

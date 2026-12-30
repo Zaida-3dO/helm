@@ -336,6 +336,23 @@ export function RuntimePane() {
             testId="runtime-schedule-tools"
           />
         </SettingRow>
+        <SettingRow
+          title={<>Network shares and their SSH hosts <Tooltip text="Git, searches, installs and builds on a share are held once, with the SSH command to run instead. The same call made again runs."><IconInfo size={13} /></Tooltip></>}
+          description="One line each, such as X:=myhost:/srv/x."
+        >
+          <textarea
+            key={s?.shareHosts.join('\n') ?? ''}
+            rows={3}
+            defaultValue={s?.shareHosts.join('\n') ?? ''}
+            disabled={!s}
+            aria-label="Network shares and their SSH hosts"
+            data-testid="runtime-share-hosts"
+            onBlur={(e) => {
+              const lines = e.target.value.split('\n').map((l) => l.trim()).filter(Boolean);
+              if (lines.join('\n') !== s?.shareHosts.join('\n')) save({ shareHosts: lines });
+            }}
+          />
+        </SettingRow>
       </section>
 
       {repos && repos.length > 0 && (

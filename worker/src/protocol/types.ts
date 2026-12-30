@@ -57,6 +57,8 @@ export interface ClaudeLaunch {
   toolOutputCap?: boolean;
   /** Claude Code's own schedule tools may be offered; every call is refused with a redirect to Helm's schedules. Absent: off. */
   scheduleTools?: boolean;
+  /** Where each network share lives for SSH: `X:=host:/folder` (shareguard.ts). */
+  shareHosts?: string[];
   /** Record which files each Bash call changed (compares the checkout before and after). Absent: off. */
   shellChanges?: boolean;
   /** Plugin folders the CLI loads for this launch (`--plugin-dir`, repeatable): Helm's own skills. */

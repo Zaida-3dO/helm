@@ -60,6 +60,10 @@ pub struct ClaudeLaunch {
     /// Helm's schedules). Absent unless the user turned them on in Settings > Runtime.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub schedule_tools: bool,
+    /// Where each network share lives for SSH, one `X:=host:/folder` per entry. The worker holds
+    /// bulk work on a share once and words the SSH call from these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub share_hosts: Vec<String>,
     /// The worker compares the checkout before and after each Bash call, to list the files a
     /// shell command changed on the turn's change card.
     pub shell_changes: bool,
@@ -211,6 +215,32 @@ pub struct ClaudeRuntime {
     /// Claude account; those are not brought in at all, so they cannot be typed either. A missing key means [`QUIET_SKILLS`].
     #[serde(default = "quiet_skills")]
     pub hidden_claude_skills: Vec<String>,
+    /// Where each mapped drive or network share lives for SSH: `X:=host:/folder` or
+    /// `\\nas\web=host:/folder`. Empty until the person fills it in.
+    #[serde(default)]
+    pub share_hosts: Vec<String>,
+}
+
+/// Whether one `shareHosts` entry reads as `<drive or \\server\share>=<ssh alias>:<absolute folder>`.
+pub fn valid_share_host(line: &str) -> bool {
+    let Some((prefix, target)) = line.split_once('=') else {
+        return false;
+    };
+    let prefix = prefix.trim().as_bytes();
+    let drive = prefix.len() >= 2 && prefix[0].is_ascii_alphabetic() && prefix[1] == b':';
+    let unc = prefix.starts_with(b"\\\\") || prefix.starts_with(b"//");
+    let Some((alias, folder)) = target.trim().split_once(':') else {
+        return false;
+    };
+    (drive || unc)
+        && !alias.is_empty()
+        && !alias.starts_with('-')
+        && alias
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c))
+        && folder.starts_with('/')
+        && line.len() <= 500
+        && !line.chars().any(char::is_control)
 }
 
 /// The entry of `hiddenClaudeSkills` that keeps the account's own skills from being brought in.
@@ -290,6 +320,7 @@ impl Default for ClaudeRuntime {
             shell_changes: true,
             low_priority: true,
             hidden_claude_skills: quiet_skills(),
+            share_hosts: Vec::new(),
         }
     }
 }
@@ -373,6 +404,7 @@ pub fn claude_launch(
         subagent_hard_stop: runtime.subagent_hard_stop,
         tool_output_cap: runtime.tool_output_cap,
         schedule_tools: runtime.schedule_tools,
+        share_hosts: runtime.share_hosts.clone(),
         shell_changes: runtime.shell_changes,
         local: None,
         plugin_dirs: Vec::new(),
@@ -470,6 +502,7 @@ mod tests {
             shell_changes: false,
             low_priority: false,
             hidden_claude_skills: vec!["loop".into()],
+            share_hosts: vec!["X:=box:/share/x".into()],
         };
         mine.save(dir.path()).unwrap();
         assert_eq!(ClaudeRuntime::load(dir.path()), (mine.clone(), None));
