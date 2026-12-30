@@ -297,7 +297,7 @@ export function LocalModelsPane() {
                 <span className="lm-kind" data-testid="localmodels-kind">
                   {KIND_LABEL[d.kind]}
                 </span>
-                <Switch label="Enabled" checked={d.enabled} onChange={(on) => patchDraft(d.key, { enabled: on })} testId="localmodels-enabled" />
+                <Switch text="Enabled" label={`Use ${d.name || 'this server'}`} checked={d.enabled} onChange={(on) => patchDraft(d.key, { enabled: on })} testId="localmodels-enabled" />
                 <Button variant="text" danger data-testid="localmodels-remove" onClick={() => remove(d.key)}>
                   Remove
                 </Button>
@@ -330,11 +330,9 @@ export function LocalModelsPane() {
                       />
                     </label>
                   </div>
-                  <div className="lm-field">
-                    <Switch checked={d.autoStart}
- onChange={(on) => patchDraft(d.key, { autoStart: on })}
- label="Start Strata when needed" testId="localmodels-autostart" />
-                  </div>
+                  <SettingRow title="Start Strata when needed">
+                    <Switch checked={d.autoStart} onChange={(on) => patchDraft(d.key, { autoStart: on })} label="Start Strata when needed" testId="localmodels-autostart" />
+                  </SettingRow>
                   {d.autoStart && (
                     <div className="lm-field">
                       <label>
@@ -747,9 +745,9 @@ function LlamaFields({ d, patch, issue }: { d: ServerDraft; patch: (p: Partial<S
   return (
     <>
       {text('Model name', 'localmodels-model', 'model', 'Used while it is not running')}
-      <div className="lm-field">
+      <SettingRow title="Start it when needed">
         <Switch label="Start it when needed" checked={d.autoStart} onChange={(on) => patch({ autoStart: on })} testId="localmodels-autostart" />
-      </div>
+      </SettingRow>
       {d.autoStart && (
         <>
           {text('Program', 'localmodels-program', 'program', 'e.g. C:\\llama.cpp\\llama-server.exe')}

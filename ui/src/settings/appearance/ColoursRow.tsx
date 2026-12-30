@@ -171,7 +171,7 @@ export function ColoursRow() {
             ]}
             onChange={(tint) => change({ tint })}
           />
-          <Switch label="More contrast" checked={colours.contrast === 'more'} onChange={(on) => change({ contrast: on ? 'more' : 'standard' })} testId="colour-contrast" />
+          <Switch label="More contrast" text="More contrast" checked={colours.contrast === 'more'} onChange={(on) => change({ contrast: on ? 'more' : 'standard' })} testId="colour-contrast" />
           <Button variant="text" data-testid="colour-reset" disabled={isDefaultColours(colours)} onClick={() => change({ ...COLOURS_DEFAULT })}>
             Reset
           </Button>

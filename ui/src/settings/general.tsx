@@ -49,27 +49,31 @@ function GeneralPane() {
   return (
     <div>
       <SettingRow title="Compact sidebar" description="Tighter rows in the sidebar.">
-        <Switch checked={compact}
- onChange={(on) => {
- setCompact(on);
- void save('compactSidebar', on, () => setCompact(!on));
- }}
- label="Compact sidebar" />
+        <Switch
+          checked={compact}
+          onChange={(on) => {
+            setCompact(on);
+            void save('compactSidebar', on, () => setCompact(!on));
+          }}
+          label="Compact sidebar"
+        />
       </SettingRow>
       {SIDEBAR_ENTRIES.map((e) => (
         <SettingRow key={e.id} title={`Show ${e.title} in the sidebar`} description={e.description} testId={`setting-sidebar-${e.id}`}>
-          <Switch checked={!hiddenItems.includes(e.id)}
- onChange={(show) => {
- const before = hiddenItems;
- const next = show ? before.filter((x) => x !== e.id) : [...before, e.id];
- setHiddenItems(next);
- apply('hiddenSidebarItems', next);
- void save('hiddenSidebarItems', next, () => {
- setHiddenItems(before);
- apply('hiddenSidebarItems', before);
- });
- }}
- label={`Show ${e.title} in the sidebar`} />
+          <Switch
+            checked={!hiddenItems.includes(e.id)}
+            onChange={(show) => {
+              const before = hiddenItems;
+              const next = show ? before.filter((x) => x !== e.id) : [...before, e.id];
+              setHiddenItems(next);
+              apply('hiddenSidebarItems', next);
+              void save('hiddenSidebarItems', next, () => {
+                setHiddenItems(before);
+                apply('hiddenSidebarItems', before);
+              });
+            }}
+            label={`Show ${e.title} in the sidebar`}
+          />
         </SettingRow>
       ))}
       <SettingRow
@@ -77,35 +81,39 @@ function GeneralPane() {
         description="Chats change almost every setting themselves and you can undo each change below."
         testId="setting-agent-all"
       >
-        <Switch checked={allSettings}
- onChange={(on) => {
- setAllSettings(on);
- shell.api('settings_all_set', { enabled: on }).catch((e: unknown) => {
- setAllSettings(!on);
- toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
- });
- }}
- label="Chats can change all settings" />
+        <Switch
+          checked={allSettings}
+          onChange={(on) => {
+            setAllSettings(on);
+            shell.api('settings_all_set', { enabled: on }).catch((e: unknown) => {
+              setAllSettings(!on);
+              toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
+            });
+          }}
+          label="Chats can change all settings"
+        />
       </SettingRow>
       <SettingRow
         title="Start Helm when I sign in"
         description={`A small always-on helper starts Helm hidden in the tray at sign-in and brings it back if it stops by itself. It starts in your own account, after you sign in; turning this off leaves the helper to the hub alone.${launcher && !launcher.enabled ? ' The helper is off (it runs while this PC is paired with a hub), so this does nothing for now.' : ''}`}
         testId="setting-start-at-sign-in"
       >
-        <Switch checked={launcher !== null && launcher.enabled && launcher.startAtSignIn}
- disabled={launcher === null || !launcher.enabled}
- onChange={(on) => {
- const before = launcher;
- setLauncher(before && { ...before, startAtSignIn: on });
- ops
- .saveLauncherSignIn(on)
- .then((v) => setLauncher(v))
- .catch((e: unknown) => {
- setLauncher(before);
- toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
- });
- }}
- label="Start Helm when I sign in" />
+        <Switch
+          checked={launcher !== null && launcher.enabled && launcher.startAtSignIn}
+          disabled={launcher === null || !launcher.enabled}
+          onChange={(on) => {
+            const before = launcher;
+            setLauncher(before && { ...before, startAtSignIn: on });
+            ops
+              .saveLauncherSignIn(on)
+              .then((v) => setLauncher(v))
+              .catch((e: unknown) => {
+                setLauncher(before);
+                toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
+              });
+          }}
+          label="Start Helm when I sign in"
+        />
       </SettingRow>
       <UpdateSourceRow />
       <ChangedByChats />

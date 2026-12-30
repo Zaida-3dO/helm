@@ -361,11 +361,13 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
           title={<>Lean speaker chats <Tooltip text="The prompt and tool set below shape it. Chats already open keep how they started."><IconInfo size={13} /></Tooltip></>}
           description="A new room-speaker chat gets a short prompt of its own and few tools: faster for a small model; the chat can do less."
         >
-          <Switch checked={speaker.lean}
- disabled={busy}
- aria-label="Lean speaker chats"
- onChange={(on) => save({ lean: on })}
- label="Lean speaker chats" testId="hub-speaker-lean-box" />
+          <Switch
+            checked={speaker.lean}
+            disabled={busy}
+            onChange={(on) => save({ lean: on })}
+            label="Lean speaker chats"
+            testId="hub-speaker-lean-box"
+          />
         </SettingRow>
       )}
       {speaker && speaker.lean && (
@@ -464,11 +466,13 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
           title={<>Take the house speaker on this PC <Tooltip text="On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."><IconInfo size={13} /></Tooltip></>}
           description="Off, this PC never receives this person's room-speaker turns, even while it is the only one up."
         >
-          <Switch checked={speaker.takeSpeaker}
- disabled={busy}
- aria-label="Take the house speaker on this PC"
- onChange={(on) => save({ takeSpeaker: on })}
- label="Take the house speaker on this PC" testId="hub-speaker-take-box" />
+          <Switch
+            checked={speaker.takeSpeaker}
+            disabled={busy}
+            onChange={(on) => save({ takeSpeaker: on })}
+            label="Take the house speaker on this PC"
+            testId="hub-speaker-take-box"
+          />
         </SettingRow>
       )}
       {speaker && (

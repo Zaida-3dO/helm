@@ -20,6 +20,10 @@
   font-weight: 600;
 }
 
+.mcp-pane .setting-row + h4 {
+  margin-top: 14px;
+}
+
 .mcp-help {
   margin: 4px 0;
   font-size: 12px;
