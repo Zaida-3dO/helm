@@ -2,7 +2,7 @@
 //! builders for the records it holds. Nothing here touches a database, a process or a network.
 
 use crate::link::BoxFut;
-use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFile};
+use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFile, TypedOn};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
@@ -147,6 +147,8 @@ pub struct FakeState {
     pub sent_files: Vec<Vec<SentFile>>,
     /// For each send, the PC it was typed on, as the port was told.
     pub sent_on: Vec<DeviceInfo>,
+    /// The other PC each chat's last message was typed on.
+    pub typed: HashMap<String, TypedOn>,
     /// For each send, the page's card words when a page wrote it.
     pub sent_page: Vec<Option<PageOrigin>>,
     /// For each send, the kind word it crossed with (a chat-to-chat send), if any.
@@ -339,6 +341,21 @@ impl ChatPort for FakePort {
         DeviceInfo {
             uid: self.uid.clone(),
             name: self.name.clone(),
+        }
+    }
+
+    fn typed_on(&self, chat_id: &str) -> Option<TypedOn> {
+        self.st().typed.get(chat_id).cloned()
+    }
+
+    fn set_typed_on(&self, chat_id: &str, typed: TypedOn) {
+        self.st().typed.insert(chat_id.to_owned(), typed);
+    }
+
+    fn clear_typed_on(&self, chat_id: &str, before: i64) {
+        let mut st = self.st();
+        if st.typed.get(chat_id).is_some_and(|t| t.at < before) {
+            st.typed.remove(chat_id);
         }
     }
 

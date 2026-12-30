@@ -40,7 +40,7 @@
 //! | `devices_page_open` | async | `{deviceUid, pageId}` → as `page_open`: brings the page and the files beside it that it names across and opens it here, online because the pin that names it lives there; its messages go to the chat the pin names there, and its saved state stays on this PC |
 //! | `devices_mcp_list` | async | `{deviceUid}` → `{servers}`: the MCP tool servers set up on that PC, every secret value, saved secret id and credential-file path blanked there before it leaves; any person paired on the hub may ask |
 //! | `devices_discard` | blocking | `{chatId, attachmentId}` → `{}`: take back a staged attachment |
-//! | `devices_typed_on` | blocking | `{chatId}` → `{deviceUid, name, at} \| null`: the PC the last message of a chat that runs here was typed on, when that was another device (`at` in Unix ms); `null` when it was typed here, or nothing is known since Helm started |
+//! | `devices_typed_on` | blocking | `{chatId}` → `{deviceUid, name, at} \| null`: the PC the last message of a chat that runs here was typed on, when that was another device (`at` in Unix ms); `null` when it was typed here or nothing is known. Kept over restarts and roll overs |
 //! | `devices_file_save` | async | `{chatId, path}` → `{path: string \| null}`: a copy of a file of a chat that runs on another device (inside its project folder there), brought across in chunks and saved on this PC where the person chooses; `null` when the dialog is cancelled |
 //! | `devices_forward_offer` | async | `{chatId, port, title?}` → `{port, title, typedOn: {deviceUid, name} \| null, samePc}`: an agent of a chat here offers a port of this PC; refused in words when the port may not be forwarded, nothing answers on it, or (for a person on another PC) the switch is off |
 //! | `devices_forward_open` | async | `{chatId, port, title?}` → `Forward`: the port of the PC that runs a copied chat, opened on this PC's `127.0.0.1` (the same port when free); event `devices_forwards_changed` |
@@ -121,6 +121,7 @@ pub mod settings_key;
 pub mod subs;
 pub mod testing;
 pub mod tunnel;
+mod typed;
 pub mod wire;
 
 pub use identity::{self_name, self_uid, DeviceError};
@@ -132,6 +133,7 @@ pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("devices-self", identity::init)
         .one_time("devices-make-self", identity::ensure_self)
         .initializer("devices-remote-sends", sends::init)
+        .initializer("devices-typed-on", typed::init)
         .initializer("devices-mirror", mirror::init);
 }
 

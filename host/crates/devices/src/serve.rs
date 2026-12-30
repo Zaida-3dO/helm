@@ -100,9 +100,6 @@ pub struct TypedOn {
     pub at: i64,
 }
 
-/// How many chats' typing PCs are remembered; the oldest go first.
-const TYPED_KEPT: usize = 1024;
-
 /// A device name as it may stand in a message line: no brackets or control characters, at most
 /// 40 characters, and words of its own when nothing is left.
 pub fn pc_name(name: &str) -> String {
@@ -122,6 +119,13 @@ pub fn pc_name(name: &str) -> String {
 pub trait ChatPort: Send + Sync {
     /// This device's id and name.
     fn device(&self) -> DeviceInfo;
+
+    /// The other PC a chat's last message was typed on. It outlives a restart, and every
+    /// session of a roll-over stack reads the same answer.
+    fn typed_on(&self, chat_id: &str) -> Option<TypedOn>;
+    fn set_typed_on(&self, chat_id: &str, typed: TypedOn);
+    /// Forget it when it was noted before `before` (Unix ms).
+    fn clear_typed_on(&self, chat_id: &str, before: i64);
     /// Whether this person's other devices may run chats here.
     fn run_allowed(&self) -> bool;
     /// The hub people this PC acts for, one per linked profile, the home profile's first,
@@ -496,9 +500,6 @@ struct Inner {
     answered: Mutex<VecDeque<(String, String)>>,
     /// Files in transit to chats that run here, by upload id.
     uploads: Mutex<HashMap<String, Upload>>,
-    /// The PC each chat's last message from another device was typed on, until one is typed
-    /// here. Kept in memory only: after a restart nothing is known.
-    typed: Mutex<HashMap<String, TypedOn>>,
     events: mpsc::UnboundedSender<AppEvent>,
     /// The ports forwarded from this PC to others, and from others to this one.
     tunnels: Arc<Tunnels>,
@@ -558,7 +559,6 @@ impl Service {
             online: Mutex::new(HashMap::new()),
             answered: Mutex::new(VecDeque::new()),
             uploads: Mutex::new(HashMap::new()),
-            typed: Mutex::new(HashMap::new()),
             events,
             tunnels,
             tunnel_line,
@@ -676,9 +676,9 @@ impl Service {
     }
 
     /// The PC the chat's last message was typed on when that was another device; `None` when
-    /// it was typed here, or nothing is known since Helm started.
+    /// it was typed here or nothing is known.
     pub fn typed_on(&self, chat_id: &str) -> Option<TypedOn> {
-        lock(&self.inner.typed).get(chat_id).cloned()
+        self.inner.port.typed_on(chat_id)
     }
 }
 
@@ -753,18 +753,8 @@ impl Inner {
 
     /// A message typed on another device has arrived for a chat here.
     fn note_typed(&self, chat_id: &str, device: &DeviceInfo) {
-        let mut typed = lock(&self.typed);
-        if typed.len() >= TYPED_KEPT && !typed.contains_key(chat_id) {
-            let oldest = typed
-                .iter()
-                .min_by_key(|(_, t)| t.at)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = oldest {
-                typed.remove(&k);
-            }
-        }
-        typed.insert(
-            chat_id.to_owned(),
+        self.port.set_typed_on(
+            chat_id,
             TypedOn {
                 device_uid: device.uid.clone(),
                 name: device.name.clone(),
@@ -776,32 +766,23 @@ impl Inner {
     /// A user row typed in this install's own composer, newer than the last message from
     /// another device, means the person is at this PC now.
     fn typed_here(&self, ev: &AppEvent) {
-        let mut typed = lock(&self.typed);
-        let chat_id = ev
-            .fields
-            .get("chatId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let Some(since) = typed.get(chat_id).map(|t| t.at) else {
-            return;
-        };
-        let here = ev
+        let newest = ev
             .fields
             .get("rows")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .any(|r| {
+            .filter(|r| {
                 r.get("role").and_then(Value::as_str) == Some("user")
                     && r.pointer("/details/origin")
                         .and_then(Value::as_str)
                         .is_none_or(|o| o == "typed")
-                    && r.get("timestamp")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|t| t > since)
-            });
-        if here {
-            typed.remove(chat_id);
+            })
+            .filter_map(|r| r.get("timestamp").and_then(Value::as_i64))
+            .max();
+        let chat_id = ev.fields.get("chatId").and_then(Value::as_str);
+        if let (Some(chat_id), Some(at)) = (chat_id, newest) {
+            self.port.clear_typed_on(chat_id, at);
         }
     }
 

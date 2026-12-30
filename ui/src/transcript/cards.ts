@@ -255,18 +255,19 @@ export function forwardRef(row: MessageRow): ForwardRef | null {
 
 export interface AutoOpenPicks {
   panel: { rowId: number; ref: PanelRef } | null;
-  forward: { rowId: number; ref: ForwardRef } | null;
+  forwards: { rowId: number; ref: ForwardRef }[];
 }
 
 /**
- * Which rows of one live batch act by themselves: at most one panel open and one forward, the
- * batch's last of each. A row acts only when it is newer than every row the chat had when it was
+ * Which rows of one live batch act by themselves: at most one panel open (the batch's last) and
+ * every port offered, each once (a chat offering two ports needs both). A row acts only when it is newer than every row the chat had when it was
  * last read in full (`after`: history and a reconnect's catch-up never act), and only once: every
  * row looked at here is added to `done`, acted on or not. A forward acts only for a chat that runs
  * on another PC, and not when the person is at that PC already.
  */
 export function autoOpenPicks(rows: readonly MessageRow[], opts: { after: number; done: Set<number>; remote: boolean }): AutoOpenPicks {
-  const out: AutoOpenPicks = { panel: null, forward: null };
+  const out: AutoOpenPicks = { panel: null, forwards: [] };
+  const ports = new Map<number, { rowId: number; ref: ForwardRef }>();
   for (const row of rows) {
     if (row.role !== 'toolResult' || row.id <= opts.after || opts.done.has(row.id)) continue;
     const panel = panelRef(row);
@@ -274,9 +275,29 @@ export function autoOpenPicks(rows: readonly MessageRow[], opts: { after: number
     if (!panel && !forward) continue;
     opts.done.add(row.id);
     if (panel) out.panel = { rowId: row.id, ref: panel };
-    else if (forward && opts.remote && !forward.samePc) out.forward = { rowId: row.id, ref: forward };
+    else if (forward && opts.remote && !forward.samePc) ports.set(forward.port, { rowId: row.id, ref: forward });
   }
+  out.forwards = [...ports.values()];
   return out;
+}
+
+/**
+ * A link to this computer's own loopback (`http://localhost:5173/x`), taken apart: the port, and
+ * what `rebase` puts back on another local port. In a chat that runs on another PC such an address
+ * means that PC, so its port is forwarded before the link opens. Null for any other link.
+ */
+export function loopbackLink(target: { kind: string; href?: unknown }): { port: number; rebase: (localPort: number) => string } | null {
+  if (target.kind !== 'url' || typeof target.href !== 'string') return null;
+  let url: URL;
+  try {
+    url = new URL(target.href.trim());
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) return null;
+  if (!['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(url.hostname)) return null;
+  const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  return { port, rebase: (localPort) => `${url.protocol}//127.0.0.1:${localPort}${url.pathname}${url.search}${url.hash}` };
 }
 
 /** What a popup question's answer picked: the options it names (several when more than one may be

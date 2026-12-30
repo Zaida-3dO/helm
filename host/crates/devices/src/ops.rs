@@ -1057,7 +1057,7 @@ struct TypedOnArgs {
 
 /// `devices_typed_on`: the PC the last message of a chat that runs here was typed on, when that
 /// was another device: `{deviceUid, name, at}`, or `null` when it was typed on this PC or nothing
-/// is known since Helm started.
+/// is known.
 fn devices_typed_on(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: TypedOnArgs =
         serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;

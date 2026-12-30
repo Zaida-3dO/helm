@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askedChoice, autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
+import { askedChoice, autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, loopbackLink, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
@@ -117,30 +117,41 @@ test('panel and forward results are read from their JSON, and anything odd is no
   assert.deepEqual(junk.map((r) => panelRef(r) ?? forwardRef(r)), junk.map(() => null));
 });
 
-test('only rows newer than the last full read act, once each, one panel and one forward per batch', () => {
+test('only rows newer than the last full read act, once each: one panel per batch and every offered port', () => {
   const open = (id: number, path: string) => tool('app_open_panel', JSON.stringify({ opened: { kind: 'file', path } }), { id });
   const fwd = (id: number, port: number, samePc = false) => tool('app_forward_port', JSON.stringify({ forward: { port }, typedOn: 'Laptop', samePc }), { id });
   const done = new Set<number>();
   const picks = (rows: Parameters<typeof autoOpenPicks>[0], remote = true, after = 10) => {
     const p = autoOpenPicks(rows, { after, done, remote });
-    return [p.panel?.rowId ?? null, p.forward?.rowId ?? null];
+    return [p.panel?.rowId ?? null, p.forwards.length ? p.forwards.map((f) => f.rowId).join('+') : null];
   };
   // History (at or before the last full read) never acts, and is not marked either.
   assert.deepEqual(picks([open(9, 'C:/a.ts'), fwd(10, 5173)]), [null, null]);
-  // A live batch acts on its last panel and its last forward only; the rest are spent.
-  assert.deepEqual(picks([open(11, 'C:/a.ts'), open(12, 'C:/b.ts'), fwd(13, 5173), fwd(14, 3000)]), [12, 14]);
+  // A live batch acts on its last panel and on every port offered; earlier panels are spent.
+  assert.deepEqual(picks([open(11, 'C:/a.ts'), open(12, 'C:/b.ts'), fwd(13, 5173), fwd(14, 3000)]), [12, '13+14']);
   // The same rows again (a later revision of them) never act twice.
   assert.deepEqual(picks([open(11, 'C:/a.ts'), open(12, 'C:/b.ts'), fwd(14, 3000)]), [null, null]);
   assert.deepEqual([...done].sort((a, b) => a - b), [11, 12, 13, 14]);
   // A forward needs a chat on another PC, and a person who is not at that PC already.
   assert.deepEqual(picks([fwd(15, 8080)], false), [null, null]);
   assert.deepEqual(picks([fwd(16, 8080, true)]), [null, null]);
-  assert.deepEqual(picks([fwd(17, 8080), open(18, 'C:/c.ts')]), [18, 17]);
+  // One port offered twice is forwarded once.
+  assert.deepEqual(picks([fwd(17, 8080), fwd(21, 8080), open(18, 'C:/c.ts')]), [18, '21']);
   // A running call or another row is not a pick and is not spent, so it can act once it finishes.
   const running = tool('app_open_panel', JSON.stringify({ opened: { kind: 'file', path: 'C:/d.ts' } }), { id: 19, status: 'streaming' });
   assert.deepEqual(picks([running, row({ id: 20, role: 'assistant', text: 'helm://pages/ab12' })]), [null, null]);
   assert.equal(done.has(19), false);
   assert.deepEqual(picks([{ ...running, status: 'complete' }]), [19, null]);
+});
+
+test('a localhost link is recognised and put back on the forwarded port', () => {
+  const at = (href: string) => {
+    const l = loopbackLink({ kind: 'url', href });
+    return l && [l.port, l.rebase(6000)];
+  };
+  assert.deepEqual(at('http://localhost:5173/admin?x=1#y'), [5173, 'http://127.0.0.1:6000/admin?x=1#y']);
+  assert.deepEqual(at('https://127.0.0.1/'), [443, 'https://127.0.0.1:6000/']);
+  assert.deepEqual(['http://example.com:5173/', 'http://localhost.example.com/', 'file:///C:/a', 'nonsense'].map(at), [null, null, null, null]);
 });
 
 test('a picture round draws one tile per planned picture: landed, being made, or never made', () => {

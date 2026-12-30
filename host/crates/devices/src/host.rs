@@ -9,7 +9,8 @@ use crate::identity;
 use crate::link::BoxFut;
 use crate::sends;
 use crate::serve::PanelRead;
-use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile};
+use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile, TypedOn};
+use crate::typed;
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
@@ -865,6 +866,33 @@ impl ChatPort for HostPort {
                 log::warn!("devices: no device identity: {e}");
                 none()
             }
+        }
+    }
+
+    fn typed_on(&self, chat_id: &str) -> Option<TypedOn> {
+        let db = self.db().ok()?;
+        db.snapshot(|tx| typed::get(tx, chat_id))
+            .unwrap_or_else(|e| {
+                log::warn!("devices: the typing PC was not read: {e}");
+                None
+            })
+    }
+
+    fn set_typed_on(&self, chat_id: &str, typed: TypedOn) {
+        let Ok(db) = self.db() else { return };
+        if let Err(e) = db.write(|tx| typed::set(tx, chat_id, &typed)) {
+            log::warn!("devices: the typing PC was not kept: {e}");
+        }
+    }
+
+    fn clear_typed_on(&self, chat_id: &str, before: i64) {
+        // Looked at first: nearly every message typed here has nothing to forget.
+        if self.typed_on(chat_id).is_none_or(|t| t.at >= before) {
+            return;
+        }
+        let Ok(db) = self.db() else { return };
+        if let Err(e) = db.write(|tx| typed::clear(tx, chat_id, before)) {
+            log::warn!("devices: the typing PC was not forgotten: {e}");
         }
     }
 

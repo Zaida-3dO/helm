@@ -14,7 +14,7 @@ import { useDevices, useRemoteChat } from './devices/hooks.ts';
 import { RemoteChatBar } from './devices/RemoteChatBar.tsx';
 import { deviceOps } from './devices/api.ts';
 import { forwardLine } from './settings/devices/model.ts';
-import { autoOpenPicks, type ForwardRef } from './transcript/cards.ts';
+import { autoOpenPicks, loopbackLink, type ForwardRef } from './transcript/cards.ts';
 import type { SendShortcut } from './composer/keymap.ts';
 import { claudeHold, holdLine, waitReason } from './composer/inFlight.ts';
 import { QueueList } from './composer/QueueList.tsx';
@@ -165,7 +165,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         // panel whether or not it is in view. A chat running on another PC has no such event on
         // this PC: it opens from its rows while it is in view here.
         if (picks.panel && isRemote.current) void handleLink(picks.panel.ref.target, { chatId });
-        if (picks.forward) forwardHere(picks.forward.ref);
+        for (const f of picks.forwards) forwardHere(f.ref);
       }),
     [shell, chatId, forwardHere],
   );
@@ -451,11 +451,20 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       // window may run elsewhere than the one shown in the window; without a session it is this
       // chat. The opened tab still goes to the window's own chat: resolving where a file lives
       // and opening where a person can see it are two different chats for an earlier row.
-      onLink: (t: LinkTarget, sessionId?: string) => void handleLink(t, { chatId, resolveIn: sessionId ?? chatId }),
+      onLink: (t: LinkTarget, sessionId?: string) => {
+        // A localhost address in a chat that runs elsewhere is on that PC: forward the port
+        // first, so the link works whether or not the chat offered it.
+        const local = remoteOn ? loopbackLink(t) : null;
+        if (!local) return void handleLink(t, { chatId, resolveIn: sessionId ?? chatId });
+        devices
+          .forwardOpen({ chatId, port: local.port })
+          .then((f) => handleLink({ kind: 'url', href: local.rebase(f.localPort) }, { chatId }))
+          .catch((e: unknown) => toast.show({ kind: 'error', text: `Port ${local.port} was not forwarded: ${e instanceof Error ? e.message : String(e)}` }));
+      },
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen, selfDevice, signInBannerAfter],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, devices, openCards, setCardOpen, selfDevice, signInBannerAfter],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at
@@ -484,13 +493,14 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const wholeChat = useWholeChat(transcriptBox, (before) => ops.page(chatId, { ...(before ? { before } : {}), stack: true }), (text) => setNotice(text));
   // Find in chat: the host searches the whole history; a match in a row that is not
   // loaded loads the page around it first. A chat with a roll-over stack searches every session
-  // of the stack in one answer instead of one chat's history.
+  // of the stack in one answer instead of one chat's history. So does a chat that runs on another
+  // PC: the stack search is the one that is asked of that PC.
   const hostFind = useCallback(
     (q: string, activity: boolean, after?: string) =>
-      chat?.stackId
+      chat?.stackId || remoteOn
         ? ops.stackFind(chatId, q, activity).then((r) => ({ rows: stackFoundToHost(r.rows), nextCursor: null, truncated: r.truncated }))
         : ops.find(chatId, q, activity, after),
-    [ops, chatId, chat?.stackId],
+    [ops, chatId, chat?.stackId, remoteOn],
   );
   const loadedIds = useRef(new Set<number>());
   loadedIds.current = new Set(view.rows.map((r) => r.id));

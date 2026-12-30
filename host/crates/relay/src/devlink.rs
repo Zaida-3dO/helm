@@ -14,7 +14,7 @@ use crate::{telegram, voice};
 use helm_chats::ChatRuntime;
 use helm_devices::host::HostPort;
 use helm_devices::link::{BoxFut, DeviceLink, FrameCb};
-use helm_devices::serve::{ChatPort, ChatState, PortResult, SentFile};
+use helm_devices::serve::{ChatPort, ChatState, PortResult, SentFile, TypedOn};
 use helm_devices::wire::{
     AnswerArgs, ArchiveArgs, ConsentDecideArgs, CreateArgs, DeviceInfo, DevicePerson, FastModeArgs,
     ForkArgs, Frame, Hello, MarkReadArgs, MoveProfileArgs, MuteArgs, OrganizeArgs, RemoteChat,
@@ -184,6 +184,15 @@ impl ChatPort for ChannelPort {
 
     fn device(&self) -> DeviceInfo {
         self.port.device()
+    }
+    fn typed_on(&self, chat_id: &str) -> Option<TypedOn> {
+        self.port.typed_on(chat_id)
+    }
+    fn set_typed_on(&self, chat_id: &str, typed: TypedOn) {
+        self.port.set_typed_on(chat_id, typed)
+    }
+    fn clear_typed_on(&self, chat_id: &str, before: i64) {
+        self.port.clear_typed_on(chat_id, before)
     }
     fn run_allowed(&self) -> bool {
         self.port.run_allowed()
