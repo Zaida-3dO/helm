@@ -118,10 +118,10 @@ impl FlashTracker {
     /// summary (launch) only primes the tracker: old requests do not flash.
     pub fn observe(&mut self, s: &AttentionSummary) -> bool {
         let now: HashSet<(String, String)> = s
-            .needs_you
-            .iter()
-            .filter(|r| blocking(r.kind))
-            .map(|r| (r.chat_id.clone(), format!("{:?}", r.kind)))
+            .notices()
+            .into_iter()
+            .filter(|n| blocking(n.row.kind))
+            .map(|n| (n.row.chat_id, format!("{:?}", n.row.kind)))
             .collect();
         let fresh = self.primed && now.iter().any(|k| !self.pending.contains(k));
         self.pending = now;

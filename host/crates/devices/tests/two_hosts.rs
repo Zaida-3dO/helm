@@ -1962,7 +1962,7 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             "devices_attention",
             json!({"chatIds": ["c1"]}),
             Ok(
-                json!({"needsYou": [], "flagged": [{ "chatId": "c1", "kind": "idle", "reason": "quiet but unfinished" }], "unreachable": []}),
+                json!({"needsYou": [], "flagged": [{ "chatId": "c1", "kind": "idle", "reason": "quiet but unfinished" }], "asks": [], "unreachable": []}),
             ),
         ),
         // What an agent showed in the chat reads from the PC that runs it.

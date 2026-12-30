@@ -407,6 +407,16 @@ fn a_person_gets_their_own_secret_from_a_file_and_the_level_of_a_google_server_c
             .contains("pw-123")
     );
 
+    // Two cards for the same value: once one is saved the other is about a value that is gone, so
+    // it does not write over the newer one.
+    let (old, new) = (file("old.txt", "pw-old"), file("new.txt", "pw-new"));
+    let first = e.card(e.call(SECRET_TOOL, secret("sam", "TOKEN", &old, false)));
+    let second = e.card(e.call(SECRET_TOOL, secret("sam", "TOKEN", &new, false)));
+    assert!(e.decide(&second, Decision::Allow).starts_with("Applied."));
+    let outcome = e.decide(&first, Decision::Allow);
+    assert!(outcome.contains("changed since"), "{outcome}");
+    assert_eq!(e.env_of("api", "TOKEN", "sam"), "pw-new");
+
     // keepFile leaves the file; a secret read from a variable has no typed value to give.
     let kept = file("keep.txt", "pw-456");
     let id = e.card(e.call(SECRET_TOOL, secret("home", "TOKEN", &kept, true)));

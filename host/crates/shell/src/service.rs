@@ -277,14 +277,15 @@ impl ShellService {
         // A chat that has just started needing the user. Never answered from the toast: it only
         // opens the chat.
         if !initial {
-            for row in asking {
-                let shown = self.toast(mode, &row.chat_id, || needs_you_toast(&row));
+            for n in asking {
+                // Chats that work under another are muted; the one that shows the card decides.
+                let shown = self.toast(mode, &n.shown_in, || needs_you_toast(&n));
                 if shown {
-                    self.state.lock().unwrap().needs.posted(&row.chat_id);
+                    self.state.lock().unwrap().needs.posted(&n.row.chat_id);
                 }
                 self.probe.record(
                     "toast",
-                    json!({"chatId": row.chat_id, "mode": mode, "kind": "needs_you", "shown": shown}),
+                    json!({"chatId": n.shown_in, "mode": mode, "kind": "needs_you", "shown": shown}),
                 );
             }
         }

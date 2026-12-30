@@ -127,7 +127,7 @@ pub fn reason(kind: AttentionKind, marked: bool) -> &'static str {
 
 /// The reason a row is listed for a card of a chat that works under it; `more` other chats under
 /// it ask something too.
-fn reason_below(title: &str, kind: AttentionKind, more: usize) -> String {
+pub(crate) fn reason_below(title: &str, kind: AttentionKind, more: usize) -> String {
     let what = match kind {
         AttentionKind::Question => "has a question for you",
         AttentionKind::Plan => "has a plan for you to review",
@@ -756,6 +756,22 @@ mod tests {
         // The top chat's own request comes first in its row.
         needs.insert(top.clone(), AttentionKind::Plan);
         let s = summary(&db, &needs);
+        // What is announced is each card, under the chat that asked and opening the top chat.
+        let mut told: Vec<_> = s
+            .notices()
+            .into_iter()
+            .map(|n| (n.row.chat_id, n.row.title, n.row.reason, n.shown_in == top))
+            .collect();
+        told.sort_by(|a, b| a.2.cmp(&b.2));
+        let lead = |id: &str, why: &str| (id.to_owned(), "Lead".to_owned(), why.to_owned(), true);
+        assert_eq!(
+            told,
+            [
+                lead(&mid, "\"Middle\" has a question for you"),
+                lead(&kid, from_parser),
+                lead(&top, "Has a plan for you to review"),
+            ]
+        );
         assert_eq!((s.badge, s.asks.len()), (1, 3));
         assert_eq!(s.needs_you[0].reason, "Has a plan for you to review");
         needs.remove(&mid);

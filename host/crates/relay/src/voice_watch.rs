@@ -138,12 +138,9 @@ impl Watch {
     /// One attention summary. `voice_chat` is the chat to leave out, or `None` when there is no
     /// voice chat to tell. The first look only learns what already waits.
     pub fn summary(&mut self, s: &AttentionSummary, voice_chat: Option<&str>, now: i64) {
-        let rows: Vec<&AttentionRow> = s
-            .flagged
-            .iter()
-            .chain(&s.needs_you)
-            .chain(&s.stalled)
-            .collect();
+        // A card is told under the chat that asked, so one that shows in the voice chat is told too.
+        let asking: Vec<AttentionRow> = s.notices().into_iter().map(|n| n.row).collect();
+        let rows: Vec<&AttentionRow> = s.flagged.iter().chain(&asking).chain(&s.stalled).collect();
         let current: HashSet<String> = rows.iter().map(|r| key_of(r)).collect();
         let before = self.seen.replace(current.clone());
         // What cleared before it was said is not worth saying.

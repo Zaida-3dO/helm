@@ -8,7 +8,7 @@
 //!   you" and the question, with Open only. An approval is never answered from a toast: Helm
 //!   shows the full request first.
 
-use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, Completion};
+use helm_chats::types::{AttentionKind, AttentionSummary, Completion, Notice};
 use helm_platform::toast::{tag_for, Activation, ReplyBox, ToastAction, ToastSpec, GROUP};
 use helm_platform::trayicon::TrayDot;
 use std::collections::HashSet;
@@ -146,8 +146,10 @@ pub fn finished_toast(c: &Completion) -> ToastSpec {
     }
 }
 
-/// The toast for a chat that needs the user: Open and nothing else.
-pub fn needs_you_toast(r: &AttentionRow) -> ToastSpec {
+/// The toast for a chat that needs the user: Open and nothing else. It opens the chat that shows
+/// the card, and is one per chat that asked.
+pub fn needs_you_toast(n: &Notice) -> ToastSpec {
+    let r = &n.row;
     ToastSpec {
         tag: tag_for(&r.chat_id),
         group: GROUP.into(),
@@ -155,10 +157,10 @@ pub fn needs_you_toast(r: &AttentionRow) -> ToastSpec {
         body: plain(&r.reason, BODY_MAX),
         actions: vec![ToastAction {
             label: "Open".into(),
-            arguments: format!("open:{}", r.chat_id),
+            arguments: format!("open:{}", n.shown_in),
         }],
         reply_box: None,
-        launch: format!("open:{}", r.chat_id),
+        launch: format!("open:{}", n.shown_in),
     }
 }
 
@@ -223,27 +225,15 @@ pub struct NeedsTracker {
 impl NeedsTracker {
     /// The blocking requests in this summary that the last one did not hold. The first summary
     /// (launch) only primes the tracker: requests already waiting then raise nothing.
-    pub fn fresh(&mut self, s: &AttentionSummary) -> Vec<AttentionRow> {
-        let now: Vec<&AttentionRow> = s.needs_you.iter().filter(|r| blocking(r.kind)).collect();
-        let keys: HashSet<(String, String)> = now
-            .iter()
-            .map(|r| (r.chat_id.clone(), format!("{:?}", r.kind)))
-            .collect();
-        let fresh = if self.primed {
-            now.iter()
-                .filter(|r| {
-                    !self
-                        .seen
-                        .contains(&(r.chat_id.clone(), format!("{:?}", r.kind)))
-                })
-                .map(|r| (*r).clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
+    pub fn fresh(&mut self, s: &AttentionSummary) -> Vec<Notice> {
+        let key = |n: &Notice| (n.row.chat_id.clone(), format!("{:?}", n.row.kind));
+        let mut now = s.notices();
+        now.retain(|n| blocking(n.row.kind));
+        let keys: HashSet<(String, String)> = now.iter().map(key).collect();
+        now.retain(|n| self.primed && !self.seen.contains(&key(n)));
         self.seen = keys;
         self.primed = true;
-        fresh
+        now
     }
 
     /// A needs-you toast went up for this chat.
@@ -253,11 +243,11 @@ impl NeedsTracker {
 
     /// Chats whose needs-you toast should come down: they no longer need the user.
     pub fn resolved(&mut self, s: &AttentionSummary) -> Vec<String> {
-        let waiting: HashSet<&str> = s
-            .needs_you
-            .iter()
-            .filter(|r| blocking(r.kind))
-            .map(|r| r.chat_id.as_str())
+        let waiting: HashSet<String> = s
+            .notices()
+            .into_iter()
+            .filter(|n| blocking(n.row.kind))
+            .map(|n| n.row.chat_id)
             .collect();
         let mut gone: Vec<String> = self
             .posted
@@ -296,6 +286,8 @@ pub fn tray_dot(s: &AttentionSummary) -> TrayDot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::FlashTracker;
+    use helm_chats::types::{AskRow, AttentionRow};
 
     fn row(chat: &str, kind: AttentionKind, reason: &str) -> AttentionRow {
         AttentionRow {
@@ -383,7 +375,10 @@ mod tests {
             AttentionKind::Question,
             AttentionKind::Plan,
         ] {
-            let n = needs_you_toast(&row("c2", kind, "Waiting for your approval"));
+            let n = needs_you_toast(&Notice {
+                row: row("c2", kind, "Waiting for your approval"),
+                shown_in: "c2".into(),
+            });
             assert_eq!(n.title, "Fix the build needs you");
             assert_eq!(n.body, "Waiting for your approval");
             assert_eq!(n.actions.len(), 1);
@@ -438,14 +433,17 @@ mod tests {
         assert!(t.fresh(&summary(std::slice::from_ref(&a), 0, 0)).is_empty());
         let fresh = t.fresh(&summary(&[a.clone(), q.clone()], 0, 0));
         assert_eq!(
-            fresh.iter().map(|r| r.chat_id.as_str()).collect::<Vec<_>>(),
+            fresh
+                .iter()
+                .map(|n| n.row.chat_id.as_str())
+                .collect::<Vec<_>>(),
             ["c2"]
         );
         // A different kind of request in the same chat is new again; a running row is not a request.
         let plan = row("c1", AttentionKind::Plan, "");
         let fresh = t.fresh(&summary(&[plan, q], 0, 0));
         assert_eq!(fresh.len(), 1);
-        assert_eq!(fresh[0].kind, AttentionKind::Plan);
+        assert_eq!(fresh[0].row.kind, AttentionKind::Plan);
         // Toasts come down when the request is answered.
         t.posted("c1");
         t.posted("c2");
@@ -457,6 +455,34 @@ mod tests {
             .resolved(&summary(&[row("c2", AttentionKind::Question, "")], 0, 0))
             .is_empty());
         assert_eq!(t.withdraw_all(), ["c2"]);
+
+        // Two chats under one: a card each, a toast each, both opening the chat above.
+        let below = |asks: &[&str]| AttentionSummary {
+            asks: asks
+                .iter()
+                .map(|c| AskRow {
+                    chat_id: (*c).into(),
+                    title: (*c).into(),
+                    project: "P".into(),
+                    profile_id: String::new(),
+                    kind: AttentionKind::Approval,
+                    shown_in: "top".into(),
+                    raised: true,
+                })
+                .collect(),
+            ..summary(&[row("top", AttentionKind::Approval, "")], 0, 0)
+        };
+        let (mut t, mut f) = (NeedsTracker::default(), FlashTracker::default());
+        t.fresh(&below(&["a"]));
+        f.observe(&below(&["a"]));
+        let fresh = t.fresh(&below(&["a", "b"]));
+        assert!(f.observe(&below(&["a", "b"])));
+        assert_eq!(fresh.len(), 1);
+        let spec = needs_you_toast(&fresh[0]);
+        assert_eq!(spec.body, "\"b\" needs your approval");
+        assert_eq!(spec.launch, "open:top");
+        t.posted("b");
+        assert_eq!(t.resolved(&below(&["a"])), ["b"]);
     }
 
     #[test]

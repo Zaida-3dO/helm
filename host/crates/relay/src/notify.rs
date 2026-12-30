@@ -5,9 +5,9 @@
 //!   notifies, headed by the chat's title. The chat can also hand over one real file with it
 //!   (`attachment`): an image goes as a photo, common videos as videos, everything else as a
 //!   document, up to 50 MiB; the hub does the upload and the send is delivered only once
-//!   Telegram has accepted the file. A send with an attachment never waits in the queue. It is
-//!   refused from the Telegram chat itself (its
-//!   answers already go to Telegram), while the line is down ("nothing was sent"), and past
+//!   Telegram has accepted the file. A send with an attachment never waits in the queue. Text
+//!   alone is refused from the Telegram chat itself (its answers already go to Telegram; a file
+//!   does go from there), and every send is refused while the line is down ("nothing was sent"), and past
 //!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
 //!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
 //!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
@@ -149,16 +149,16 @@ pub struct Alert {
     pub keys: Vec<Key>,
 }
 
-/// The rows an away alert is about: chats that need the user (marked unread among them), have
+/// The rows an away alert is about: what needs the user (each card under the chat that asked, so a
+/// second one in the same chat is new, and one sent with buttons is known), and chats that have
 /// stalled, or finished a reply they have not read — which the summary holds in `finished` even
 /// though the inbox no longer lists them.
 pub fn alertable(a: &AttentionSummary) -> Vec<AttentionRow> {
-    a.needs_you
-        .iter()
-        .chain(&a.stalled)
-        .chain(&a.unread)
-        .chain(&a.finished)
-        .cloned()
+    let rest = a.stalled.iter().chain(&a.unread).chain(&a.finished);
+    a.notices()
+        .into_iter()
+        .map(|n| n.row)
+        .chain(rest.cloned())
         .collect()
 }
 
@@ -483,9 +483,10 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // The message goes to the person the chat belongs to: their Telegram, their channel files.
     let ch = owner_channel(&db, &dir, &ctx.caller_chat_id)
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was sent.")))?;
-    if ch.tg_chat.as_deref() == Some(ctx.caller_chat_id.as_str()) {
+    let own_chat = ch.tg_chat.as_deref() == Some(ctx.caller_chat_id.as_str());
+    if own_chat && attach.is_none() {
         return Err(ToolError::refused(
-            "This is the Telegram chat: its answers already reach Telegram, so nothing was sent.",
+            "This is the Telegram chat: write the text as your answer, which reaches them there. Nothing was sent. A file does go from here, as attachment.",
         ));
     }
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
@@ -593,7 +594,12 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // would let a long title push the composed caption past the cap, where the hub cuts the end
     // off the user's message. Over it the file goes without one and the whole text follows as
     // its own message: nothing lost either way.
-    let composed = compose(&title, text);
+    // From the Telegram chat it is that chat speaking, so its title is not put ahead of the text.
+    let composed = if own_chat {
+        text.to_owned()
+    } else {
+        compose(&title, text)
+    };
     let (caption, follow) = if composed.chars().count() <= MAX_CAPTION {
         (composed, None)
     } else {
@@ -873,7 +879,8 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  with an \
                  attachment never waits in the queue: it goes straight to the hub, which uploads \
                  it and reports back; delivered is true only once Telegram accepted it, and a \
-                 refusal, timeout or drop says so plainly. Refused, with nothing sent, when \
+                 refusal, timeout or drop says so plainly. From the user's own Telegram chat only a \
+                 send with an attachment goes: text there is simply the answer. Refused, with nothing sent, when \
                  Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were sent in \
                  the last hour, or the attachment path is relative, not a plain local path (a \
                  network share, device path or alternate stream), missing, unreadable or over \
@@ -1493,6 +1500,27 @@ mod tests {
             }
         }
         assert_eq!(compose("  ", " done "), "A Helm chat: done");
+
+        // The Telegram chat shows the cards of the chats under it: each is alerted, under the chat
+        // that asked, though the Telegram chat's own are left to its mirror.
+        let under = |ids: &[&str]| {
+            let ask = |id: &str| {
+                json!({"chatId": id, "title": id, "project": "p", "profileId": "", "kind": "approval",
+                    "shownIn": "tg", "raised": true})
+            };
+            let s = json!({"badge": 1, "busy": 0, "needsYou": [tg.clone()], "running": [],
+                "unread": [], "stalled": [], "flagged": [], "revision": 1,
+                "asks": ids.iter().map(|i| ask(i)).collect::<Vec<_>>()});
+            alertable(&serde_json::from_value(s).unwrap())
+        };
+        let mut a = Away::default();
+        assert_eq!(a.step(&under(&["tg", "w1"]), Some("tg")), None);
+        let got = a.step(&under(&["tg", "w1", "w2"]), Some("tg")).unwrap();
+        assert_eq!(
+            got.text,
+            "While you're away:\n• Telegram: \"w2\" needs your approval"
+        );
+        assert_eq!(got.keys[0].0, "w2");
         // Every budget fills its own cap and no more, then opens once the oldest leaves.
         for cap in [MAX_PER_HOUR, IN_PER_HOUR, OUT_PER_HOUR] {
             let b = Budget::new(cap);

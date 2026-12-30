@@ -650,6 +650,48 @@ pub struct AttentionSummary {
     pub revision: i64,
 }
 
+/// One thing to tell the user about: a card, or a chat that waits on them with none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    /// Under the id of the chat that asked, with the title and words of the chat that shows it.
+    pub row: AttentionRow,
+    /// The chat to open for it, whose mute and settings decide.
+    pub shown_in: String,
+}
+
+impl AttentionSummary {
+    /// What a toast, a flash or an alert goes by, in place of `needs_you`: that lists a chat once
+    /// however many chats under it ask, so a second card there would raise nothing.
+    pub fn notices(&self) -> Vec<Notice> {
+        let mut out: Vec<Notice> = vec![];
+        for a in self.asks.iter().filter(|a| a.raised) {
+            let Some(top) = self.needs_you.iter().find(|r| r.chat_id == a.shown_in) else {
+                continue;
+            };
+            let mut row = top.clone();
+            row.kind = a.kind;
+            if a.chat_id != a.shown_in {
+                row.reason = crate::attention::reason_below(&a.title, a.kind, 0);
+                row.chat_id = a.chat_id.clone();
+            }
+            out.push(Notice {
+                row,
+                shown_in: a.shown_in.clone(),
+            });
+        }
+        // The chats that wait with no card, such as one whose agent flagged a question.
+        for r in &self.needs_you {
+            if !out.iter().any(|n| n.shown_in == r.chat_id) {
+                out.push(Notice {
+                    row: r.clone(),
+                    shown_in: r.chat_id.clone(),
+                });
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTool {

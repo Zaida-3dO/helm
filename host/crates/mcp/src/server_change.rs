@@ -228,6 +228,10 @@ struct Target {
     args: Value,
     before: Option<ServerShown>,
     after: Option<ServerShown>,
+    /// A digest of the whole server as it was, with the ids of its saved values: a value saved
+    /// anew since is a change the shown part cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     secret: Option<SecretChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -634,6 +638,7 @@ pub(crate) fn stage_admin(ctx: &ToolCtx, tool: &str, args: Value) -> ToolResult 
         args,
         before: before.iter().find(|s| s.id == id).map(shown),
         after: after.iter().find(|s| s.id == id).map(shown),
+        before_digest: before.iter().find(|s| s.id == id).map(digest_of),
         secret: None,
         level: None,
         site: None,
@@ -899,6 +904,7 @@ fn stage_secret(ctx: &ToolCtx, args: Value) -> ToolResult {
         args: Value::Null,
         before: before.iter().find(|s| s.id == sc.server).map(shown),
         after: after.iter().find(|s| s.id == sc.server).map(shown),
+        before_digest: before.iter().find(|s| s.id == sc.server).map(digest_of),
         secret: Some(sc),
         level: None,
         site: None,
@@ -1032,6 +1038,7 @@ fn stage_level(ctx: &ToolCtx, args: Value) -> ToolResult {
         args: Value::Null,
         before: before.iter().find(|s| s.id == lv.server).map(shown),
         after: after.iter().find(|s| s.id == lv.server).map(shown),
+        before_digest: before.iter().find(|s| s.id == lv.server).map(digest_of),
         secret: None,
         level: Some(lv),
         site: None,
@@ -1151,6 +1158,7 @@ fn stage_site(ctx: &ToolCtx, args: Value) -> ToolResult {
         args: Value::Null,
         before: None,
         after: None,
+        before_digest: None,
         secret: None,
         level: None,
         site: Some(sc),
@@ -1264,7 +1272,10 @@ const APPLY_TRIES: usize = 3;
 /// (absent, for one the card adds).
 fn unchanged(store: &McpStore, t: &Target, id: &str) -> Result<String, StoreError> {
     let now = store.snapshot()?;
-    if now.servers.iter().find(|s| s.id == id).map(shown) != t.before {
+    let server = now.servers.iter().find(|s| s.id == id);
+    if server.map(shown) != t.before
+        || (t.before_digest.is_some() && server.map(digest_of) != t.before_digest)
+    {
         return Err(StoreError::Conflict(String::new()));
     }
     Ok(now.revision)
