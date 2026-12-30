@@ -26,7 +26,7 @@ import { DEFAULT_TIMEOUT_MS, NOTHING_CHANGED, type CallResult, type RequestChann
 import { capToolResult, type OutputCap } from "./cap.ts";
 import { COMPAT_ALWAYS, COMPAT_WITH_MCP, WORKER_SERVED } from "./names.ts";
 import { BackgroundStore, type BackgroundCall } from "./background.ts";
-import { MAX_TOOL_NAME_BYTES } from "../mcp/naming.ts";
+import { closest, MAX_TOOL_NAME_BYTES, terms } from "../mcp/naming.ts";
 
 export const SERVER_NAME = "helm";
 /** The CLI's name for a tool on this server. */
@@ -435,8 +435,12 @@ export class HostToolServer {
     }
     const q = query.toLowerCase().split(/\s+/).filter(Boolean);
     const offset = Number.isInteger(args.offset) && (args.offset as number) > 0 ? (args.offset as number) : 0;
-    const hits = shown.filter((t) => q.every((w) => t.name.includes(w) || t.description.toLowerCase().includes(w)));
+    let hits = shown.filter((t) => q.every((w) => t.name.includes(w) || t.description.toLowerCase().includes(w)));
+    // Nothing has every word: offer the closest few rather than nothing.
+    const near = hits.length === 0 ? closest(terms(query, ""), shown, (t) => t.name, (t) => [t.description], 5) : [];
+    if (near.length > 0) hits = near;
     const out: Json = { tools: hits.slice(offset, offset + SEARCH_PAGE).map(full), total: hits.length };
+    if (near.length > 0) out.partial = "No tool has every word: these are the closest.";
     if (offset + SEARCH_PAGE < hits.length) out.nextOffset = offset + SEARCH_PAGE;
     // An old name searched for exactly: say where it went.
     const old = this.o.hostTools.find((t) => t.aliasOf && t.name === query);

@@ -36,7 +36,7 @@ import {
   type HoldEvent,
 } from "./browser.ts";
 import { HttpTransport, type Resolver } from "./http.ts";
-import { generatedName, label, matches, terms, toolNameOk } from "./naming.ts";
+import { closest, generatedName, label, matches, terms, toolNameOk } from "./naming.ts";
 import { formatResult } from "./output.ts";
 import { Redactor } from "./redact.ts";
 import { McpSession, type Transport } from "./session.ts";
@@ -814,7 +814,11 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         const t = terms(query, e.server.id);
         // A tool whose name reveals a secret cannot be renamed safely, so it is not offered.
         const safe = list.filter((tool) => toolNameOk(tool.name) && !e.red.reveals(tool.name));
-        const hits = safe.filter((tool) => matches(t, [tool.name, tool.description, tool.title, label(e.server.name, tool.name)]));
+        const fields = (tool: McpTool) => [tool.name, tool.description, tool.title, label(e.server.name, tool.name)];
+        let hits = safe.filter((tool) => matches(t, fields(tool)));
+        // Nothing has every word: offer the closest few rather than nothing.
+        const near = hits.length === 0 ? closest(t, safe, (tool) => tool.name, fields, 3) : [];
+        if (near.length > 0) hits = near;
         const out: LoadedTool[] = [];
         for (const tool of hits) {
           if (out.length >= limits.maxPerDiscovery) break;
@@ -838,6 +842,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         }
         const result: DiscoveryResult = { server: e.server.id, total: safe.length, matches: hits.length, loaded: out, more: hits.length > out.length };
         if (e.server.guidance) result.guidance = e.server.guidance;
+        if (near.length > 0) result.partial = true;
         return result;
       });
     },

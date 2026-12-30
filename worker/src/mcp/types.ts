@@ -80,6 +80,8 @@ export interface DiscoveryResult {
   matches: number;
   loaded: LoadedTool[];
   more: boolean;
+  /** Nothing had every word of the query: these are the closest. */
+  partial?: boolean;
   /** The server's preset guidance, if any. */
   guidance?: string;
 }

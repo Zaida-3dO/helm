@@ -47,6 +47,31 @@ export function terms(query: string | undefined, serverId: string): string[] | n
   return out;
 }
 
+const FILLER = new Set(["a", "an", "and", "for", "in", "my", "of", "on", "or", "the", "to", "with"]);
+
+/**
+ * For a search where nothing has every word: the things named outright and those with at least half
+ * of the words, best first. A long query, or a list of names, still finds what it is after.
+ */
+export function closest<T>(t: string[] | null, items: T[], name: (x: T) => string, fields: (x: T) => (string | undefined)[], max: number): T[] {
+  const words = (t ?? []).filter((w) => !FILLER.has(w));
+  if (words.length < 2) return [];
+  const scored = items.map((item) => {
+    const own = fold(name(item));
+    const all = [own, ...fields(item).map((f) => fold(f ?? ""))];
+    const has = (w: string) => all.some((f) => f.includes(w) || (w.length > 3 && w.endsWith("s") && f.includes(w.slice(0, -1))));
+    const found = words.filter(has);
+    const named = words.some((w) => own === w || own === `app${w}`);
+    const inName = found.filter((w) => own.includes(w)).length;
+    return { item, keep: named || found.length * 2 >= words.length, score: (named ? 1000 : 0) + found.length * 10 + inName };
+  });
+  return scored
+    .filter((s) => s.keep)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, max)
+    .map((s) => s.item);
+}
+
 export function matches(t: string[] | null, fields: (string | undefined)[]): boolean {
   if (t === null) return true;
   if (t.length === 0) return false;

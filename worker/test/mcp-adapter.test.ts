@@ -26,6 +26,11 @@ test("the helm server reaches MCP tools through the adapter, child calls include
   const err = await server.call("app_mcp_call", { name: generatedName("fake", "fail"), arguments: {} }, { child: false });
   assert.equal(err.ok, false, "an undiscovered tool is not callable");
   await server.call("app_mcp_tools", { server: "fake", query: "tool error" }, { child: false });
+  // Nothing has every word: the closest tool is loaded all the same, and the answer says so.
+  const near = await server.call("app_mcp_tools", { server: "fake", query: "tool error frobnicate" }, { child: false });
+  assert.equal(near.ok, true);
+  assert.match(JSON.stringify(near), /"partial":true/);
+  assert.match(JSON.stringify(near), /tool_error/);
   const te = await server.call("app_mcp_call", { name: generatedName("fake", "tool_error"), arguments: {} }, { child: false });
   assert.deepEqual(te, { ok: false, error: "tool says no", changed: "maybe" });
 

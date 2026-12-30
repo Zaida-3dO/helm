@@ -457,6 +457,11 @@ test("a Claude chat lists every host tool it may call; a local chat lists only t
   assert.match(String((await rpc("app_list_tools", { group: "nope" })).error), /no group nope.*chats/);
   // A search never returns an old name, but an exact search for one says where it went.
   assert.deepEqual(((await rpc("app_list_tools", { query: "schedule" })).tools as Json[]).map((t) => t.name), ["app_schedule"]);
+  // Nothing has every word: the closest few, and it says so. One stray word alone finds nothing.
+  const near = await rpc("app_list_tools", { query: "the schedules of my attention app_schedule" });
+  assert.equal((near.tools as Json[])[0]?.name, "app_schedule");
+  assert.match(String(near.partial), /closest/);
+  assert.equal((await rpc("app_list_tools", { query: "zebra" })).total, 0);
   const renamed = await rpc("app_list_tools", { query: "app_create_schedule" });
   assert.deepEqual(renamed.renamed, { from: "app_create_schedule", to: "app_schedule", action: "create", note: 'app_create_schedule still works; app_schedule {"action": "create"} does the same.' });
   assert.deepEqual((renamed.tools as Json[]).map((t) => t.name), ["app_schedule"]);
