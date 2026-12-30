@@ -3138,6 +3138,37 @@ fn chat_count(db: &Database) -> i64 {
 }
 
 #[test]
+fn a_spoken_mode_command_is_a_whole_sentence_that_names_the_mode() {
+    let run = Some(ModeCommand::Set("run"));
+    let check = Some(ModeCommand::Set("check_in"));
+    let rows: &[(&str, Option<ModeCommand>)] = &[
+        ("Switch to run to completion.", run),
+        ("Hey Sam, switch to run to completion mode, please.", run),
+        ("Set the working mode to run to completion", run),
+        ("Run to completion mode.", run),
+        ("Working mode: run", run),
+        ("Can you put it on run to completion?", run),
+        ("Switch to check in.", check),
+        ("Go back to check-in mode", check),
+        ("Change mode to check in with me.", check),
+        // Ordinary sentences stay messages.
+        ("Run to completion.", None),
+        ("Check in with me.", None),
+        ("Go check in", None),
+        ("Don't switch to run to completion.", None),
+        ("Set it to run", None),
+        ("Run mode", None),
+        ("Switch to run to completion and then fix the tests", None),
+        ("What does run to completion mode do?", None),
+        ("Check in with me when the build is done", None),
+        ("", None),
+    ];
+    for (text, want) in rows {
+        assert_eq!(&spoken_mode_command(text), want, "{text:?}");
+    }
+}
+
+#[test]
 fn the_mode_command_parser_takes_only_a_leading_mode_word() {
     let rows: &[(&str, Option<ModeCommand>)] = &[
         ("/mode", Some(ModeCommand::Show)),
@@ -3277,6 +3308,28 @@ async fn mode_commands_are_answered_to_the_phone_and_never_reach_a_chat() {
     e.ops
         .fail_workmode
         .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Said into a voice note, the command does the same, and opens no chat either.
+    clear_calls();
+    let mut note = msg("wv1", "[Voice note] Switch to check in mode.");
+    note.files = vec![crate::client::TelegramFile {
+        name: "note.ogg".into(),
+        media_type: "audio/ogg".into(),
+        data: String::new(),
+    }];
+    sink.deliver(note).await.unwrap();
+    assert_eq!(
+        e.ops.calls.lock().unwrap().as_slice(),
+        [(
+            "workmode_set".to_owned(),
+            json!({ "scope": "app", "mode": "check_in" })
+        )]
+    );
+    assert_eq!(
+        said(),
+        ["Working mode is now Check in with me. One board keeps its own mode."]
+    );
+    assert_eq!(chat_count(&e.db), 0, "a spoken command opened a chat");
 
     // A household person's phone: this PC may well take her Telegram, and the working mode is
     // hers to read and change from there like anyone's. Her `/mode` reaches the same one set,
@@ -4049,6 +4102,17 @@ impl vs::VoiceUpstream for Rec {
     }
 }
 
+/// A line that takes every reply and keeps it.
+#[derive(Default)]
+struct Takes(Mutex<Vec<Value>>);
+impl vs::VoiceUpstream for Takes {
+    fn status(&self, _person: &str, _turn: &str, _text: &str) {}
+    fn reply(&self, _person: &str, reply: &voice::Reply) -> bool {
+        self.0.lock().unwrap().push(reply.frame());
+        true
+    }
+}
+
 fn wired_voice(e: &Env) -> vs::ChatVoice {
     wired_voice_with(e, Arc::new(helm_ipc::NullSink))
 }
@@ -4195,6 +4259,24 @@ async fn the_voice_sink_delivers_only_once_wired_and_stop_presence_and_fresh_act
         (live.mode, live.conversation.len()),
         (voice::Mode::Chat, 16)
     );
+    // A spoken working-mode command is answered to the phone and reaches no chat.
+    let chats = chat_count(&e.db);
+    let spoken = wired_voice(&e);
+    let takes = Arc::new(Takes::default());
+    spoken.attach_ops(e.ops.clone());
+    spoken.attach_line(takes.clone());
+    spoken
+        .deliver(vturn("m1", "Switch to run to completion.", "conversation"))
+        .await
+        .unwrap();
+    let answered = takes.0.lock().unwrap().clone();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["turn"], "m1");
+    assert!(answered[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Working mode is now Run to completion."));
+    assert_eq!(chat_count(&e.db), chats);
     let tag_path = crate::people::voice_paths(&e.dir.path().join("prof"), &e.ctx.profile_id).tag;
     let tag = voice::load_tag(&tag_path).unwrap();
     assert_eq!(tag.conversation, live.conversation);
@@ -5106,6 +5188,16 @@ async fn one_talk_one_speaker_chat_whose_answer_goes_up_once_and_the_hub_s_word_
         "the answer reaches the speaker: {:?}",
         wire.sent.lock().unwrap().clone()
     );
+    // A spoken working-mode command is answered at the speaker and reaches no chat.
+    let chats = chat_count(&e.db);
+    s.deliver(sturn("m1", "Switch to check in mode.", "s-mode"))
+        .await
+        .unwrap();
+    assert!(spoken("m1")[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Working mode is now Check in with me."));
+    assert_eq!(chat_count(&e.db), chats);
     // A turn the hub sends again while its answer is on its way stores nothing new and answers
     // nothing twice.
     s.deliver(sturn("t1", "What time is it?", "s-1"))

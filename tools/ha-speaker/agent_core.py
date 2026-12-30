@@ -363,6 +363,13 @@ _TODO_RE = re.compile(r"\bto[\s-]?dos?[\s-]+list\b|\bto-?dos\b|\btodo\b",
                       re.IGNORECASE)
 
 
+# Helm changes its working mode itself when the words are said to it, so they
+# are handed over unchanged and never answered here.
+_MODE_RE = re.compile(r"\brun[\s-]+(?:to|until)[\s-]+complet(?:e|ion)\b"
+                      r"|\bcheck[\s-]?in[\s-]+(?:mode|with me)\b"
+                      r"|\bworking[\s-]+mode\b", re.IGNORECASE)
+
+
 def estimate_tokens(text):
     """Rough token count used only by the size guards (four chars ~ one token)."""
     return max(1, len(text) // 4)
@@ -870,7 +877,7 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
                 else KIND_ERROR)
         return result(kind, sentence, model_used=used)
 
-    if ask_enabled and _TODO_RE.search(str(text)):
+    if ask_enabled and (_TODO_RE.search(str(text)) or _MODE_RE.search(str(text))):
         return result(KIND_ESCALATE, "", escalate_text=str(text))
 
     async def attempt(url, model_name, guarded=True, lane=cfg):

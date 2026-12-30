@@ -2424,37 +2424,7 @@ impl ChatSink {
     /// Answer a `/mode` command between the phone and Helm: it reads and changes the working
     /// mode through the same ops the window's chip uses, and reaches no chat.
     async fn answer_mode(&self, c: &Ctx, up: &Arc<dyn Upstream>, cmd: ModeCommand) {
-        let (op, args) = match cmd {
-            ModeCommand::Show => ("workmode_get", json!({})),
-            ModeCommand::Set(m) => ("workmode_set", json!({ "scope": "app", "mode": m })),
-            ModeCommand::Usage => {
-                up.notify(
-                    &c.person,
-                    "Working mode: \"/mode\" shows it, \"/mode run\" and \"/mode check\" change it.",
-                );
-                return;
-            }
-        };
-        match c.ops.invoke(op, args).await {
-            Ok(view) => match mode_answer(cmd, &view) {
-                Some(text) => up.notify(&c.person, &text),
-                None => up.notify(
-                    &c.person,
-                    "Helm answered the working mode in words it could not read.",
-                ),
-            },
-            Err(e) => {
-                let what = if op == "workmode_get" {
-                    "read"
-                } else {
-                    "change"
-                };
-                up.notify(
-                    &c.person,
-                    &format!("Helm could not {what} the working mode ({}).", e.message),
-                );
-            }
-        }
+        up.notify(&c.person, &run_mode_command(c.ops.as_ref(), cmd).await);
     }
 
     /// Watch `chat` for its profile unless it is already being watched. One task per chat; a
@@ -2520,6 +2490,91 @@ pub fn mode_command(text: &str) -> Option<ModeCommand> {
     })
 }
 
+/// A working-mode command said aloud: a whole utterance that asks for a mode and nothing else,
+/// such as "switch to run to completion" or "check in mode". A transcript has no slash, so the
+/// sentence has to name the mode and either a verb ("switch to") or the word "mode"; anything
+/// longer or looser is an ordinary message for a chat.
+pub fn spoken_mode_command(text: &str) -> Option<ModeCommand> {
+    let lower = text.to_lowercase();
+    let mut words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    // How people start and end a request. "Hey" takes the name after it along.
+    if words.len() > 1 && words[0] == "hey" {
+        words.drain(..2);
+    }
+    while matches!(
+        words.first(),
+        Some(&("okay" | "ok" | "please" | "helm" | "can" | "could" | "you"))
+    ) {
+        words.remove(0);
+    }
+    while matches!(words.last(), Some(&("please" | "thanks"))) {
+        words.pop();
+    }
+    // The part that asks: a verb and its filler, or "working mode".
+    let verb = matches!(
+        words.first(),
+        Some(&("switch" | "change" | "set" | "go" | "put"))
+    );
+    let mut at = usize::from(verb);
+    let filler: &[&str] = if verb {
+        &[
+            "us", "me", "it", "helm", "back", "over", "the", "working", "mode", "to", "into", "on",
+        ]
+    } else {
+        &["the", "working", "mode", "to"]
+    };
+    while words.get(at).is_some_and(|w| filler.contains(w)) {
+        at += 1;
+    }
+    let asked = &words[..at];
+    let mode_first = asked.contains(&"mode");
+    let led = verb || mode_first;
+    let to = asked.iter().any(|w| matches!(*w, "to" | "into"));
+    let mut rest = &words[at..];
+    let mode_last = rest.last() == Some(&"mode");
+    if mode_last {
+        rest = &rest[..rest.len() - 1];
+    }
+    match rest.join(" ").as_str() {
+        "run to completion" | "run to complete" | "run until complete" | "run until completion"
+            if led || mode_last =>
+        {
+            Some(ModeCommand::Set("run"))
+        }
+        "run" if mode_first || (verb && mode_last) => Some(ModeCommand::Set("run")),
+        "check in with me" if led || mode_last => Some(ModeCommand::Set("check_in")),
+        "check in" if mode_last || mode_first || (verb && to) => Some(ModeCommand::Set("check_in")),
+        _ => None,
+    }
+}
+
+/// Run a mode command through the ops the window's chip uses, and word the answer.
+pub(crate) async fn run_mode_command(ops: &dyn OpInvoker, cmd: ModeCommand) -> String {
+    let (op, args) = match cmd {
+        ModeCommand::Show => ("workmode_get", json!({})),
+        ModeCommand::Set(m) => ("workmode_set", json!({ "scope": "app", "mode": m })),
+        ModeCommand::Usage => {
+            return "Working mode: \"/mode\" shows it, \"/mode run\" and \"/mode check\" change it."
+                .to_owned();
+        }
+    };
+    match ops.invoke(op, args).await {
+        Ok(view) => mode_answer(cmd, &view)
+            .unwrap_or_else(|| "Helm answered the working mode in words it could not read.".into()),
+        Err(e) => {
+            let what = if op == "workmode_get" {
+                "read"
+            } else {
+                "change"
+            };
+            format!("Helm could not {what} the working mode ({}).", e.message)
+        }
+    }
+}
+
 /// The user's words for one of the op's mode names.
 fn mode_label(word: &str) -> Option<&'static str> {
     match word {
@@ -2548,7 +2603,18 @@ fn mode_answer(cmd: ModeCommand, view: &serde_json::Value) -> Option<String> {
                  Decided for you: {decided} \u{b7} need you: {needs}"
             ))
         }
-        ModeCommand::Set(_) => Some(format!("Working mode is now {mode}.")),
+        // A board with a mode of its own keeps it, so say so rather than sound complete.
+        ModeCommand::Set(_) => Some(
+            match view
+                .get("overrides")
+                .and_then(Value::as_array)
+                .map_or(0, |a| a.len())
+            {
+                0 => format!("Working mode is now {mode}."),
+                1 => format!("Working mode is now {mode}. One board keeps its own mode."),
+                n => format!("Working mode is now {mode}. {n} boards keep their own mode."),
+            },
+        ),
         // Usage is answered to the phone before any op runs, so it never comes here.
         ModeCommand::Usage => None,
     }
@@ -2574,6 +2640,13 @@ impl TelegramSink for ChatSink {
                     }
                     return Ok(());
                 }
+            }
+            // The same command spoken into a voice note.
+            if let Some(cmd) = spoken_answer(&msg).and_then(|t| spoken_mode_command(&t)) {
+                if let Some(up) = self.up.get() {
+                    self.answer_mode(&c, up, cmd).await;
+                }
+                return Ok(());
             }
             let c2 = c.clone();
             let placed = tokio::task::spawn_blocking(move || place(&c2, &msg, helm_core::now_ms()))

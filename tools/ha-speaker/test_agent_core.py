@@ -953,7 +953,9 @@ class TodoListTest(unittest.TestCase):
     def test_to_do_list_goes_to_helm_without_asking_the_model(self):
         for text in ("What's on my to-do list for today?",
                      "what's on my to do list this week",
-                     "Add milk to my todo list."):
+                     "Add milk to my todo list.",
+                     "Switch to run to completion.",
+                     "Set the working mode to check in."):
             r, tr, tools = run_case([], text=text)
             self.assertEqual(r.kind, agent_core.KIND_ESCALATE, text)
             self.assertEqual(r.escalate_text, text)

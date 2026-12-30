@@ -43,7 +43,10 @@
 
 use crate::client::{BoxFut, LineHandle, SpeakerRecord, SpeakerSink, SpeakerTurn};
 use crate::exec::AppExecutor;
-use crate::sink::{max_row, plain_path, profile_name, snapshot, RealPort, RetryHold, Snap};
+use crate::sink::{
+    max_row, plain_path, profile_name, run_mode_command, snapshot, spoken_mode_command, RealPort,
+    RetryHold, Snap,
+};
 use crate::speaker::{self, Paths, PolicyFile, Talk, SPEAKER_ORIGIN};
 use crate::telegram::{cut_chars, ChatPort};
 use crate::voice::{Mode, Reply};
@@ -1000,6 +1003,14 @@ impl SpeakerSink for HouseSpeaker {
             let _guard = self.serial.lock().await;
             self.start_sweeper();
             let c = self.ctx(turn.person.as_deref())?;
+            // A working-mode command is answered by Helm itself: it opens no chat.
+            if let Some(cmd) = spoken_mode_command(&turn.text) {
+                let words = run_mode_command(c.ops.as_ref(), cmd).await;
+                if let Some(up) = self.up.get() {
+                    send(up, &c.person, &turn.id, &words).await;
+                }
+                return Ok(());
+            }
             let c2 = c.clone();
             let t2 = turn.clone();
             let placed = tokio::task::spawn_blocking(move || place(&c2, &t2, helm_core::now_ms()))

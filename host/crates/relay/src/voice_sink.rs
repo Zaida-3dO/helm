@@ -40,7 +40,8 @@ use crate::exec::AppExecutor;
 use crate::notify::title_of;
 use crate::sink::{
     chat_facts, first_context, last_exchanges, live_pointer, live_successor, max_row, plain_path,
-    profile_name, snapshot, RealPort, RetryHold, Snap, Stop, STATUS_GAP_MS,
+    profile_name, run_mode_command, snapshot, spoken_mode_command, RealPort, RetryHold, Snap, Stop,
+    STATUS_GAP_MS,
 };
 use crate::telegram::{cut_chars, ChatPort};
 use crate::voice::{self, Mode, Reply, TagPolicy, WatchLevel, VOICE_ORIGIN};
@@ -1666,6 +1667,27 @@ impl VoiceSink for ChatVoice {
             // One at a time: two turns with no tag must not start two chats.
             let _turn = self.serial.lock().await;
             let c = self.ctx(turn.person.as_deref())?;
+            // A working-mode command is answered by Helm itself: it opens no chat.
+            if let Some(cmd) = spoken_mode_command(&turn.text) {
+                let words = run_mode_command(c.ops.as_ref(), cmd).await;
+                let now = helm_core::now_ms();
+                let conversation = voice::current(&c.tag_path, &FactsOnly(&c.db), &c.policy, now)
+                    .map(|t| t.conversation)
+                    .unwrap_or_else(voice::new_conversation);
+                let reply = Reply::from_text(
+                    voice::submission_id(&turn.id),
+                    Some(turn.id.clone()),
+                    Mode::parse(&turn.mode),
+                    &words,
+                    conversation,
+                    now,
+                );
+                // Not sent: the hub keeps the turn and offers it again.
+                return match self.up.get() {
+                    Some(up) if up.reply(&c.person, &reply) => Ok(()),
+                    _ => Err("The line is down.".to_owned()),
+                };
+            }
             let c2 = c.clone();
             let t2 = turn.clone();
             let heard = HeardStore::new(c.heard_path.clone());
