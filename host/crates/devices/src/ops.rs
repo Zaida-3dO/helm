@@ -1311,9 +1311,10 @@ async fn devices_computer(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     mirror.computer(&device, person, a.args).await
 }
 
-/// The most typed on another PC in one call. At the slowest pace it is done before the link gives
-/// up on the answer, so no text is reported as uncertain while it is still being typed.
-const FAR_TEXT: usize = 800;
+/// The most typed on another PC in one call. At the slowest pace, and with the wait for the person
+/// there to pause, it is done before the link gives up on the answer, so no text is reported as
+/// uncertain while it is still being typed.
+const FAR_TEXT: usize = 600;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

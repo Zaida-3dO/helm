@@ -427,6 +427,8 @@ async fn the_household_walk() {
     assert_eq!(r.status, 200);
     assert_eq!(r.body, png);
     assert_eq!(r.header("content-type"), Some("image/png"));
+    assert_eq!(r.header("cache-control"), Some("private, no-cache"));
+    assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
 
     // ----- the original, its hash, and a range -----
     let r = send(

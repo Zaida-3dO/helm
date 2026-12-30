@@ -146,7 +146,7 @@ fn prefix() -> String {
 }
 
 /// Keep the newest [`KEEP`] of this computer's nightly copies; unfinished ones (no manifest) go.
-fn prune(root: &Path) -> std::io::Result<()> {
+fn prune(root: &Path, profile: &Path) -> std::io::Result<()> {
     let prefix = prefix();
     let mut whole = Vec::new();
     for e in std::fs::read_dir(root)?.flatten() {
@@ -164,6 +164,10 @@ fn prune(root: &Path) -> std::io::Result<()> {
     }
     whole.sort();
     for (_, old) in whole.iter().rev().skip(KEEP) {
+        // Asked for each: a restore may have been staged while the new copy was being written.
+        if crate::restore::pending_archive(profile).is_some_and(|p| Path::new(&p) == old) {
+            continue;
+        }
         std::fs::remove_dir_all(old)?;
     }
     Ok(())
@@ -185,7 +189,7 @@ fn copy(db_path: &Path, profile: &Path, root: &Path, now: i64) -> Result<(), Bac
         now,
     )?;
     // The new copy stands whatever happens to the old ones.
-    if let Err(e) = prune(root) {
+    if let Err(e) = prune(root, profile) {
         log::warn!("nightly backup: old copies could not be removed: {e}");
     }
     Ok(())
@@ -306,18 +310,31 @@ mod tests {
         assert_eq!(copies(), 2);
         run(DAY_MS + 5, DAY_MS);
         assert_eq!(copies(), 2, "one a night");
-        // A restore that waits for the next start holds the night's copy back: no copy is deleted.
-        let waiting = profile.path().join(crate::restore::PENDING_FILE);
-        std::fs::write(&waiting, r#"{"archiveDir":"C:\\copies\\oldest"}"#).unwrap();
-        assert!(crate::restore::pending_archive(profile.path()).is_some());
-        run(2 * DAY_MS, 2 * DAY_MS);
-        assert_eq!(copies(), 2);
-        std::fs::remove_file(&waiting).unwrap();
         // Nights the PC was off for are made up by one copy.
         for night in 2..=6 {
             run(night * 7 * DAY_MS, night * 7 * DAY_MS);
         }
         assert_eq!(copies(), KEEP + 1);
+        // A restore of the oldest copy that waits for the next start holds the night's copy back,
+        // as that one would delete it.
+        let nightly = || {
+            let mut all: Vec<_> = std::fs::read_dir(dest.path())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.to_string_lossy().contains("nightly-"))
+                .collect();
+            all.sort();
+            all
+        };
+        let oldest = nightly().remove(0);
+        crate::restore::prepare(profile.path(), &oldest, crate::restore::CONFIRM_TEXT).unwrap();
+        run(50 * DAY_MS, 50 * DAY_MS);
+        assert!(oldest.exists() && nightly().len() == KEEP);
+        copy(&at, profile.path(), dest.path(), 51 * DAY_MS).unwrap();
+        assert!(oldest.exists(), "staged while the copy was being written");
+        std::fs::remove_file(profile.path().join(crate::restore::PENDING_FILE)).unwrap();
+        run(50 * DAY_MS, 50 * DAY_MS);
+        assert!(!oldest.exists() && nightly().len() == KEEP);
 
         // A folder that cannot be made: said once that night, tried again after an hour.
         let file = dest.path().join("a-file");

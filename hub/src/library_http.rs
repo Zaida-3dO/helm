@@ -764,7 +764,10 @@ async fn send_bytes(state: Arc<AppState>, headers: HeaderMap, id: String, part: 
         .header(header::CONTENT_TYPE, blob.mime)
         .header(header::CONTENT_LENGTH, blob.size - start)
         .header(header::ETAG, format!("\"{}\"", blob.sha))
-        .header(header::ACCEPT_RANGES, "bytes");
+        .header(header::ACCEPT_RANGES, "bytes")
+        // A person's own file: no shared cache keeps it, and no reader guesses another type.
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     if start > 0 {
         answer = answer.header(
             header::CONTENT_RANGE,

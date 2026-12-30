@@ -577,7 +577,10 @@ async fn a_machine_indexes_its_notes_and_they_are_found_by_words_and_by_meaning(
     let hub = start().await;
     let mut ws = connect(&hub, INDEXER).await.unwrap();
     let welcome = next_json(&mut ws).await;
-    assert_eq!(welcome["features"], json!(["index", "tg_message"]));
+    assert_eq!(
+        welcome["features"],
+        json!(["index", "tg_message", "route_choose"])
+    );
     // Only a token with the peer scope may use the index frames.
     let mut plain = connect(&hub, LINE).await.unwrap();
     next_json(&mut plain).await;
