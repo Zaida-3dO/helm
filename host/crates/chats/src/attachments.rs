@@ -479,6 +479,7 @@ fn quote(tx: &Transaction<'_>, chat_id: &str, target: &str) -> rusqlite::Result<
     let Some((chat, row)) = message_target(target) else {
         return Ok(None);
     };
+    let row = crate::moving::row_here(tx, chat, row)?;
     let found: Option<(String, String, Option<String>)> = tx
         .query_row(
             "SELECT role, text, CASE WHEN json_valid(details) THEN json_extract(details, '$.origin') END

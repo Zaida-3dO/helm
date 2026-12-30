@@ -785,11 +785,18 @@ pub fn transcript_page(
     if !exists {
         return Ok(None);
     }
+    // A link made before the chat moved here names the row it had on the other PC.
+    let around = args
+        .around
+        .map(|t| crate::moving::row_here(tx, chat, t))
+        .transpose()?;
     if args.stack == Some(true) {
-        return stack_page(tx, args, revision);
+        let mut args = args.clone();
+        args.around = around;
+        return stack_page(tx, &args, revision);
     }
     let inclusive = args.inclusive.unwrap_or(false);
-    let messages = if let Some(target) = args.around {
+    let messages = if let Some(target) = around {
         let at: Option<(i64, i64)> = tx
             .query_row(
                 "SELECT timestamp, id FROM messages WHERE chat_id = ?1 AND id = ?2",

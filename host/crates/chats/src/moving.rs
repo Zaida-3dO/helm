@@ -1602,6 +1602,11 @@ mod tests {
             assert_eq!(row_here(tx, &chat_id, 7)?, 99);
             assert_eq!(row_here(tx, &chat_id, 3)?, 99, "from before the first move");
             assert_eq!(row_here(tx, &chat_id, 123)?, 123);
+            // Reading around a link made before the move lands on that message.
+            let around = serde_json::from_value(json!({ "chatId": chat_id, "around": 7 }))
+                .expect("page arguments");
+            let page = crate::store::transcript_page(tx, &around, 1)?.expect("a page");
+            assert!(page.messages.iter().any(|m| m.id == 99));
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
