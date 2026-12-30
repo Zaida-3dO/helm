@@ -133,9 +133,19 @@ async fn channel_pc(ctx: ToolCtx, args: Value) -> ToolResult {
     if ask == Ask::This {
         take(&ctx.services, &*ctx.events, &profile.id, channel).map_err(ToolError::refused)?;
         out["now"] = json!("this PC");
-    }
-    if let Some(pcs) = answer.get("machines").filter(|m| m.is_array()) {
+    } else if let Some(pcs) = answer.get("machines").filter(|m| m.is_array()) {
+        // The list was made before this PC took the channel, so "this" answers without it.
         out["pcs"] = pcs.clone();
+        let off = pcs
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["pinned"] == true && p["on"] == false);
+        if let (Ask::Named(_), Some(name)) = (&ask, off.and_then(|p| p["name"].as_str())) {
+            out["note"] = json!(format!(
+                "{name} is off. It takes these messages once Helm is open there; until then another PC does, if one can."
+            ));
+        }
     }
     Ok(out)
 }
