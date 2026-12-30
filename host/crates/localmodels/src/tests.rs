@@ -3159,6 +3159,18 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     assert!(ollama.lock().unwrap().loaded.is_empty());
     assert!(r.starter.calls().is_empty(), "nothing started");
 
+    // Another chat waits for the second entry to load: the pick joins it, until a server says
+    // what it really holds.
+    r.svc()
+        .save(&telegram(&["local/ollama/qwen3:8b", "local/ollama/llama3"]))
+        .unwrap();
+    assert_eq!(picked(r.svc()), Some("local/ollama/qwen3:8b".to_owned()));
+    busy_chat(&r.db, "loads", "Loading", "ollama", "llama3");
+    assert_eq!(picked(r.svc()), Some("local/ollama/llama3".to_owned()));
+    ollama.lock().unwrap().loaded = vec!["qwen3:8b".into()];
+    assert_eq!(picked(r.svc()), Some("local/ollama/qwen3:8b".to_owned()));
+    ollama.lock().unwrap().loaded.clear();
+
     // One model at a time, by the same rules: on its server, or not.
     for (id, can) in [
         ("local/ollama/qwen3:8b", true),

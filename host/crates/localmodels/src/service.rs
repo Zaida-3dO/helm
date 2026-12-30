@@ -3541,15 +3541,56 @@ impl LocalService {
             &|s| self.can_start(s),
             &|model| plan.may_start(who, Some(model), now).is_none(),
             &|targets| {
-                routine::read_holds(
+                let holds = routine::read_holds(
                     &self.http,
                     targets
                         .iter()
                         .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
                         .collect(),
-                )
+                );
+                self.with_loading(targets, holds)
             },
         )
+    }
+
+    /// `holds`, with the model a chat is waiting on counted as loaded while no server holds one.
+    /// A server names a model only once it is in memory. Until then a new chat would open on the
+    /// first model of its list, and wait for this load, for the other chat's answer and for a
+    /// second load; on the model already on its way it waits for the rest of one load.
+    fn with_loading(
+        &self,
+        targets: &[&Server],
+        mut holds: BTreeMap<String, routine::Holds>,
+    ) -> BTreeMap<String, routine::Holds> {
+        use routine::Holds;
+        let holds_one = |h: &Holds| match h {
+            Holds::Models(names) => !names.is_empty(),
+            Holds::Serving => true,
+            Holds::Down | Holds::Unknown => false,
+        };
+        if holds.values().any(holds_one) {
+            return holds;
+        }
+        for s in targets {
+            let loads = match holds.get(&s.id) {
+                Some(Holds::Models(_)) => true,
+                // Down, and Helm is starting it for that chat.
+                Some(Holds::Down) => self.can_start(s),
+                _ => false,
+            };
+            let on_its_way: Vec<String> = if loads {
+                self.busy_on(&s.id, "")
+                    .into_iter()
+                    .map(|(_, m)| m)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !on_its_way.is_empty() {
+                holds.insert(s.id.clone(), Holds::Models(on_its_way));
+            }
+        }
+        holds
     }
 
     /// Unload every idle local text model on the graphics card before a picture with
