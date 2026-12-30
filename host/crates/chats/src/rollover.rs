@@ -849,6 +849,26 @@ fn from_the_user(origin: &str) -> bool {
     }
 }
 
+/// The successor has no message of the person's that names the PC they are on, so the brief does
+/// when it was another one. The devices crate keeps that, under the stack's id.
+fn on_another_pc(rt: &ChatRuntime, chat: &ChatRecord) -> Option<String> {
+    let stack = chat.stack_id.as_deref().unwrap_or(&chat.id);
+    let pc: String = rt
+        .db()
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT name FROM device_typed_on WHERE chat_key = ?1",
+                [stack],
+                |r| r.get(0),
+            )
+        })
+        .ok()?;
+    Some(format!(
+        "The person is at {pc}, not this PC: their last message here was typed there. A localhost \
+         address is no use to them until you offer it with app_forward_port."
+    ))
+}
+
 /// What the old chat was handed from `since` on, quoted for the successor: the hand-off was
 /// written before the agent had dealt with it, or without it. The user's messages stand apart from
 /// what other chats, schedules, pages and Helm's own notes sent. `None` when there was nothing.
@@ -1597,6 +1617,13 @@ async fn carry_on(
     if let Err(e) = rt.db().write(|tx| carry_person(tx, &chat.id, &new_id)) {
         log::warn!("roll over of {}: the successor kept no owner: {e}", chat.id);
     }
+    // Before anything runs: Gather only must hold from the successor's first turn.
+    if let Err(e) = rt.db().write(|tx| carry_switches(tx, &chat.id, &new_id)) {
+        log::warn!(
+            "roll over of {}: the successor did not keep the chat's switches: {e}",
+            chat.id
+        );
+    }
     if let Some(j) = rt.sh.stop_judge.get() {
         j.agent_mode_carried(&chat.id, &new_id);
     }
@@ -1644,8 +1671,10 @@ async fn carry_on(
         "hand-off cut here: it was too long",
     );
     let ended = ended_with(rt, &chat.id);
+    let away = on_another_pc(rt, chat);
     let body = [
         Some(text.as_str()),
+        away.as_deref(),
         roster,
         ended.as_deref(),
         later.as_deref(),
@@ -1733,6 +1762,7 @@ async fn carry_on(
     };
     ctx.events
         .emit(AppEvent::new("sidebar").with("chatIds", json!(changed)));
+    announce_item_links(rt, &new_id);
     let (archived, unread) = ended.map_err(|r| {
         format!(
             "The new chat is started but the old one was not archived: {}",
@@ -1857,9 +1887,83 @@ fn take_place(
         [old, new],
     )?;
     crate::mute::inherit(tx, old, new, now)?;
+    carry_switches(tx, old, new)?;
+    move_item_links(tx, old, new)?;
     let mut changed = vec![new.to_owned(), old.to_owned()];
     changed.extend(children);
     Ok(changed)
+}
+
+/// Other crates keep some of what a chat has in tables of their own; a database without one holds
+/// nothing there.
+fn has_table(tx: &rusqlite::Transaction<'_>, table: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |r| r.get(0),
+    )
+}
+
+/// The switches a person set on the old chat hold in the successor: fast mode, reply length,
+/// Gather only and the Spanish setting. What the successor already has of its own stays.
+fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE chats SET fast_mode =
+             COALESCE(fast_mode, (SELECT fast_mode FROM chats WHERE id = ?1)) WHERE id = ?2",
+        [old, new],
+    )?;
+    for (table, columns) in [
+        ("chat_verbosity", "level, saved_at"),
+        (
+            "chat_gather_modes",
+            "gather, set_by, reason, set_at, told_off",
+        ),
+        ("es_chat", "mode"),
+    ] {
+        if has_table(tx, table)? {
+            tx.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO {table}(chat_id, {columns})
+                     SELECT ?2, {columns} FROM {table} WHERE chat_id = ?1"
+                ),
+                [old, new],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The board items the old session was linked to move to the successor, main chat and all.
+fn move_item_links(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
+    if !has_table(tx, "item_chat_links")? {
+        return Ok(());
+    }
+    // The successor's agent may have linked one itself already: it still takes the main mark.
+    tx.execute(
+        "UPDATE item_chat_links SET is_main = 1 WHERE chat_id = ?2 AND item_id IN
+             (SELECT item_id FROM item_chat_links WHERE chat_id = ?1 AND is_main = 1)",
+        [old, new],
+    )?;
+    tx.execute(
+        "UPDATE OR IGNORE item_chat_links SET chat_id = ?2 WHERE chat_id = ?1",
+        [old, new],
+    )?;
+    tx.execute("DELETE FROM item_chat_links WHERE chat_id = ?1", [old])?;
+    Ok(())
+}
+
+/// Tell what shows board items that the successor has some now.
+fn announce_item_links(rt: &ChatRuntime, chat: &str) {
+    let ids = rt.db().snapshot(|tx| {
+        let mut st = tx.prepare("SELECT item_id FROM item_chat_links WHERE chat_id = ?1")?;
+        let rows = st.query_map([chat], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    if let Some(ids) = ids.ok().filter(|ids| !ids.is_empty()) {
+        rt.sh
+            .events
+            .emit(AppEvent::new("item_links").with("itemIds", json!(ids)));
+    }
 }
 
 /// What the user had half-done in the old chat's composer goes with the work, so a roll over is
@@ -2177,6 +2281,7 @@ fn link_checked(
             );
         }
     }
+    announce_item_links(rt, new);
     rt.archived(old);
     rt.publish_attention();
     Ok(())
@@ -2769,6 +2874,14 @@ mod tests {
             lines: Arc::new(helm_hosttools::WorkerLines::new()),
         });
         let chat = h.create().await;
+        // The person's last message came from another PC, as the devices crate keeps it.
+        h.db.write(|tx| {
+            tx.execute_batch(&format!(
+                "CREATE TABLE device_typed_on (chat_key TEXT PRIMARY KEY, name TEXT);
+                 INSERT INTO device_typed_on VALUES ('{chat}', 'Laptop');"
+            ))
+        })
+        .unwrap();
         let (sid, _) = h.send(&chat, "build the thing", "default").await;
         let mut w = h.worker().await;
         w.ready().await;
@@ -2820,6 +2933,10 @@ mod tests {
             at("## Sent by the user") < at("> and the phone app")
                 && at("> and the phone app") < at("## Also arrived")
                 && at("## Also arrived") < at("> [Message from another chat] the build moved"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("The person is at Laptop, not this PC"),
             "{brief}"
         );
     }
@@ -3287,10 +3404,53 @@ mod tests {
                  VALUES ('ref-staged', ?1, 'file', 'C:/w/x.txt', 'x.txt', 1)",
                 [&old],
             )?;
+            // Switches and a board link, in the tables their own crates make.
+            tx.execute_batch(&format!(
+                "UPDATE chats SET fast_mode = 1 WHERE id = '{old}';
+                 CREATE TABLE chat_verbosity (chat_id TEXT PRIMARY KEY, level TEXT, saved_at INTEGER);
+                 CREATE TABLE chat_gather_modes (chat_id TEXT PRIMARY KEY, gather INTEGER,
+                     set_by TEXT, reason TEXT, set_at INTEGER, told_off INTEGER);
+                 CREATE TABLE es_chat (chat_id TEXT PRIMARY KEY, mode TEXT);
+                 CREATE TABLE item_chat_links (item_id TEXT, chat_id TEXT, is_main INTEGER,
+                     PRIMARY KEY (item_id, chat_id));
+                 INSERT INTO chat_verbosity VALUES ('{old}', 'low', 1);
+                 INSERT INTO chat_gather_modes VALUES ('{old}', 1, 'user', NULL, 1, 1);
+                 INSERT INTO es_chat VALUES ('{old}', 'off');
+                 INSERT INTO item_chat_links VALUES ('item-a', '{old}', 1), ('item-b', '{old}', 1),
+                     ('item-b', '{new}', 0);"
+            ))?;
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
         let changed = db.write(|tx| take_place(tx, &old, &new, 9)).unwrap();
+        let carried: (i64, String, i64, String) = db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT c.fast_mode, v.level, g.gather, e.mode
+                     FROM chats c JOIN chat_verbosity v ON v.chat_id = c.id
+                          JOIN chat_gather_modes g ON g.chat_id = c.id
+                          JOIN es_chat e ON e.chat_id = c.id
+                     WHERE c.id = ?1",
+                    [&new],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(carried, (1, "low".to_owned(), 1, "off".to_owned()));
+        let links: (i64, i64) = db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COUNT(*), SUM(chat_id = ?1 AND is_main = 1) FROM item_chat_links",
+                    [&new],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            links,
+            (2, 2),
+            "both items follow the work, as its main chat"
+        );
         assert_eq!(changed, [new.clone(), old.clone(), kid.clone()]);
         let row = |id: &str| -> (Option<String>, Option<i64>, bool, bool, Option<String>) {
             db.snapshot(|tx| {
