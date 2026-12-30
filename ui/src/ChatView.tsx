@@ -10,7 +10,7 @@ import { NO_DRAFT_REVISION } from './actions/send.ts';
 import { FlagNote } from './attention/index.ts';
 import { Composer, isBusy } from './composer/Composer.tsx';
 import { ContextGauge } from './composer/ContextGauge.tsx';
-import { useRemoteChat } from './devices/hooks.ts';
+import { useDevices, useRemoteChat } from './devices/hooks.ts';
 import { RemoteChatBar } from './devices/RemoteChatBar.tsx';
 import { deviceOps } from './devices/api.ts';
 import { forwardLine } from './settings/devices/model.ts';
@@ -397,6 +397,10 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
           : { pending: view.pending, thread, ops, readOnly: false, chatState: chat?.state ?? null, reader, held },
     [view.hasNewer, view.pending, thread, ops, devOps, remote, chat, reader, held],
   );
+  // The rows each closed work group holds, so the rail shows one mark for it.
+  const [folded, setFolded] = useState<ReadonlyMap<number, string>>(new Map());
+  const { snap: devSnap } = useDevices(shell.api, shell.bus);
+  const selfDevice = devSnap.list?.devices.find((d) => d.uid === devSnap.list?.self)?.name;
   const ctx: RowContext = useMemo(
     () => ({
       chatId,
@@ -411,6 +415,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       elements,
       editing,
       remoteDevice: remote?.state.deviceName,
+      selfDevice,
       // Editing a sent message goes to the PC that runs the chat: the text reads from the
       // mirror's device and the edit applies there; a refusal (busy, archived) comes back as
       // that PC's own words. A picture chat offers no pencil: each message is its own picture,
@@ -446,7 +451,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen, selfDevice],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at
@@ -602,8 +607,9 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       <div className="transcript-box" ref={transcriptBox} data-all-selected={wholeChat ? 'true' : undefined}>
       <SelectionToolbar chatId={chatId} container={transcriptBox} blocked={interactionOpen} />
       <FindBar rows={view.rows} hostFind={hostFind} container={transcriptBox} onJump={jumpToFound} onClose={() => setJumpTo(null)} />
-      {elements.timeline !== 'hidden' && <TimelineRail rows={view.rows} onJump={jumpFromRail} container={transcriptBox} />}
+      {elements.timeline !== 'hidden' && <TimelineRail rows={view.rows} folded={folded} onJump={jumpFromRail} container={transcriptBox} />}
       <Transcript
+        onFolded={setFolded}
         rows={view.rows}
         live={busy}
         hasOlder={view.hasOlder}

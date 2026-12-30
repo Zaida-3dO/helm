@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderToHtml } from './render.ts';
+import { renderToHtml, typedBullets } from './render.ts';
 
 const ATTR = String.raw`[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=]+))?`;
 const TAG = new RegExp(String.raw`<(/?)([a-z][a-z0-9-]*)((?:\s+${ATTR})*)\s*/?>`, 'gi');
@@ -27,6 +27,18 @@ function markup(html: string): Array<{ tag: string; attrs: Array<[string, string
 }
 
 // ---- GitHub-flavoured Markdown ----
+
+test('lines typed with a bullet character read as a list', () => {
+  // [text, what it is read as]
+  const rows: [string, string][] = [
+    ['Today:\n• one\n• two\nThat is all.', 'Today:\n- one\n- two\n\nThat is all.'],
+    ['• one\n  • inside\n  carried on', '- one\n  - inside\n  carried on'],
+    ['```\n• as written\n```', '```\n• as written\n```'],
+    ['A • B\nno list here', 'A • B\nno list here'],
+  ];
+  for (const [text, want] of rows) assert.equal(typedBullets(text), want, text);
+  assert.equal(renderToHtml('• one\n• two').match(/<li>/g)?.length, 2);
+});
 
 test('headings, emphasis and inline code render', () => {
   const html = renderToHtml('# Title\n\nSome *em* and **strong** and `code`.');

@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type RefObject } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { CHECKPOINT_ACTION_ID } from '../checkpoints/CheckpointSlot.tsx';
-import { IconAlert, IconChat, IconCheck, IconClock, IconEdit, IconFilePlus, IconTerminal, IconUndo, type IconProps } from '../ui/icons.tsx';
+import { IconAlert, IconChat, IconCheck, IconClock, IconEdit, IconFilePlus, IconHistory, IconTerminal, type IconProps } from '../ui/icons.tsx';
 import { messageActionsFor } from './slots.ts';
 import { slotContextFor } from './session.ts';
 import { compactCount, newTokens } from './rowMeta.ts';
@@ -27,6 +27,8 @@ const ICON: Record<EventKind, ComponentType<IconProps>> = {
 
 export interface TimelineRailProps {
   rows: readonly MessageRow[];
+  /** Rows inside a closed work group, by that group's key: a group gets one marker. */
+  folded?: ReadonlyMap<number, string>;
   onJump: (rowId: number) => void;
   /** The transcript's box: its rows on screen decide the visible-range band. */
   container?: RefObject<HTMLElement | null>;
@@ -82,8 +84,8 @@ function PreviewCard({ marker, index, total, top, onStep, onShow }: { marker: Ra
   );
 }
 
-export function TimelineRail({ rows, onJump, container }: TimelineRailProps) {
-  const events = useMemo(() => timelineEvents(rows), [rows]);
+export function TimelineRail({ rows, folded, onJump, container }: TimelineRailProps) {
+  const events = useMemo(() => timelineEvents(rows, folded), [rows, folded]);
   const shown = hasWork(events);
   const track = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
@@ -115,10 +117,10 @@ export function TimelineRail({ rows, onJump, container }: TimelineRailProps) {
     const b = box.getBoundingClientRect();
     let min = Infinity;
     let max = -Infinity;
-    box.querySelectorAll<HTMLElement>('[data-testid="transcript-row"][data-row-id]').forEach((el) => {
+    box.querySelectorAll<HTMLElement>('[data-testid="transcript-row"][data-row-id], [data-fold-row-id]').forEach((el) => {
       const r = el.getBoundingClientRect();
       if (r.bottom <= b.top || r.top >= b.bottom) return;
-      const id = Number(el.getAttribute('data-row-id'));
+      const id = Number(el.getAttribute('data-row-id') ?? el.getAttribute('data-fold-row-id'));
       if (id < min) min = id;
       if (id > max) max = id;
     });
@@ -199,7 +201,7 @@ export function TimelineRail({ rows, onJump, container }: TimelineRailProps) {
           aria-label="Go back to before this message"
           onClick={() => goBack.run(goBackRow, slotContextFor(goBackRow, { chatId: goBackRow.chatId, latestAssistantId: null, running: false, interactionOpen: false }))}
         >
-          <IconUndo size={13} />
+          <IconHistory size={13} />
         </button>
       )}
       <div className="tl-track" ref={track} onKeyDown={onKey}>

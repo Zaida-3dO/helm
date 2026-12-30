@@ -45,8 +45,35 @@ function toolEvent(row: MessageRow): Pick<TimelineEvent, 'kind' | 'title' | 'det
   return { kind: 'command', title: 'Ran command', detail: target };
 }
 
-/** Prompts and work, oldest first. A steer read mid-turn counts as a prompt. */
-export function timelineEvents(rows: readonly MessageRow[]): TimelineEvent[] {
+/**
+ * The events of one closed work group as the one entry it is on screen: it keeps the first row, to
+ * jump to, and the most telling kind, so a failure inside still shows.
+ */
+function foldedEvent(group: readonly TimelineEvent[]): TimelineEvent {
+  const first = group[0]!;
+  if (group.length === 1) return first;
+  const top = group.reduce((best, e) => (PRIORITY[e.kind] > PRIORITY[best.kind] ? e : best));
+  return { rowId: first.rowId, kind: top.kind, title: `${group.length} steps, folded`, detail: '', body: '', diff: [], output: '' };
+}
+
+/**
+ * Prompts and work, oldest first. A steer read mid-turn counts as a prompt. `folded` names the
+ * closed group each hidden row sits in: a group is one event until the reader opens it.
+ */
+export function timelineEvents(rows: readonly MessageRow[], folded: ReadonlyMap<number, string> = new Map()): TimelineEvent[] {
+  const events = rowEvents(rows);
+  const out: TimelineEvent[] = [];
+  for (let i = 0; i < events.length; ) {
+    const key = folded.get(events[i]!.rowId);
+    let j = i + 1;
+    while (key !== undefined && j < events.length && folded.get(events[j]!.rowId) === key) j++;
+    out.push(foldedEvent(events.slice(i, j)));
+    i = j;
+  }
+  return out;
+}
+
+function rowEvents(rows: readonly MessageRow[]): TimelineEvent[] {
   const out: TimelineEvent[] = [];
   for (const row of rows) {
     if (row.role === 'user') {

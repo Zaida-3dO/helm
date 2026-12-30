@@ -1,7 +1,6 @@
-// A message as a bubble. One the person sent from here is just the bubble; any other has a line
-// above it with who sent it. The side, the colour and the icon say what kind of sender it is
-// (sender.ts); the hover text says it in words. The time sits in the row's hover actions, as it
-// does for every message. Helm's own words are quiet lines instead: no bubble.
+// A message as a bubble. One the person sent from the PC they are reading on is just the bubble;
+// any other has a line at its foot, shown on hover, with who sent it or where from. The side, the colour and the icon say what kind of sender it is
+// (sender.ts); the hover text says it in words. The time sits in the row's hover actions. Helm's own words are quiet lines instead: no bubble.
 
 import { useEffect, useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from 'react';
 import type { MessageRow } from '../api/types.ts';
@@ -13,12 +12,12 @@ import { panelStore } from '../panel/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { Button } from '../ui/index.ts';
 import type { Rect } from '../ui/place.ts';
-import { IconArrowUpRight, IconBell, IconChat, IconMic, IconMonitor, IconPage, IconPaperPlane, IconPeople, IconRemind, IconSpeaker, type IconProps } from '../ui/icons.tsx';
+import { IconBell, IconChat, IconMic, IconMonitor, IconPage, IconPaperPlane, IconPeople, IconRemind, IconSpeaker, type IconProps } from '../ui/icons.tsx';
 import type { sentRef } from './cards.ts';
 import { Glyph } from './icons.tsx';
 import { Markdown } from './Markdown.tsx';
 import type { RowContext } from './Rows.tsx';
-import { messageTimeFull, messageTimeLabel, messageTimeShort } from './rowMeta.ts';
+import { messageTimeFull, messageTimeLabel } from './rowMeta.ts';
 import { helmLine, isLong, summaryOf, type Sender, type SenderKind } from './sender.ts';
 import { FactList, SenderCard, rectOf, useLineCard } from './SenderCard.tsx';
 import { stripMarkdown } from './thinking.ts';
@@ -33,7 +32,7 @@ const ICON: Record<SenderKind | 'sent', ComponentType<IconProps>> = {
   chat: IconChat,
   schedule: IconRemind,
   helm: IconBell,
-  sent: IconArrowUpRight,
+  sent: IconChat,
 };
 
 /** Whether a card is open: kept on the chat where the view tracks it (the same on every PC, and it survives the row scrolling away), else here. */
@@ -49,7 +48,6 @@ function Line({
   kind,
   tip,
   timestamp,
-  timed,
   children,
   after,
   onHoverIn,
@@ -61,8 +59,6 @@ function Line({
   kind: SenderKind | 'sent';
   tip: string;
   timestamp: number;
-  /** Show the time in the line: for a row with no hover actions to carry it. */
-  timed?: boolean;
   children: ReactNode;
   after?: string;
   /** The pointer entered the line: preview its card. */
@@ -98,7 +94,6 @@ function Line({
     >
       <Icon size={14} />
       {children}
-      {timed && known && <span className="num">{messageTimeShort(timestamp, Date.now())}</span>}
       {after && <span data-testid="sender-next-run">· {after}</span>}
     </div>
   );
@@ -344,13 +339,12 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
   };
   return (
     <div className="said-by-me" data-tone="second" data-testid="sent-message">
-      <Line kind="sent" tip="This chat sent it" timestamp={row.timestamp} timed>
-        <span>Sent to</span>
-        <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
-      </Line>
       <div className="bubble is-link" data-testid="said-bubble" onClick={open}>
         <Words text={sent.text} row={row} ctx={ctx} />
       </div>
+      <Line kind="sent" tip="This chat sent it there" timestamp={row.timestamp}>
+        <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
+      </Line>
     </div>
   );
 }

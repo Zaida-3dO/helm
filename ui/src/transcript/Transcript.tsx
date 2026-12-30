@@ -27,6 +27,8 @@ export interface TranscriptProps {
   scrollSignal?: number;
   /** Where the reader was when they left this chat, and where they are as they leave (VirtualList). */
   resume?: VirtualListProps['resume'];
+  /** Which rows are inside a closed work group, by that group's key. */
+  onFolded?: (folded: ReadonlyMap<number, string>) => void;
   onLeave?: VirtualListProps['onLeave'];
   /** Where the loaded rows meet a roll-over session boundary; each meeting draws a divider. */
   sessionMarks?: SessionMark[];
@@ -65,7 +67,7 @@ function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
   );
 }
 
-export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks, resume, onLeave }: TranscriptProps) {
+export function Transcript({ onFolded, rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks, resume, onLeave }: TranscriptProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // Each older session of the stack carries the divider drawn where its rows end.
   const dividers = useMemo(
@@ -139,6 +141,14 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
       } else n.add(key);
       return n;
     });
+  // The rail is told which rows sit in a closed group, only when that changes.
+  const folded = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const i of items) if (i.kind === 'fold' && !i.open) for (const r of i.rows) m.set(r.id, i.key);
+    return m;
+  }, [items]);
+  const foldedSig = [...folded].join(';');
+  useEffect(() => onFolded?.(folded), [foldedSig, onFolded]);
   const jumpItem = jumpToRowId != null ? byKey.get(`r:${jumpToRowId}`) : undefined;
   const jumpKey = jumpItem ? itemKey(jumpItem) : null;
 
@@ -184,6 +194,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         return (
           <FoldRow
             tools={item.tools}
+            firstRowId={item.open ? undefined : item.rows[0]?.id}
             elapsedMs={ctx.elements?.turnTime === 'hidden' ? 0 : item.elapsedMs}
             rules={item.rules}
             failed={item.failed}

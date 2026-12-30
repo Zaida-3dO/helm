@@ -38,6 +38,18 @@ test('the rail shows only once there is work beyond prompts', () => {
   assert.equal(hasWork(timelineEvents([row({ id: 1, role: 'user' }), tool(2, 'Bash', { command: 'ls' })])), true);
 });
 
+test('a closed work group is one event until it is opened', () => {
+  const rows = [
+    row({ id: 1, role: 'user', text: 'Go' }),
+    row({ id: 2, role: 'toolResult', toolName: 'Bash', details: { toolArgs: JSON.stringify({ command: 'ls' }) } }),
+    row({ id: 3, role: 'toolResult', toolName: 'Edit', status: 'error', details: { toolArgs: JSON.stringify({ file_path: 'a.ts' }) } }),
+    row({ id: 4, role: 'toolResult', toolName: 'Bash', details: { toolArgs: JSON.stringify({ command: 'dir' }) } }),
+  ];
+  const closed = new Map([2, 3, 4].map((id) => [id, 'g']));
+  assert.deepEqual(timelineEvents(rows, closed).map((e) => [e.rowId, e.kind]), [[1, 'prompt'], [2, 'failed']]);
+  assert.equal(timelineEvents(rows).length, 4);
+});
+
 test('more events than slots cluster, keeping the most telling event of each group', () => {
   const events = Array.from({ length: 20 }, (_, i) => ({ rowId: i, kind: 'command' as const, title: 'Ran command', detail: '', body: '', diff: [], output: '' }));
   events[5] = { ...events[5]!, kind: 'failed' as never, title: 'Command failed' };

@@ -448,6 +448,34 @@ export function renderPlain(text: string): string {
   return `<p class="md-plain">${escapeHtml(text)}</p>`;
 }
 
+const TYPED_BULLET = /^([ \t]*)[•‣◦▪●](?=[ \t]|$)/;
+
+/**
+ * Lines that start with a typed bullet (•) read as the list they were meant to be, not as one
+ * run-on paragraph; the plain line after such a list starts a paragraph of its own. Code fences
+ * are left as written.
+ */
+export function typedBullets(text: string): string {
+  if (!/[•‣◦▪●]/.test(text)) return text;
+  const out: string[] = [];
+  let fence = '';
+  let listed = false;
+  for (const line of text.split('\n')) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = '';
+      out.push(line);
+      continue;
+    }
+    const bullet = TYPED_BULLET.test(line);
+    if (listed && !bullet && /^\S/.test(line)) out.push('');
+    listed = bullet;
+    if (mark) fence = mark;
+    out.push(bullet ? line.replace(TYPED_BULLET, '$1-') : line);
+  }
+  return out.join('\n');
+}
+
 /** Renders Markdown (with the Obsidian quirks) to safe HTML. Never throws. */
 export function renderToHtml(text: string, options: RenderOptions = {}): string {
   const previous = ctx;
@@ -459,7 +487,7 @@ export function renderToHtml(text: string, options: RenderOptions = {}): string 
     folders: scanFolders(text),
   };
   try {
-    const normalised = text.replace(/\r\n?/g, '\n');
+    const normalised = typedBullets(text.replace(/\r\n?/g, '\n'));
     const { properties, body } = splitFrontmatter(normalised, ctx.streaming);
     const head = properties && !ctx.nested ? renderProperties(properties) : '';
     return head + (md.parse(body) as string);

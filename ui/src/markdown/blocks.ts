@@ -14,7 +14,7 @@
 // Text that starts with frontmatter is rendered whole each time (rare in replies). Text that is
 // rewritten rather than extended starts again from scratch. Pure: no DOM.
 
-import { lexBlocks, renderToHtml, renderTokens, type LinkDefs, type RenderOptions } from './render.ts';
+import { lexBlocks, renderToHtml, renderTokens, typedBullets, type LinkDefs, type RenderOptions } from './render.ts';
 
 export interface BlockUpdate {
   /** The earlier output no longer applies (the text was rewritten): clear it before appending. */
@@ -42,7 +42,7 @@ export class StreamBlocks {
    * rendered as finished (a closed Mermaid fence becomes a diagram), but it is still the tail.
    */
   update(raw: string, options: RenderOptions = {}, done = false): BlockUpdate {
-    const text = raw.replace(/\r\n?/g, '\n');
+    const text = typedBullets(raw.replace(/\r\n?/g, '\n'));
     const final: RenderOptions = { ...options, streaming: false };
     let reset = false;
     if (!text.startsWith(this.prefix)) {

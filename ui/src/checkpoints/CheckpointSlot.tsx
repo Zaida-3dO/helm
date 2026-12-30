@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { useShell } from '../shell/context.ts';
 import { registerMessageAction } from '../transcript/slots.ts';
-import { IconUndo } from '../ui/icons.tsx';
+import { IconHistory } from '../ui/icons.tsx';
 import { CheckpointDialog } from './CheckpointDialog.tsx';
 import { canGoBackTo, goBackTarget } from './model.ts';
 
@@ -19,7 +19,7 @@ export function CheckpointSlot() {
       registerMessageAction({
         id: CHECKPOINT_ACTION_ID,
         label: 'Go back to before this message',
-        icon: IconUndo,
+        icon: IconHistory,
         order: 15,
         appliesTo: canGoBackTo,
         run: (row, ctx) => setTarget(goBackTarget(row, ctx)),

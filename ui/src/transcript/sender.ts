@@ -189,6 +189,11 @@ export function senderOf(row: MessageRow): Sender | null {
   }
 }
 
+/** Whether a sender is only the reader's own PC, which goes without saying. */
+export function isHere(sender: Sender, selfDevice: string | undefined): boolean {
+  return sender.kind === 'pc' && !!selfDevice && sender.rest === `on ${selfDevice}`;
+}
+
 /** What a message says, without the notes around it that are for the agent. */
 export function saidText(row: MessageRow): string {
   return senderOf(row)?.text ?? row.text;

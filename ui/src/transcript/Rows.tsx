@@ -14,7 +14,7 @@ import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
 import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
-import { helmLine, senderOf } from './sender.ts';
+import { helmLine, isHere, senderOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
 import { Button } from '../ui/index.ts';
 import { ReplyActions, UserActions } from './MessageActions.tsx';
@@ -28,6 +28,7 @@ import { isSignInError } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
 import { GateReview } from '../gatekeeper/DecisionPanel.tsx';
 import { SpanishBody } from '../spanish/SpanishBody.tsx';
+import { splitLeakedCall } from './leakedCall.ts';
 import { stopCheckLine, stopClass, stopKindLabel } from '../gatekeeper/model.ts';
 import { usePacedText, useThinkingPreview } from './usePaced.ts';
 import { foldLabel, type RowFlags } from './workBlocks.ts';
@@ -57,6 +58,8 @@ export interface RowContext {
   elements?: { tokens?: 'shown' | 'hidden'; turnTime?: 'shown' | 'hidden'; fileChanges?: 'shown' | 'hidden'; timeline?: 'shown' | 'hidden' };
   /** The chat runs on another device (its name): Allow requests wait there, not here. */
   remoteDevice?: string;
+  /** The name of the PC the reader is on, so a message typed on it is not labelled with it. */
+  selfDevice?: string;
   /** Edit and resend: the message being edited, if any. */
   editing?: EditState | null;
   /** A turn end is being checked against the working mode: the quiet line under the latest reply. */
@@ -167,7 +170,8 @@ function Thinking({ text, streaming, onLink }: { text: string; streaming: boolea
 
 function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContext; hideText?: boolean }) {
   const streaming = row.status === 'streaming';
-  const text = usePacedText(row.text, streaming);
+  const paced = usePacedText(row.text, streaming);
+  const { said: text, call } = splitLeakedCall(paced);
   // The host resolves file and page links against the session that wrote this row: an earlier
   // session of a roll-over window may run in a different folder than the session in the window.
   const link = (t: LinkTarget) => ctx.onLink(t, row.chatId);
@@ -186,6 +190,12 @@ function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContex
           onLink={link}
           english={<Markdown text={text} streaming={streaming} interactive mentionRepo={ctx.mentionRepo} onLink={link} />}
         />
+      )}
+      {call && !hideText && (
+        <details className="leaked-call" data-testid="leaked-call">
+          <summary>A tool call came out as text, so it did not run</summary>
+          <pre>{call}</pre>
+        </details>
       )}
     </>
   );
@@ -220,7 +230,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const text = sender?.text ?? row.text;
     return (
       <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
-        {sender && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} />}
+        {sender && !isHere(sender, ctx.selfDevice) && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} />}
         {ctx.editing?.rowId === row.id && ctx.onResend && ctx.onCancelEdit ? (
           <EditMessage edit={ctx.editing} onResend={ctx.onResend} onCancel={ctx.onCancelEdit} />
         ) : own ? (
@@ -433,10 +443,10 @@ export function NudgeLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }
 
 /** The turn's one work group: what it holds, how many calls failed inside it, and while the turn
  *  runs, a short line naming what the agent is doing now — the transcript's working indicator. */
-export function FoldRow({ tools, elapsedMs, rules, failed, open, live, working, onToggle }: { tools: number; elapsedMs: number; rules: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
+export function FoldRow({ tools, elapsedMs, rules, failed, open, live, working, onToggle, firstRowId }: { firstRowId?: number | undefined; tools: number; elapsedMs: number; rules: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
   const label = foldLabel({ tools, elapsedMs, rules, ...(live ? { working: working || 'Working' } : {}) });
   return (
-    <div className={`row row-fold${open ? ' open' : ''}${live ? ' live' : ''}`} data-testid="work-fold-live" data-live={live ? 'true' : undefined}>
+    <div className={`row row-fold${open ? ' open' : ''}${live ? ' live' : ''}`} data-testid="work-fold-live" data-live={live ? 'true' : undefined} data-fold-row-id={firstRowId}>
       <button
         type="button"
         className="fold-toggle"
