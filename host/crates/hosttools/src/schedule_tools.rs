@@ -248,6 +248,7 @@ fn summary(s: &Value) -> Value {
     for (k, from) in [
         ("models", &d["models"]),
         ("muted", &d["muted"]),
+        ("boardId", &d["boardId"]),
         ("script", &d["script"]),
         ("endAt", &d["endAt"]),
         ("maxRuns", &d["maxRuns"]),
@@ -358,6 +359,9 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(m) = a.get("muted").filter(|v| v.is_boolean()) {
         args["muted"] = m.clone();
     }
+    if let Some(b) = str_of("boardId") {
+        args["boardId"] = json!(b);
+    }
     // A prompt that lands somewhere other than this chat says which chat made it.
     if kind != "reminder" && (new_chat || chat != ctx.caller_chat_id) {
         args["createdByChat"] = json!(ctx.caller_chat_id);
@@ -410,6 +414,10 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(m) = a.get("muted").filter(|v| v.is_boolean()) {
         args.insert("muted".into(), m.clone());
     }
+    // null (or a blank) goes back to the project over the folder.
+    if let Some(b) = a.get("boardId") {
+        args.insert("boardId".into(), b.clone());
+    }
     let programs = wanted_programs(&a)?;
     if args.len() == 2 {
         // Only a program: nothing to save here, the answer is the call that asks for it.
@@ -419,7 +427,7 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
             );
         }
         return Err(refuse(
-            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
+            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, boardId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
@@ -480,6 +488,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "destination": {"type": "string", "enum": ["chat", "newChat"], "description": "chat (default) sends into chatId; newChat starts a fresh chat in projectId for each run, so a prompt can repeat at most hourly."},
                     "chatId": {"type": "string", "description": "The chat to send into; defaults to this chat. For a reminder, the chat to open from the note."},
                     "projectId": {"type": "string", "description": "The folder project a newChat destination starts its chats in."},
+                    "boardId": {"type": "string", "description": "newChat only: the board project its chats are listed under, by id. Default: the one over the folder, else the default project."},
                     "models": models_schema("The models a newChat destination opens on, first choice first (at most 4): each run takes the first that can run then. Default: the user's list for schedules."),
                     "muted": {"type": "boolean", "description": "newChat only: its chats start muted, so they notify nobody."},
                     "endAt": {"type": ["string", "integer"], "description": "When the schedule finishes by itself: an ISO 8601 time with an offset, or Unix milliseconds. A run due after it does not happen."},
@@ -515,6 +524,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "destination": {"type": "string", "enum": ["chat", "newChat"]},
                     "chatId": {"type": "string"},
                     "projectId": {"type": "string"},
+                    "boardId": {"type": ["string", "null"], "description": "newChat only: the board project its chats are listed under, by id; null goes back to the one over the folder."},
                     "paused": {"type": "boolean"},
                     "endAt": {"type": ["string", "integer", "null"], "description": "When the schedule finishes by itself (ISO 8601 with an offset, or Unix milliseconds); null removes it."},
                     "maxRuns": {"type": ["integer", "null"], "minimum": 1, "description": "Finish after this many runs have started; null removes the limit."},
@@ -779,7 +789,8 @@ mod tests {
                 "title": "T", "timing": {"kind": "monthly", "hour": 9, "minute": 0, "days": [1]},
                 "kind": "script", "script": " python new_mail.py ", "endScript": "node check.js",
                 "destination": "newChat", "projectId": "p",
-                "models": ["opus", {"model": "local/box/small", "effort": "low"}], "muted": true
+                "models": ["opus", {"model": "local/box/small", "effort": "low"}], "muted": true,
+                "boardId": "b"
             }),
         )
         .await
@@ -791,6 +802,7 @@ mod tests {
             (Some("script"), Some(""))
         );
         assert_eq!(a["muted"], json!(true));
+        assert_eq!(a["boardId"], json!("b"));
         assert_eq!(
             a["models"],
             json!([{"model": "opus"}, {"model": "local/box/small", "effort": "low"}])

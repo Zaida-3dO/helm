@@ -17,6 +17,8 @@ export interface CreateArgs {
   chatId?: string;
   /** The folder project a new-chat destination starts its chats in. */
   projectId?: string;
+  /** The board a new-chat destination shows its chats on; absent: the one over the folder. */
+  boardId?: string;
   /** The models a new-chat destination opens on, first choice first. */
   models?: ModelChoice[];
   /** Its new chats start muted. */
@@ -41,6 +43,8 @@ export interface UpdateArgs {
   destination?: Destination;
   chatId?: string;
   projectId?: string;
+  /** null goes back to the board over the folder. */
+  boardId?: string | null;
   /** The whole list; an empty one goes back to the models listed for schedules in Settings. */
   models?: ModelChoice[];
   /** Its new chats start muted. */

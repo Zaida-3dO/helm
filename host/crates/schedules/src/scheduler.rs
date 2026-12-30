@@ -205,12 +205,42 @@ your tools would make the message more useful (for example, a media message can 
 watched recently). If one does, include it and save what you learned as a shared memory; if none \
 does, send the plain message and say nothing about the search.";
 
+/// Whether a new chat can be put on this board: it exists and is open.
+pub(crate) fn board_open(
+    svc: &SchedulesService,
+    tx: &rusqlite::Transaction<'_>,
+    board: &str,
+) -> rusqlite::Result<bool> {
+    let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
+    Ok(boards
+        .board(tx, board)?
+        .is_some_and(|b| !b.archived && !b.closed && !b.stale))
+}
+
+/// The board a run's new chat is shown on: the schedule's own while it is open, else the board
+/// over the folder, else the default board.
+pub(crate) fn board_for(
+    svc: &SchedulesService,
+    tx: &rusqlite::Transaction<'_>,
+    project: &str,
+    chosen: Option<&str>,
+) -> rusqlite::Result<Option<String>> {
+    if let Some(b) = chosen {
+        if board_open(svc, tx, b)? {
+            return Ok(Some(b.to_owned()));
+        }
+    }
+    helm_chats::store::Boards::from_gates(svc.gates.clone()).home_board(tx, Some(project))
+}
+
 /// True when new chats cannot start in this folder project: it is closed and no open board would
-/// show them. A closed folder still serves as the folder of a chat shown on an open board.
+/// show them (`chosen` is the schedule's own). A closed folder still serves as the folder of a
+/// chat shown on an open board.
 pub(crate) fn closed_without_board(
     svc: &SchedulesService,
     tx: &rusqlite::Transaction<'_>,
     project: &str,
+    chosen: Option<&str>,
 ) -> rusqlite::Result<bool> {
     let Some(g) = &svc.gates else {
         return Ok(false);
@@ -218,8 +248,7 @@ pub(crate) fn closed_without_board(
     if !g.0.project_closed(tx, project)? {
         return Ok(false);
     }
-    let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
-    Ok(boards.home_board(tx, Some(project))?.is_none())
+    Ok(board_for(svc, tx, project, chosen)?.is_none())
 }
 
 /// The model and effort a new-chat run opens on: the first of the schedule's own models that can
@@ -247,7 +276,7 @@ fn pick_model(svc: &SchedulesService, claim: &store::Claim) -> Option<(String, O
 /// Start the chat a new-chat run sends into: an idle chat in the project's folder, on the model
 /// [`pick_model`] gives when there is one (else the model default from Settings, Runtime),
 /// with the effort the pick names when it does (else the effort default from Settings, Runtime),
-/// on the board over that folder (else the default board), announced to the sidebar like any new
+/// on the schedule's own board (see [`board_for`]), announced to the sidebar like any new
 /// chat. `now` is the tick frame the claim stamped the receipt with, so the chat it creates also
 /// reads as created at or after its own run began — a belt behind the receipt's mark
 /// ([`store::finish`] sets it), one that pre-mark receipts from older versions still lean on.
@@ -286,7 +315,8 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
                     ));
                 }
             }
-            if closed_without_board(svc, tx, project)? {
+            let chosen = claim.board_id.as_deref();
+            if closed_without_board(svc, tx, project, chosen)? {
                 return Ok(Err(helm_chats::seams::CLOSED_PROJECT));
             }
             let (model, effort) = helm_chats::runtime_settings::new_chat_defaults(tx);
@@ -313,10 +343,9 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
                 .as_deref()
                 .and_then(helm_chats::local::split)
                 .is_some();
-            // Shown on a board like every other chat: the board over this folder, else the
-            // default board.
+            // Shown on a board like every other chat.
             let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
-            if let Some(b) = boards.home_board(tx, Some(project))? {
+            if let Some(b) = board_for(svc, tx, project, chosen)? {
                 boards.put_on_board(tx, &id, &b)?;
             }
             Ok::<_, rusqlite::Error>(Ok((id, local)))

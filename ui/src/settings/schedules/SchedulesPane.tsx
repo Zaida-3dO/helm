@@ -146,15 +146,24 @@ export function SchedulesPane() {
   useEffect(() => setNow(Date.now()), [list]);
   const [editing, setEditing] = useState<EditorStart | null>(null);
   const reminders = useSyncExternalStore(store.subscribe, () => store.reminders);
-  // Folder projects a new-chat schedule can start chats in, read when the editor opens.
+  // Folder projects a new-chat schedule can start chats in, and the boards it can show them on,
+  // read when the editor opens.
   const [projects, setProjects] = useState<ProjectChoice[]>([]);
+  const [boards, setBoards] = useState<ProjectChoice[]>([]);
   const editorOpen = editing !== null;
   useEffect(() => {
     if (!editorOpen) return;
     projectOps(shell.api)
       .list()
-      .then((all) => setProjects(all.filter((p) => p.kind === 'folder' && p.path && !p.archived).map((p) => ({ id: p.id, name: p.name }))))
-      .catch(() => setProjects([]));
+      .then((all) => {
+        const named = (ps: typeof all) => ps.map((p) => ({ id: p.id, name: p.name }));
+        setProjects(named(all.filter((p) => p.kind === 'folder' && p.path && !p.archived)));
+        setBoards(named(all.filter((p) => p.kind === 'board' && !p.archived)));
+      })
+      .catch(() => {
+        setProjects([]);
+        setBoards([]);
+      });
   }, [editorOpen, shell.api]);
   const [showInactive, setShowInactive] = useState(false);
   const lastRuns = useLastRuns(store, list?.schedules);
@@ -180,6 +189,7 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         projectId: patch.projectId,
+        boardId: patch.boardId || null,
         models: patch.models,
         muted: patch.muted,
         script: patch.script,
@@ -196,6 +206,7 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         ...(patch.projectId ? { projectId: patch.projectId } : {}),
+        ...(patch.boardId ? { boardId: patch.boardId } : {}),
         ...(patch.models.length > 0 ? { models: patch.models } : {}),
         ...(patch.muted ? { muted: true } : {}),
         ...(patch.script !== null ? { script: patch.script } : {}),
@@ -279,7 +290,7 @@ export function SchedulesPane() {
     >
       <div className="sched-body">
         {editing ? (
-          <ScheduleEditor start={editing} chats={chats} projects={projects} now={now} onSave={save} onClose={() => setEditing(null)} />
+          <ScheduleEditor start={editing} chats={chats} projects={projects} boards={boards} now={now} onSave={save} onClose={() => setEditing(null)} />
         ) : (
           <>
             {error && <LoadFailed what="Schedules" why={error} onRetry={() => void store.refresh()} />}
@@ -502,8 +513,12 @@ function ScheduleRow({
             title: s.definition.title,
             message: s.definition.message,
             timing: s.definition.timing,
+            kind: s.definition.kind,
+            destination: s.definition.destination,
             chatId: s.definition.chatId,
+            ...(s.definition.script ? { script: s.definition.script } : {}),
             ...(s.definition.projectId ? { projectId: s.definition.projectId } : {}),
+            ...(s.definition.boardId ? { boardId: s.definition.boardId } : {}),
             ...(s.definition.models?.length ? { models: s.definition.models } : {}),
             ...(s.definition.muted ? { muted: true } : {}),
           }),

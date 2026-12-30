@@ -357,6 +357,7 @@ fn settle_destination(tx: &Transaction<'_>, def: &mut Definition) -> Result<(), 
     if def.kind == ScheduleKind::Reminder || def.destination == Destination::Chat {
         def.models.clear();
         def.muted = false;
+        def.board_id = None;
     }
     match (def.kind, def.destination) {
         (ScheduleKind::Script, Destination::Chat) if def.chat_id.is_empty() && !sends(def) => {
@@ -446,6 +447,15 @@ fn refuse_models(def: &Definition, models: &[ModelChoice]) -> Result<(), SErr> {
     Ok(())
 }
 
+fn refuse_board(def: &Definition) -> Result<(), SErr> {
+    if def.kind == ScheduleKind::Reminder || def.destination == Destination::Chat {
+        return Err(bad(
+            "Only a schedule that starts a new chat each time has a project to show them in: an existing chat stays where it is.",
+        ));
+    }
+    Ok(())
+}
+
 fn check_pace(def: &Definition) -> Result<(), SErr> {
     match (&def.timing, def.kind, def.destination) {
         (Timing::Interval { seconds, .. }, ScheduleKind::Prompt, Destination::NewChat)
@@ -509,6 +519,9 @@ pub fn create(
         return Err(bad(m));
     }
     refuse_models(&def, &def.models)?;
+    if def.board_id.is_some() {
+        refuse_board(&def)?;
+    }
     check_work(&mut def)?;
     settle_destination(tx, &mut def)?;
     check_pace(&def)?;
@@ -547,6 +560,8 @@ pub struct Update {
     pub kind: Option<ScheduleKind>,
     pub destination: Option<Destination>,
     pub project_id: Option<String>,
+    /// `Some(None)` goes back to the board over the folder.
+    pub board_id: Option<Option<String>>,
     pub created_by_chat: Option<String>,
     pub paused: Option<bool>,
     /// The whole list; an empty one goes back to the models listed for schedules in Settings.
@@ -559,6 +574,11 @@ pub struct Update {
     pub max_runs: Option<Option<u32>>,
     pub end_script: Option<Option<String>>,
     pub end_words: Option<Option<String>>,
+}
+
+/// The board a schedule's new chats are shown on, when it names one.
+pub fn board_of(tx: &Transaction<'_>, id: &str) -> Result<Option<String>, SErr> {
+    Ok(load(tx, id)?.def.board_id)
 }
 
 /// Change a schedule. `revision` must be the one the caller read.
@@ -624,6 +644,12 @@ pub fn update(
             ));
         }
         r.def.muted = muted;
+    }
+    if let Some(b) = u.board_id {
+        if b.is_some() {
+            refuse_board(&r.def)?;
+        }
+        r.def.board_id = b;
     }
     if let Some(s) = u.script {
         r.def.script = s.filter(|_| r.def.kind == ScheduleKind::Script);
@@ -787,6 +813,8 @@ pub struct Claim {
     /// The chat to send into; empty when the run starts a new chat in `project_id`.
     pub chat_id: String,
     pub project_id: Option<String>,
+    /// The board a new chat is shown on, when the schedule names one.
+    pub board_id: Option<String>,
     /// The models a new chat may open on, first choice first.
     pub models: Vec<ModelChoice>,
     /// A new chat starts muted.
@@ -882,6 +910,7 @@ fn claim_of(tx: &Transaction<'_>, r: &Row, slot: i64, submission_id: String) -> 
         scheduled_at: slot,
         chat_id: r.def.chat_id.clone(),
         project_id: r.def.project_id.clone(),
+        board_id: r.def.board_id.clone(),
         models: r.def.models.clone(),
         muted: r.def.muted,
         script: r.def.script.clone().map(|command| {

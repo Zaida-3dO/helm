@@ -69,6 +69,7 @@ fn new(request: &str, chat: &str, timing: Timing) -> NewSchedule {
             created_by_chat: None,
             models: vec![],
             muted: false,
+            board_id: None,
             script: None,
             template: None,
             end_at: None,
@@ -1539,23 +1540,56 @@ fn a_closed_folder_project_refuses_new_chats_only_without_an_open_board() {
         ) -> rusqlite::Result<Option<String>> {
             Ok(self.board.map(str::to_owned))
         }
+        fn board(
+            &self,
+            _tx: &rusqlite::Transaction<'_>,
+            id: &str,
+        ) -> rusqlite::Result<Option<helm_chats::seams::BoardSummary>> {
+            Ok(["mine", "shut"]
+                .contains(&id)
+                .then(|| helm_chats::seams::BoardSummary {
+                    id: id.into(),
+                    name: id.into(),
+                    repo: None,
+                    folder_project_id: None,
+                    folder_path: None,
+                    archived: false,
+                    closed: id == "shut",
+                    stale: false,
+                }))
+        }
     }
     let (_d, db) = temp();
-    let refuses = |closed: bool, board: Option<&'static str>| {
+    // (the folder is closed, the board over it, the schedule's own; where its chats show, `None`
+    // when a run is refused or they show nowhere)
+    let shown = |closed: bool, board: Option<&'static str>, chosen: Option<&str>| {
         let (mut svc, _sink) = svc(&db);
         svc.gates = Some(Arc::new(helm_chats::seams::ProjectGates(Arc::new(Gate {
             closed,
             board,
         }))));
-        db.snapshot(|tx| scheduler::closed_without_board(&svc, tx, "p"))
-            .unwrap()
+        db.snapshot(|tx| {
+            Ok::<_, rusqlite::Error>((
+                scheduler::closed_without_board(&svc, tx, "p", chosen)?,
+                scheduler::board_for(&svc, tx, "p", chosen)?,
+            ))
+        })
+        .unwrap()
     };
-    assert!(refuses(true, None));
-    assert!(
-        !refuses(true, Some("board")),
-        "an open board shows the chats"
+    let on = |b: &str| Some(b.to_owned());
+    assert_eq!(shown(true, None, None), (true, None));
+    assert_eq!(shown(true, Some("board"), None), (false, on("board")));
+    assert_eq!(shown(false, None, None), (false, None));
+    assert_eq!(shown(true, None, Some("mine")), (false, on("mine")));
+    assert_eq!(
+        shown(false, Some("board"), Some("mine")),
+        (false, on("mine"))
     );
-    assert!(!refuses(false, None));
+    assert_eq!(
+        shown(false, Some("board"), Some("shut")),
+        (false, on("board"))
+    );
+    assert_eq!(shown(true, None, Some("gone")), (true, None));
 }
 
 // ---- Schedules that end themselves ---------------------------------------------------------

@@ -23,6 +23,11 @@ chatId: string,
  */
 projectId?: string, 
 /**
+ * The board a new-chat destination shows its chats on. Missing, or no longer open when a run
+ * is due: the board over the folder, else the default board.
+ */
+boardId?: string, 
+/**
  * The chat whose agent made this schedule, when it is not the one it sends into, so the
  * receiving chat can see the prompt came from another chat.
  */

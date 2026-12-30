@@ -57,6 +57,8 @@ struct CreateArgs {
     #[serde(default)]
     project_id: Option<String>,
     #[serde(default)]
+    board_id: Option<String>,
+    #[serde(default)]
     created_by_chat: Option<String>,
     #[serde(default)]
     models: Vec<ModelChoice>,
@@ -104,6 +106,8 @@ struct UpdateArgs {
     destination: Option<Destination>,
     #[serde(default)]
     project_id: Option<String>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    board_id: Option<Option<String>>,
     #[serde(default)]
     created_by_chat: Option<String>,
     #[serde(default)]
@@ -188,20 +192,43 @@ fn runs(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     to_value(&RunList { runs })
 }
 
-/// A schedule that starts new chats is refused up front for a closed project, as it would be when
-/// it fires.
-fn refuse_closed_project(svc: &SchedulesService, project: Option<&str>) -> Result<(), ApiError> {
-    let Some(p) = project else {
-        return Ok(());
-    };
-    let closed = svc
+/// A schedule that starts new chats is refused up front for a closed project, or for a board that
+/// takes no chats, as it would be when it fires. `board` is the one the schedule ends up with;
+/// `picked` says that this very change names it.
+fn refuse_closed_project(
+    svc: &SchedulesService,
+    project: Option<&str>,
+    board: Option<&str>,
+    picked: bool,
+) -> Result<(), ApiError> {
+    let (unusable, closed) = svc
         .db
-        .snapshot(|tx| crate::scheduler::closed_without_board(svc, tx, p))
+        .snapshot(|tx| {
+            let unusable = match board.filter(|_| picked) {
+                Some(b) => !crate::scheduler::board_open(svc, tx, b)?,
+                None => false,
+            };
+            let closed = match project {
+                Some(p) => crate::scheduler::closed_without_board(svc, tx, p, board)?,
+                None => false,
+            };
+            Ok::<_, rusqlite::Error>((unusable, closed))
+        })
         .map_err(|e| ApiError::internal(e.to_string()))?;
+    if unusable {
+        return Err(ApiError::bad_args(
+            "No chat can be shown there: boardId is a board project's id, and the project must be open.",
+        ));
+    }
     if closed {
         return Err(ApiError::new("refused", helm_chats::seams::CLOSED_PROJECT));
     }
     Ok(())
+}
+
+/// A board id as sent: a blank one is none.
+fn board_arg(b: Option<String>) -> Option<String> {
+    b.map(|b| b.trim().to_owned()).filter(|b| !b.is_empty())
 }
 
 fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
@@ -212,7 +239,8 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }
     }
     let svc = ctx.services.need::<SchedulesService>()?;
-    refuse_closed_project(&svc, a.project_id.as_deref())?;
+    let board_id = board_arg(a.board_id);
+    refuse_closed_project(&svc, a.project_id.as_deref(), board_id.as_deref(), true)?;
     let now = helm_core::now_ms();
     let s = svc.db.write(|tx| {
         store::create(
@@ -229,6 +257,7 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                     destination: a.destination,
                     chat_id: a.chat_id,
                     project_id: a.project_id,
+                    board_id,
                     created_by_chat: a.created_by_chat,
                     models: a.models,
                     muted: a.muted,
@@ -249,7 +278,17 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: UpdateArgs = parse(args)?;
     let svc = ctx.services.need::<SchedulesService>()?;
-    refuse_closed_project(&svc, a.project_id.as_deref())?;
+    let board_id = a.board_id.map(board_arg);
+    let board = match &board_id {
+        Some(b) => b.clone(),
+        None => svc.db.snapshot(|tx| store::board_of(tx, &a.schedule_id))?,
+    };
+    refuse_closed_project(
+        &svc,
+        a.project_id.as_deref(),
+        board.as_deref(),
+        board_id.is_some(),
+    )?;
     let now = helm_core::now_ms();
     let s = svc.db.write(|tx| {
         store::update(
@@ -266,6 +305,7 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 kind: a.kind,
                 destination: a.destination,
                 project_id: a.project_id,
+                board_id,
                 created_by_chat: a.created_by_chat,
                 paused: a.paused,
                 models: a.models,

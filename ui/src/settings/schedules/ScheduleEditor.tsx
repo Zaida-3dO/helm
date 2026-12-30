@@ -56,6 +56,8 @@ export interface SavePatch {
   chatId: string;
   /** The project a new-chat destination uses; empty otherwise. */
   projectId: string;
+  /** The board its new chats are listed under; empty for the one over the folder. */
+  boardId: string;
   /** The models new chats open on, first choice first; empty for any other destination. */
   models: ModelChoice[];
   muted: boolean;
@@ -78,6 +80,7 @@ export function ScheduleEditor({
   start,
   chats,
   projects,
+  boards,
   now,
   onSave,
   onClose,
@@ -85,6 +88,7 @@ export function ScheduleEditor({
   start: EditorStart;
   chats: ChatRecord[];
   projects: ProjectChoice[];
+  boards: ProjectChoice[];
   now: number;
   onSave: (patch: SavePatch) => Promise<void>;
   onClose: () => void;
@@ -95,6 +99,7 @@ export function ScheduleEditor({
   const [kind, setKind] = useState<ScheduleKind>(start.kind ?? 'prompt');
   const [destination, setDestination] = useState<Destination>(start.destination ?? 'chat');
   const [projectId, setProjectId] = useState<string | null>(start.projectId ?? defaultProject(projects)?.id ?? null);
+  const [boardId, setBoardId] = useState(start.schedule?.definition.boardId ?? '');
   const [draft, setDraft] = useState<Draft>(() => (start.timing ? timingToDraft(start.timing, now) : defaultDraft(now)));
   const [end, setEnd] = useState<EndDraft>(() => endToDraft(start.schedule?.definition ?? null));
   const [models, setModels] = useState<ModelChoice[]>(start.schedule?.definition.models ?? []);
@@ -143,6 +148,7 @@ export function ScheduleEditor({
         destination: reminder ? 'chat' : destination,
         chatId: newChat ? '' : (chatId ?? ''),
         projectId: newChat ? (projectId ?? '') : '',
+        boardId: newChat ? boardId : '',
         models: newChat ? models : [],
         muted: newChat && muted,
         script: program ? script.trim() : null,
@@ -236,8 +242,29 @@ export function ScheduleEditor({
             />
           </div>
         )}
+        {newChat && (
+          <div className="sched-field">
+            <span>Project</span>
+            <Picker<string>
+              label="Project the new chats are listed under"
+              value={boardId}
+              options={[
+                { value: '', title: "The folder's own", text: "The folder's own" },
+                ...boards.map((b) => ({ value: b.id, title: b.name, text: b.name })),
+                ...(boardId && !boards.some((b) => b.id === boardId) ? [{ value: boardId, title: 'Closed project', text: '' }] : []),
+              ]}
+              onChange={setBoardId}
+              searchable
+              testId="schedule-board"
+            />
+          </div>
+        )}
         {newChat && <ModelList value={models} onChange={setModels} />}
-        {newChat && <Switch label="No notifications from its chats" checked={muted} onChange={setMuted} testId="schedule-muted" />}
+        {newChat && (
+          <SettingRow title="No notifications from its chats">
+            <Switch label="No notifications from its chats" checked={muted} onChange={setMuted} testId="schedule-muted" />
+          </SettingRow>
+        )}
         <label className="sched-field">
           <span>{reminder ? 'Note' : program ? 'Message (optional)' : 'Message'}</span>
           <TextArea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} data-testid="schedule-message" />
