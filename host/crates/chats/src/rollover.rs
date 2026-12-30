@@ -2702,7 +2702,7 @@ mod tests {
         assert_eq!(then["submissionId"], json!(later), "and is read there");
     }
 
-    /// The old chat can still be at work when its successor starts, and is stopped then. What
+    /// The old chat can still be busy when its successor starts, and is stopped then. What
     /// waited for the successor stays ready to move there. A message from a phone never waits: its
     /// answer goes back from the chat it was given to.
     #[tokio::test(start_paused = true)]
