@@ -22,8 +22,8 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachPutArgs, AttachmentGetArgs, AttachmentRef, BlobReadArgs,
     BoardCancelArgs, BoardReadArgs, Caller, ChatIdArgs, CheckpointArgs, ConsentDecideArgs,
     CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs,
-    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, Hello, MoveProfileArgs, MuteArgs, Op,
-    OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice,
+    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, Hello, MoveOp, MoveProfileArgs, MuteArgs,
+    Op, OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice,
     PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs,
     RemoteChat, RenameArgs, ResendArgs, RollOverArgs, RolloverSizeArgs, SendArgs, SetModelArgs,
     SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
@@ -422,6 +422,18 @@ pub trait ChatPort: Send + Sync {
             ))
         })
     }
+    /// One step of a chat's move, for device `from` acting as hub person `person_id`; see
+    /// [`crate::moves`]. The caller has checked who may take a chat away.
+    fn move_step(
+        &self,
+        from: DeviceInfo,
+        person_id: String,
+        step: MoveOp,
+    ) -> BoxFut<'_, PortResult<Value>>;
+    /// Whether this move has already taken a chat from here to `device`.
+    fn move_went(&self, move_id: String, device: String) -> BoxFut<'_, PortResult<bool>>;
+    /// Whether this PC itself asked `device` to take the chat.
+    fn move_offered(&self, chat_id: &str, device: &str) -> bool;
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -896,6 +908,10 @@ impl Inner {
             Ok(op) => op,
             Err(e) => return (Err(e), None),
         };
+        let letting_go = match &op {
+            Op::Move(MoveOp::LetGo(a)) => Some(a.move_id.clone()),
+            _ => None,
+        };
         let run = async {
             let (asker, acting) = self.asker(from)?;
             // The switch for other devices gates every op that runs or changes a chat here,
@@ -921,10 +937,22 @@ impl Inner {
             };
             self.run_parsed(from, &asker, op).await
         };
-        match run.await {
-            Ok((v, sub)) => (Ok(v), sub),
-            Err(e) => (Err(e), None),
-        }
+        let e = match run.await {
+            Ok((v, sub)) => return (Ok(v), sub),
+            Err(e) => e,
+        };
+        let Some(move_id) = letting_go else {
+            return (Err(e), None);
+        };
+        // Whether a chat has left is always answered plainly, because the PC that asks keeps or
+        // drops its copy by it: gone, even when this repeat of the request was refused, or still
+        // here and why.
+        let gone = self.port.move_went(move_id, from.uid.clone()).await;
+        let answer = gone.map(|gone| match gone {
+            true => json!({ "gone": true }),
+            false => json!({ "gone": false, "code": e.code, "message": e.message }),
+        });
+        (answer, None)
     }
 
     /// Who is asking, as the hub stamped it, and their id. A PC paired with no person answers no
@@ -1231,22 +1259,7 @@ impl Inner {
                 done(self.port.resend(a).await?)
             }
             Op::Delete(a) => {
-                // Deleting a chat for good is the owner's alone. A household member may drive
-                // another person's chat, but not erase it: shared is not enough either.
-                if let Asker::Household { person_id, .. } = asker {
-                    let chat = self
-                        .port
-                        .chat_brief(a.chat_id.clone())
-                        .await?
-                        .ok_or_else(WireError::not_found)?
-                        .to_value();
-                    if !subs::owned_by(&chat, person_id) {
-                        return Err(WireError::new(
-                            code::REFUSED,
-                            "Only the person this chat belongs to can delete it from another PC.",
-                        ));
-                    }
-                }
+                self.owner_only(asker, &a.chat_id, "delete it").await?;
                 self.port.delete(a.chat_id).await?;
                 done(Value::Null)
             }
@@ -1258,20 +1271,8 @@ impl Inner {
                         "A side chat resolve is promote or discard.",
                     ));
                 }
-                if let (Asker::Household { person_id, .. }, "discard") = (asker, a.action.as_str())
-                {
-                    let chat = self
-                        .port
-                        .chat_brief(a.chat_id.clone())
-                        .await?
-                        .ok_or_else(WireError::not_found)?
-                        .to_value();
-                    if !subs::owned_by(&chat, person_id) {
-                        return Err(WireError::new(
-                            code::REFUSED,
-                            "Only the person this chat belongs to can discard it from another PC.",
-                        ));
-                    }
+                if a.action == "discard" {
+                    self.owner_only(asker, &a.chat_id, "discard it").await?;
                 }
                 done(self.port.side_resolve(a).await?)
             }
@@ -1324,7 +1325,42 @@ impl Inner {
                 done(self.port.mcp_list().await?)
             }
             Op::ForwardsReport => done(to_value(&self.tunnels.report().await)?),
+            Op::Move(step) => {
+                if let Some(chat) = step.takes_away() {
+                    if !self.port.move_offered(chat, uid) {
+                        self.owner_only(asker, chat, "move it").await?;
+                    }
+                }
+                let device = DeviceInfo {
+                    uid: from.uid.clone(),
+                    name: pc_name(&from.name),
+                };
+                let person = from.person_id.clone().unwrap_or_default();
+                done(self.port.move_step(device, person, step).await?)
+            }
         }
+    }
+
+    /// Taking a chat away from this PC, for good or to another one, is its owner's alone. A
+    /// household member may drive another person's chat, but not that: shared is not enough
+    /// either.
+    async fn owner_only(&self, asker: &Asker, chat_id: &str, what: &str) -> Result<(), WireError> {
+        let Asker::Household { person_id, .. } = asker else {
+            return Ok(());
+        };
+        let chat = self
+            .port
+            .chat_brief(chat_id.to_owned())
+            .await?
+            .ok_or_else(WireError::not_found)?
+            .to_value();
+        if subs::owned_by(&chat, person_id) {
+            return Ok(());
+        }
+        Err(WireError::new(
+            code::REFUSED,
+            format!("Only the person this chat belongs to can {what} from another PC."),
+        ))
     }
 
     fn page_scope(&self, asker: &Asker) -> PageScope {

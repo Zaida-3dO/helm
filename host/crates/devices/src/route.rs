@@ -1362,7 +1362,7 @@ impl Mirror {
 
     /// [`Self::acting`], except that a caller who names the person they act for (a tool call
     /// from a chat, an outside call the hub stamped) is that person whoever the sidebar shows.
-    fn acting_as(&self, chat_id: &str, named: Option<&str>) -> Result<String, ApiError> {
+    pub(crate) fn acting_as(&self, chat_id: &str, named: Option<&str>) -> Result<String, ApiError> {
         if let Some(p) = named.map(str::trim).filter(|p| !p.is_empty()) {
             return Ok(p.to_owned());
         }

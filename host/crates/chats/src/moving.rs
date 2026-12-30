@@ -20,6 +20,10 @@
 //!
 //! What stays behind: approvals given on the old PC, its open panel tabs and its pinned pages,
 //! which are all about that PC.
+//!
+//! The devices crate carries the parcel between the PCs and keeps the taking side's record of how
+//! far it got. [`look`] says beforehand whether the chat is at rest and where it works, [`went`]
+//! whether a move has already happened, and [`left`] and [`landed`] tell the window.
 
 use crate::archive::Refusal;
 use crate::session_log::{self, ClaudeBinding};
@@ -27,6 +31,7 @@ use crate::store::{self, Boards};
 use crate::types::ChatStatus;
 use base64::Engine;
 use helm_core::db::Database;
+use helm_ipc::OpCtx;
 use rusqlite::types::ValueRef;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -165,6 +170,13 @@ impl Parcel {
 
 fn refuse(msg: impl Into<String>) -> Refusal {
     Refusal::new("refused", msg)
+}
+
+fn too_large() -> Refusal {
+    refuse(format!(
+        "This chat and its files are larger than {} GB, the most that can move. Start a new chat on the other PC and carry on there.",
+        MAX_BYTES >> 30
+    ))
 }
 
 fn internal(e: impl std::fmt::Display) -> Refusal {
@@ -326,7 +338,72 @@ fn at_rest(tx: &Transaction<'_>, chats: &[String]) -> rusqlite::Result<bool> {
 
 /// The chat is working, or a message is on its way to it.
 pub fn busy() -> Refusal {
-    Refusal::new("busy", "This chat is working; it moves when its turn ends.")
+    Refusal::new(
+        "busy",
+        "This chat is working. Move it when its turn has ended.",
+    )
+}
+
+/// Whether one of the chats runs something its worker started: at rest in the database, but
+/// closing the worker would end it.
+pub fn holds_work(ctx: &OpCtx, chats: &[String]) -> bool {
+    ctx.services
+        .get::<crate::runtime::ChatRuntime>()
+        .is_some_and(|rt| chats.iter().any(|id| rt.holds_live_work(id)))
+}
+
+/// What a PC says of a chat that is about to move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    pub title: String,
+    pub place: Place,
+    /// It cannot go this minute (see [`busy`]).
+    pub working: bool,
+}
+
+pub fn look(ctx: &OpCtx, db: &Database, chat_id: &str) -> Result<Look, Refusal> {
+    let seen = db
+        .snapshot(|tx| {
+            let ids = members(tx, chat_id)?;
+            if ids.is_empty() {
+                return Ok(None);
+            }
+            let (title, beside): (String, Option<String>) = tx.query_row(
+                "SELECT c.title, s.title FROM chats c LEFT JOIN chats s ON s.id = c.side_source_id
+                 WHERE c.id = ?1",
+                [chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if let Some(source) = beside {
+                return Ok(Some(Err(refuse(format!(
+                    "This is a side chat of “{source}” and moves with it. Move that chat instead."
+                )))));
+            }
+            Ok::<_, rusqlite::Error>(Some(Ok((
+                Look {
+                    title,
+                    place: place(tx, chat_id)?,
+                    working: !at_rest(tx, &ids)?,
+                },
+                ids,
+            ))))
+        })
+        .map_err(internal)?;
+    let (mut look, ids) =
+        seen.unwrap_or_else(|| Err(Refusal::new("not_found", "That chat does not exist.")))?;
+    look.working |= holds_work(ctx, &ids);
+    Ok(look)
+}
+
+/// Claude Code's `projects` folder on this PC. A debug build may name another one for its tests.
+pub fn claude_projects() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var_os("HELM_TEST_CLAUDE_PROJECTS") {
+        return Some(PathBuf::from(p));
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    Some(PathBuf::from(home).join(".claude").join("projects"))
 }
 
 fn mark(sessions: &Path, chat_id: &str) -> Result<Mark, Refusal> {
@@ -482,7 +559,7 @@ pub fn pack(
         }
     }
     if files.iter().map(|f| f.bytes).sum::<u64>() > MAX_BYTES {
-        return Err(refuse("This chat is too large to move to another PC."));
+        return Err(too_large());
     }
     let title = chats
         .iter()
@@ -575,7 +652,7 @@ pub fn accept(parcel: &Parcel) -> Result<(), Refusal> {
         return Err(internal("the other PC sent something unexpected"));
     }
     if parcel.files.iter().map(|f| f.bytes).sum::<u64>() > MAX_BYTES {
-        return Err(refuse("This chat is too large to move to another PC."));
+        return Err(too_large());
     }
     Ok(())
 }
@@ -674,6 +751,34 @@ pub fn let_go(
         }
     }
     Ok(gone)
+}
+
+/// Whether this move has happened: the chat went to `to_device`, whatever came of the answer.
+pub fn went(db: &Database, move_id: &str, to_device: &str) -> Result<bool, Refusal> {
+    db.snapshot(|tx| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_moves_out WHERE move_id = ?1 AND to_device = ?2)",
+            [move_id, to_device],
+            |r| r.get(0),
+        )
+    })
+    .map_err(internal)
+}
+
+/// The window's news on the old PC, once [`let_go`] has returned `chats`; their workers close.
+pub fn left(ctx: &OpCtx, db: &Database, chats: &[String]) {
+    for id in chats {
+        crate::manage::after_delete(ctx, db, id);
+    }
+}
+
+/// The window's news on the new PC, once [`unpack`] has returned `chats`.
+pub fn landed(ctx: &OpCtx, chats: &[String]) {
+    for id in chats {
+        if let Err(e) = crate::manage::changed(ctx, id) {
+            log::warn!("chat {id}: moved here, but not announced: {}", e.message);
+        }
+    }
 }
 
 fn aside(root: &Path) -> PathBuf {

@@ -237,7 +237,7 @@ pub(crate) struct Inner {
     pub(crate) rpc: Arc<Rpc>,
     pub(crate) link: Arc<dyn DeviceLink>,
     events: Arc<dyn EventSink>,
-    handle: Handle,
+    pub(crate) handle: Handle,
     people: Option<Arc<PeopleSync>>,
     /// Gives a chat here a newer revision when another PC's news changes it.
     clock: Option<Arc<Clock>>,
@@ -407,6 +407,23 @@ impl Mirror {
         self.inner.handle.spawn(async move {
             let _ = i.open(&device, &chat, true).await;
         });
+    }
+
+    /// These chats run here now: what this PC held of them as another PC's is over (their rows
+    /// went with [`forget_copy`]).
+    pub(crate) fn landed(&self, chats: &[String]) {
+        let mut from = HashSet::new();
+        {
+            let mut st = lock(&self.inner.st);
+            for id in chats {
+                from.extend(st.owners.remove(id));
+                st.open.retain(|(c, _)| c != id);
+                st.feeds.remove(&Key::Chat(id.clone()));
+            }
+        }
+        for device in from {
+            self.inner.list_changed(&device);
+        }
     }
 
     /// A chat this device just made on `device`: open it so its first rows arrive.
@@ -1173,8 +1190,7 @@ impl Inner {
             return;
         }
         let gone = self.db.write(|tx| {
-            tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [chat_id])?;
-            tx.execute("DELETE FROM mirror_chats WHERE chat_id = ?1", [chat_id])?;
+            forget_copy(tx, chat_id)?;
             prune_staged(tx, self.db.path())?;
             Ok::<_, rusqlite::Error>(())
         });
@@ -1215,8 +1231,7 @@ impl Inner {
                 };
                 for id in have {
                     if !ids.contains(&id) {
-                        tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [&id])?;
-                        tx.execute("DELETE FROM mirror_chats WHERE chat_id = ?1", [&id])?;
+                        forget_copy(tx, &id)?;
                     }
                 }
                 // Chats that went away take their staged attachments with them.
@@ -1249,6 +1264,8 @@ impl Inner {
                     }
                     self.emit(AppEvent::new("sidebar").with("chatIds", json!(followed)));
                 }
+                // Chats open here that have moved to this device: read them from it now.
+                let mut reopen = Vec::new();
                 {
                     let mut st = lock(&self.st);
                     if full.is_some() {
@@ -1256,8 +1273,20 @@ impl Inner {
                             .retain(|c, d| d.as_str() != device || ids.contains(c));
                     }
                     for id in &ids {
-                        st.owners.insert(id.clone(), device.to_owned());
+                        let before = st.owners.insert(id.clone(), device.to_owned());
+                        if before.is_some_and(|d| d != device) {
+                            st.feeds.remove(&Key::Chat(id.clone()));
+                            if st.open.iter().any(|(c, _)| c == id) {
+                                reopen.push(id.clone());
+                            }
+                        }
                     }
+                }
+                for id in reopen {
+                    let (i, device) = (self.clone(), device.to_owned());
+                    self.handle.spawn(async move {
+                        let _ = i.open(&device, &id, true).await;
+                    });
                 }
                 for id in changed {
                     if self.watched(&id) {
@@ -1562,6 +1591,13 @@ fn recount_waiting(tx: &Transaction<'_>, chat_id: &str) {
     );
 }
 
+/// Drop this PC's copy of a chat.
+pub(crate) fn forget_copy(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [chat_id])?;
+    tx.execute("DELETE FROM mirror_chats WHERE chat_id = ?1", [chat_id])?;
+    Ok(())
+}
+
 /// Store a chat's record when it is newer than the one held. `Some((id, changed))` for a chat
 /// kept; `None` for one that is not a mirror's business (this device's own).
 fn upsert_chat(
@@ -1586,6 +1622,16 @@ fn upsert_chat(
         .unwrap_or(false);
     if mine {
         return Ok(None);
+    }
+    // A chat that moved between two other PCs: revisions and rows of the one say nothing about
+    // the other's, so it starts over. The draft typed here stays.
+    let moved = tx.execute(
+        "UPDATE mirror_chats SET revision = 0, thread = NULL, pending = NULL, consent = NULL,
+             older = 1 WHERE chat_id = ?1 AND device_uid <> ?2",
+        [id, device],
+    )?;
+    if moved > 0 {
+        tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [id])?;
     }
     let revision = chat.get("revision").and_then(Value::as_i64).unwrap_or(0);
     let person = chat.get("personId").and_then(Value::as_str);

@@ -464,6 +464,20 @@ impl ChatPort for ChannelPort {
     fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
         self.port.computer(from, args)
     }
+    fn move_step(
+        &self,
+        from: DeviceInfo,
+        person_id: String,
+        step: helm_devices::wire::MoveOp,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port.move_step(from, person_id, step)
+    }
+    fn move_went(&self, move_id: String, device: String) -> BoxFut<'_, PortResult<bool>> {
+        self.port.move_went(move_id, device)
+    }
+    fn move_offered(&self, chat_id: &str, device: &str) -> bool {
+        self.port.move_offered(chat_id, device)
+    }
 }
 
 /// Start answering other devices: needs the relay client, the app's event tap and the chat
@@ -538,6 +552,7 @@ pub fn attach(dispatcher: &Arc<helm_ipc::Dispatcher>) {
         routes.attach(Arc::new(mirror.clone()));
         tap.attach_mirror(mirror.clone());
         slot.attach(mirror);
+        helm_devices::moves::resume(dispatcher.ctx(), rt.handle());
     }
     tap.attach(service.clone());
     client.attach_devices(link);

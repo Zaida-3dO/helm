@@ -17,7 +17,9 @@
 //! [`MAX_CHUNK_BYTES`] raw bytes each), and the `send` that follows names the upload ids. The
 //! other way, a big picture, a project file or a tool's whole output comes back as a run of
 //! `blob_read` calls, each from the offset the last one ended at, at most [`MAX_BLOB_BYTES`] in all.
+//! A chat that moves to another PC comes the same way, as `move_read` calls ([`MoveOp`]).
 
+use helm_chats::moving::{Mark, Place};
 use helm_chats::types::ChatRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -977,6 +979,92 @@ pub struct ForwardCloseArgs {
     pub forward_id: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveLandArgs {
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveTakeArgs {
+    /// Chosen by the PC that asks, a fresh UUID.
+    pub move_id: String,
+    pub chat_id: String,
+    /// The PC the chat runs on now.
+    pub device: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MovePackArgs {
+    pub move_id: String,
+    pub chat_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveReadArgs {
+    pub move_id: String,
+    /// Which file of the parcel, by its place in the list; left out, the parcel itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<usize>,
+    pub offset: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveLetGoArgs {
+    pub move_id: String,
+    pub chat_id: String,
+    /// How far the copied histories go: the chat stays when it has gone on since.
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveIdArgs {
+    pub move_id: String,
+}
+
+/// The steps of a chat's move to another PC ([`crate::moves`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MoveOp {
+    /// To the PC that has the chat: what it is called, where it works, whether it is at rest.
+    /// A read.
+    Look(ChatIdArgs),
+    /// To the PC that would take it: the folder it would open in there. A read.
+    Land(MoveLandArgs),
+    /// To the PC that takes it: fetch the chat from the PC named. Answers at once.
+    Take(MoveTakeArgs),
+    /// How far a move it is taking has come. A read.
+    Progress(MoveIdArgs),
+    /// To the PC that has it: make the parcel ready. Answers its size.
+    Pack(MovePackArgs),
+    /// One chunk of the parcel or of one of its files.
+    Read(MoveReadArgs),
+    /// The last step: the chat leaves this PC. A repeat is answered again.
+    LetGo(MoveLetGoArgs),
+}
+
+impl MoveOp {
+    fn is_run(&self) -> bool {
+        !matches!(
+            self,
+            MoveOp::Look(_) | MoveOp::Land(_) | MoveOp::Progress(_)
+        )
+    }
+
+    /// The chat this step would take away from this PC.
+    pub fn takes_away(&self) -> Option<&str> {
+        match self {
+            MoveOp::Pack(a) => Some(&a.chat_id),
+            MoveOp::LetGo(a) => Some(&a.chat_id),
+            _ => None,
+        }
+    }
+}
+
 /// An op a device carries for another, parsed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
@@ -1132,6 +1220,8 @@ pub enum Op {
     /// Every port forwarded to this PC and every port of this PC that others hold, each end
     /// checked on this PC's loopback, for any person of the household to read. A read.
     ForwardsReport,
+    /// A step of a chat's move to another PC.
+    Move(MoveOp),
 }
 
 fn args<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T, WireError> {
@@ -1268,6 +1358,13 @@ impl Op {
                 args::<NoArgs>(a)?;
                 Op::ForwardsReport
             }
+            "move_look" => Op::Move(MoveOp::Look(args(a)?)),
+            "move_land" => Op::Move(MoveOp::Land(args(a)?)),
+            "move_take" => Op::Move(MoveOp::Take(args(a)?)),
+            "move_progress" => Op::Move(MoveOp::Progress(args(a)?)),
+            "move_pack" => Op::Move(MoveOp::Pack(args(a)?)),
+            "move_read" => Op::Move(MoveOp::Read(args(a)?)),
+            "move_let_go" => Op::Move(MoveOp::LetGo(args(a)?)),
             _ => return Err(WireError::elsewhere()),
         })
     }
@@ -1278,6 +1375,9 @@ impl Op {
     pub fn is_run(&self) -> bool {
         if let Op::BlobRead(a) = self {
             return a.blob.reads_disk();
+        }
+        if let Op::Move(m) = self {
+            return m.is_run();
         }
         matches!(
             self,
@@ -1629,6 +1729,40 @@ mod tests {
                 Some(true),
             ),
             ("side_resolve", json!({"chatId": "c1"}), None),
+            // Looking at a move is a read; every step that copies or moves a chat is a run.
+            ("move_look", json!({"chatId": "c1"}), Some(false)),
+            (
+                "move_land",
+                json!({"place": {"board": null, "boardName": null, "folderName": "Work"}}),
+                Some(false),
+            ),
+            ("move_progress", json!({"moveId": "m1"}), Some(false)),
+            (
+                "move_take",
+                json!({"moveId": "m1", "chatId": "c1", "device": "dev-a"}),
+                Some(true),
+            ),
+            ("move_take", json!({"moveId": "m1", "chatId": "c1"}), None),
+            (
+                "move_pack",
+                json!({"moveId": "m1", "chatId": "c1"}),
+                Some(true),
+            ),
+            (
+                "move_read",
+                json!({"moveId": "m1", "file": 0, "offset": 0}),
+                Some(true),
+            ),
+            (
+                "move_read",
+                json!({"moveId": "m1", "path": "C:/x", "offset": 0}),
+                None,
+            ),
+            (
+                "move_let_go",
+                json!({"moveId": "m1", "chatId": "c1", "marks": []}),
+                Some(true),
+            ),
         ];
         for (op, args, run) in rows {
             let got = Op::parse(op, args.clone());

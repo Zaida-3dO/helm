@@ -66,7 +66,10 @@ pub fn register_ops(reg: &mut OpRegistry) {
             OpClass::Blocking,
             devices_forward_hosted_stop,
         )
-        .async_op("devices_forwards_report", devices_forwards_report);
+        .async_op("devices_forwards_report", devices_forwards_report)
+        .async_op("devices_move_check", devices_move_check)
+        .async_op("devices_move_chat", devices_move_chat)
+        .blocking("devices_moves", OpClass::Blocking, devices_moves);
 }
 
 fn fail(e: DeviceError) -> ApiError {
@@ -1076,6 +1079,47 @@ fn service_of(ctx: &OpCtx) -> Option<crate::Service> {
 
 fn wire(e: crate::wire::WireError) -> ApiError {
     ApiError::new(&e.code, e.message)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MoveChatArgs {
+    chat_id: String,
+    /// The PC to move it to, this one included.
+    device_uid: String,
+    /// The hub person an agent acts for; the window's own person when left out.
+    #[serde(default)]
+    person: Option<String>,
+    /// The chat whose agent asks.
+    #[serde(default)]
+    by_chat: Option<String>,
+}
+
+/// `devices_move_check`: whether the chat can move there now, and where it would open.
+async fn devices_move_check(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: MoveChatArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    Ok(json!(
+        crate::moves::check(&ctx, &a.chat_id, &a.device_uid).await?
+    ))
+}
+
+/// `devices_move_chat`: move the chat to another PC, or to this one.
+async fn devices_move_chat(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: MoveChatArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let person = a.person.as_deref();
+    Ok(json!(
+        crate::moves::start(&ctx, &a.chat_id, &a.device_uid, person, a.by_chat).await?
+    ))
+}
+
+/// `devices_moves`: the moves this PC has a part in: `{moves}`.
+fn devices_moves(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    serde_json::from_value::<NoArgs>(if args.is_null() { json!({}) } else { args })
+        .map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let moves = ctx.services.need::<crate::moves::Moves>()?.list();
+    Ok(json!({ "moves": moves }))
 }
 
 #[derive(Deserialize)]
