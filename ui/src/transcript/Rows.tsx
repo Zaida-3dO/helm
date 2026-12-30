@@ -10,6 +10,7 @@ import { GalleryCard } from './GalleryCard.tsx';
 import { Markdown, type LinkTarget } from './Markdown.tsx';
 import { MessageImages } from './MessageImages.tsx';
 import { MessageRefs } from './MessageRefs.tsx';
+import { AskedCard } from './AskedCard.tsx';
 import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
 import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
@@ -302,6 +303,13 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const kind = row.details?.contextKind ?? 'notice';
     // Said by the banner already.
     if (ctx.signInBannerAfter !== undefined && row.id > ctx.signInBannerAfter && (kind === 'signIn' || (kind === 'interruption' && row.text.includes('Claude is signed out')))) return null;
+    if (kind === 'question' && row.details?.asked) {
+      return (
+        <div className={`row row-card${place}`} {...common}>
+          <AskedCard row={row} asked={row.details.asked} open={ctx.openCards?.has(row.id)} setOpen={ctx.setCardOpen} />
+        </div>
+      );
+    }
     if (kind === 'rollover') {
       return (
         <div className={`row row-context row-rollover${place}`} {...common} role={noticeLive ? 'status' : undefined}>

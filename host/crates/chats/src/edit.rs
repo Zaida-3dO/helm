@@ -387,6 +387,7 @@ pub fn apply(
         kind: ContextKind::Edit,
         text: "Message edited and sent again; the earlier version is kept in the history.".into(),
         roll: None,
+        asked: None,
     });
     log.append_with_parent(&mut marker, parent)
         .map_err(|e| internal(e.to_string()))?;

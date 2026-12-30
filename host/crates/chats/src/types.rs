@@ -1127,6 +1127,65 @@ pub enum ContextKind {
     Rules,
     /// A rule refused a tool call once.
     RuleStop,
+    /// Questions Claude asked in the popup, and what came of them: the row carries the whole
+    /// set ([`AskedRecord`]).
+    Question,
+}
+
+/// One choice offered with a question.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedQuestion {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub header: Option<String>,
+    #[serde(default)]
+    pub multi_select: bool,
+    pub options: Vec<AskedOption>,
+    /// An option's label (several joined by ", "), or words typed instead. Absent when the
+    /// question was dismissed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub answer: Option<String>,
+}
+
+/// A set of popup questions once it is over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedRecord {
+    #[serde(default)]
+    pub dismissed: bool,
+    pub questions: Vec<AskedQuestion>,
+}
+
+impl AskedRecord {
+    /// The record as one sentence, for everything that reads a row's text.
+    pub fn sentence(&self) -> String {
+        let each: Vec<String> = self
+            .questions
+            .iter()
+            .map(|q| match &q.answer {
+                Some(a) if !self.dismissed => format!("'{}' with '{a}'", q.question),
+                _ => format!("'{}'", q.question),
+            })
+            .collect();
+        let verb = if self.dismissed {
+            "Dismissed"
+        } else {
+            "Answered"
+        };
+        format!("{verb} {}", each.join("; "))
+    }
 }
 
 /// The `details` bag of a message row. Every field is optional and absent when unset.
@@ -1192,6 +1251,10 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub roll: Option<RollInfo>,
+    /// For a question row: what was asked and answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked: Option<Box<AskedRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub text_truncated: Option<bool>,

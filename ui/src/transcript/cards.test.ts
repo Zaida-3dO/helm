@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
+import { askedChoice, autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
@@ -181,4 +181,16 @@ test('a picture round draws one tile per planned picture: landed, being made, or
   assert.equal(roundKey(round(2, 'making')), roundKey(round(2, 'making')));
   assert.equal(roundKey(undefined), '');
   assert.deepEqual([1, 2, 3, 4, 5, 6].map(roundColumns), [1, 2, 3, 2, 3, 3]);
+});
+
+test('a popup answer marks the options it names, and anything else is the person\'s own words', () => {
+  const options = [{ label: 'Red' }, { label: 'Blue' }];
+  const rows: [boolean, string | undefined, { picked: string[]; typed?: string }][] = [
+    [false, 'Red', { picked: ['Red'] }],
+    [true, 'Red, Blue', { picked: ['Red', 'Blue'] }],
+    [false, 'Red, Blue', { picked: [], typed: 'Red, Blue' }],
+    [true, 'Red, but darker', { picked: [], typed: 'Red, but darker' }],
+    [false, undefined, { picked: [] }],
+  ];
+  for (const [multiSelect, answer, want] of rows) assert.deepEqual(askedChoice({ question: 'Which?', multiSelect, options, answer }), want);
 });

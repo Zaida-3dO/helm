@@ -285,6 +285,76 @@ button.gc-thumb:hover {
   color: var(--error);
 }
 
+/* ---- A popup question once it is over ---- */
+.asked-card {
+  width: fit-content;
+  max-width: min(100%, 640px);
+  border: 1px solid var(--line-strong);
+  border-radius: 13px;
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text);
+}
+.asked-card[data-open] {
+  width: auto;
+  max-width: 640px;
+}
+.asked-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-4) 12px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--secondary);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: var(--cursor-pointer);
+}
+.asked-head:hover {
+  background: var(--hover);
+}
+.asked-head > .rc-chevron {
+  flex: none;
+  align-self: center;
+}
+.asked-head[aria-expanded='true'] > .rc-chevron {
+  transform: rotate(90deg);
+}
+/* The question gives way first; the choice keeps its words up to half the line. */
+.asked-quote {
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+}
+.asked-quote.asked-choice {
+  flex: none;
+  max-width: 50%;
+}
+.asked-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.asked-more {
+  flex: none;
+}
+.asked-question {
+  padding: var(--space-4) 12px 12px;
+  border-top: 1px solid var(--line);
+}
+.asked-question .ob-question {
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+.asked-none {
+  margin-top: var(--space-4);
+  color: var(--secondary);
+}
+
 /* ---- Live checklist ---- */
 .live-checklist {
   margin: 0 0 8px;

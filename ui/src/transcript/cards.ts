@@ -13,7 +13,7 @@
 
 import type { MessageRow } from '../api/types.ts';
 import type { OptionBoard, ShownGallery } from '../api/ops.ts';
-import type { PictureRound } from '../api/generated/index.ts';
+import type { AskedQuestion, PictureRound } from '../api/generated/index.ts';
 import { helmFileHref, parseHelmLink, type LinkTarget } from '../markdown/links.ts';
 import { toolArgs, toolIdentity } from './toolKinds.ts';
 
@@ -277,4 +277,15 @@ export function autoOpenPicks(rows: readonly MessageRow[], opts: { after: number
     else if (forward && opts.remote && !forward.samePc) out.forward = { rowId: row.id, ref: forward };
   }
   return out;
+}
+
+/** What a popup question's answer picked: the options it names (several when more than one may be
+ * chosen, joined by ", "), or else the words the user typed instead. */
+export function askedChoice(q: AskedQuestion): { picked: string[]; typed?: string } {
+  if (q.answer === undefined) return { picked: [] };
+  const labels = q.options.map((o) => o.label);
+  if (labels.includes(q.answer)) return { picked: [q.answer] };
+  const parts = q.multiSelect ? q.answer.split(', ') : [];
+  if (parts.length > 0 && parts.every((part) => labels.includes(part))) return { picked: parts };
+  return { picked: [], typed: q.answer };
 }

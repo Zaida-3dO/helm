@@ -101,6 +101,18 @@ async fn afk_policy_answers_questions_and_defers_cards() {
             == ["AFK answered a question", "AFK left this for you"]
     })
     .await;
+    // A finished set of popup questions stays in the transcript: a sentence as the row's text,
+    // the whole set in its details.
+    w.emit(
+        json!({"type": "question_record", "dismissed": false, "questions": [
+        {"question": "Which?", "multiSelect": false, "options": [{"label": "a"}], "answer": "a"}]}),
+    )
+    .await;
+    h.until("question row", |h| {
+        h.col("SELECT text FROM messages WHERE role = 'context' AND details LIKE '%\"asked\"%'")
+            == ["Answered 'Which?' with 'a'"]
+    })
+    .await;
     w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
         .await;
     // The turn has ended before the next message, so that one opens a turn of its own.

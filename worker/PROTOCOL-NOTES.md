@@ -127,7 +127,9 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   without asking. Asked one step at a time with `allowOther:true`; `goto` moves to any
   step, answered or not (an earlier answer or unsent words come back as `prefill`), and the set goes
   back only when every step has an answer that was sent; `cancelled` denies with "no answer was given". Answers
-  return as `updatedInput.answers` keyed by question text.
+  return as `updatedInput.answers` keyed by question text. Once a set is answered or
+  skipped the worker also sends `question_record` `{dismissed, questions}` (each with its options and
+  `answer`), which the host keeps as a transcript row; a set withdrawn by a Stop leaves none.
 - **Plan approval** (`ExitPlanMode`): `confirm` with `Approve plan` / `Keep planning`; approve
   allows, anything else denies so Claude keeps planning. A plan over 64 KiB offers only
   `Keep planning`.

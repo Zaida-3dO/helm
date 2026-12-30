@@ -584,6 +584,12 @@ describe("interactions", () => {
       const resp = (answer.response as Record<string, unknown>).response as Record<string, unknown>;
       assert.equal(resp.behavior, "allow");
       assert.deepEqual((resp.updatedInput as Record<string, unknown>).answers, { "Which colour?": "Blue", "Which size?": "Small" });
+      // The whole set goes to the transcript once, with every option and what was picked.
+      const kept = await s.host.waitForType("question_record", 5000, 0);
+      assert.equal(kept.dismissed, false);
+      const questions = kept.questions as { question: string; answer?: string; options: { label: string; description?: string }[] }[];
+      assert.deepEqual(questions.map((q) => [q.question, q.answer]), [["Which colour?", "Blue"], ["Which size?", "Small"]]);
+      assert.deepEqual(questions[0].options, [{ label: "Red", description: "warm" }, { label: "Blue", description: "cool" }]);
     } finally {
       await s.done();
     }

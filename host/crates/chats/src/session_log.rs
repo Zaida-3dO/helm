@@ -6,7 +6,9 @@
 //! append and the projection is repaired by [`catch_up`] ([`crate::catchup`] says when). Torn lines are
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
-use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, RollInfo, Usage};
+use crate::types::{
+    AskedRecord, ContextKind, MessageDetails, MessageRole, MessageStatus, RollInfo, Usage,
+};
 use helm_core::db::Database;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -88,6 +90,9 @@ pub struct ContextEntry {
     /// The roll-over numbers a notice row carries for its hover detail; absent for other kinds.
     #[serde(default)]
     pub roll: Option<RollInfo>,
+    /// What a question row carries; absent for other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Box<AskedRecord>>,
 }
 
 /// What one turn used, written when Claude Code reports the turn's result. `id` is `s:<uuid>`.
@@ -633,6 +638,9 @@ impl RowWrite {
                 let mut details = json!({"contextKind": c.kind});
                 if let Some(r) = &c.roll {
                     details["roll"] = json!(r);
+                }
+                if let Some(a) = &c.asked {
+                    details["asked"] = json!(a);
                 }
                 RowWrite {
                     source_key: c.id.clone(),

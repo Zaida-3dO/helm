@@ -789,10 +789,16 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
             s = a.goto;
             continue;
           }
-          if (a.cancelled) break;
+          if (a.cancelled) {
+            out.length = 0;
+            break;
+          }
           out[s] = String(a.value);
           s = questions.findIndex((_, n) => out[n] === undefined);
         }
+        const offered = [[{ label: 'Red', description: 'Warm and loud' }, { label: 'Blue (Recommended)', description: 'Calm, and what the rest of the app uses' }], [{ label: 'Small' }, { label: 'Large' }]];
+        const asked = { dismissed: out.length === 0, questions: questions.map((question, n) => ({ question, multiSelect: false, options: offered[n]!, answer: out[n] })) };
+        addRow(c, { role: 'context', text: `${asked.dismissed ? 'Dismissed' : 'Answered'} ${questions.join('; ')}`, details: { contextKind: 'question', asked } });
         await streamText(c, `You picked ${out.join(' and ') || 'nothing'}. `, cancelled);
       }
       if (/plan/i.test(text)) {

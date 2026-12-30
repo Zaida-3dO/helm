@@ -8,6 +8,8 @@ import type { Json, UiRequest, UiResponse } from "../../protocol/types.ts";
 export const MAX_APPROVABLE_DETAIL_BYTES = 64 * 1024;
 export const MAX_QUESTIONS = 4;
 export const MAX_OPTIONS = 32;
+/** Each piece of text in a kept record of a question is cut to this, so the record stays small. */
+const MAX_RECORD_TEXT = 500;
 
 export const ALLOW_ONCE = "Allow once";
 export const ALLOW_SESSION = "Allow for this session";
@@ -260,6 +262,7 @@ export class Interactions {
 
   private answerQuestion(p: Question, r: UiResponse): void {
     if (r.cancelled) {
+      this.record(p, true);
       return this.finish(p, { behavior: "deny", message: "The user did not answer the question." });
     }
     if (typeof r.goto === "number") {
@@ -280,7 +283,24 @@ export class Interactions {
     if (next !== -1) return this.askStep(p, next);
     const answers: Record<string, string> = {};
     p.questions.forEach((q, i) => (answers[q.question] = p.answers[i] ?? ""));
+    this.record(p, false);
     this.finish(p, { behavior: "allow", updatedInput: { ...p.input, answers } });
+  }
+
+  /** What was asked and what came of it, for the transcript to keep: the popup is gone once answered. */
+  private record(p: Question, dismissed: boolean): void {
+    const cut = (s: string) => (s.length > MAX_RECORD_TEXT ? `${s.slice(0, MAX_RECORD_TEXT)}…` : s);
+    this.h.emit({
+      type: "question_record",
+      dismissed,
+      questions: p.questions.map((q, i) => ({
+        question: cut(q.question),
+        header: q.header,
+        multiSelect: q.multiSelect === true,
+        options: q.options.map((o) => ({ label: cut(o.label), description: o.description === undefined ? undefined : cut(o.description) })),
+        answer: dismissed || p.answers[i] === undefined ? undefined : cut(p.answers[i]),
+      })),
+    });
   }
 
   /** The CLI withdrew a request (control_cancel_request). */

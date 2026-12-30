@@ -290,6 +290,10 @@ impl Actor {
                 }
                 self.emit_thread();
             }
+            "question_record" => match serde_json::from_value::<AskedRecord>(v.clone()) {
+                Ok(asked) => self.question_row(asked),
+                Err(e) => log::warn!("chat {}: unreadable question record: {e}", self.chat_id),
+            },
             "permission_mode" => {
                 self.live.lock().unwrap().thread.permission_mode = str_of(&v, "mode");
                 self.emit_thread();

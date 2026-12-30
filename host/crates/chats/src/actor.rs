@@ -1112,6 +1112,20 @@ impl Actor {
             kind,
             text: text.to_owned(),
             roll,
+            asked: None,
+        }));
+    }
+
+    /// The row a set of popup questions leaves behind once it is answered or dismissed.
+    fn question_row(&mut self, asked: AskedRecord) {
+        self.record(Entry::Context(ContextEntry {
+            id: format!("c:{}", uuid::Uuid::new_v4()),
+            parent_id: None,
+            timestamp: now(),
+            kind: ContextKind::Question,
+            text: asked.sentence(),
+            roll: None,
+            asked: Some(Box::new(asked)),
         }));
     }
 
