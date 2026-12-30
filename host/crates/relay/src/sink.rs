@@ -580,6 +580,8 @@ pub struct TelegramView {
     /// for each item whether it reaches the phone now, waits for the digest or is dropped. Off:
     /// straight to the phone.
     pub gate: bool,
+    /// Only what a person asked for reaches this phone, and no away alerts.
+    pub asked_only: bool,
     /// Items the Telegram chat holds are gathered into a daily digest at `digest_at`.
     pub digest: bool,
     /// The local time of the daily digest, `HH:MM`.
@@ -647,6 +649,7 @@ pub fn telegram_view(
         approvals: file.approvals,
         remote_answers: file.remote_answers,
         gate: file.gate,
+        asked_only: file.asked_only,
         digest: file.digest,
         digest_at: file.digest_at.clone(),
         model: model.map(str::to_owned),

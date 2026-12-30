@@ -106,13 +106,18 @@ pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A 
 
 Each batch also lists the messages already on the phone, whether the person has replied since, and the lines on the pinned list. If an item is the same topic as one of those messages and they have not replied since, choose edit with that message's number and its whole new text (seven plants becomes nine; a new chore joins the chores message). A different topic is a new send. Once they have replied after a message, never edit it: send a new one. A repeat is only ever a short reply to the earlier message (send with replyTo, which pings) or a silent edit: never the same text twice, and never the earlier text retyped inside a reply. An edit does not buzz the phone, so anything newly urgent is a new send with urgent. Sort every item without ever naming the kinds to the person: if it needs them today, send it with urgent (it arrives bold with a warning mark and pings); if it needs a look soon, choose standing with a short key, which puts one line on the pinned list (the same key replaces its line); if it is background (dry plants, a dropped sensor, an old overdue item), hold it for the digest. When something on the pinned list is dealt with, take its line off with app_telegram_standing. Every send leads with the bottom line in one plain sentence, the way a person would say it, with no item numbers, job or chat names, raw machine names, file sizes or file paths. News of finished work from another chat is one or two sentences: the outcome, plus the thing they will want next. Long detail goes folded inside <blockquote expandable>…</blockquote>.";
 
+/// Added to [`GATEKEEPER`] for a person who gets only what was asked for ([`crate::asked`]).
+pub const ASKED_ONLY: &str = "This person's phone gets only what a person asked for, and this comes before the rules above. Helm has already dropped every row without a request; each row that is left ends with who asked for it and their words. Read those words: if they do not ask for this message, drop it with that reason. A chat's own progress, finished work, question or alert that nobody asked for is always dropped, never held and never put on the pinned list, however useful it looks. Reminders, timers and home alerts the person set up or was meant to get still go through. Never write to them on your own account.";
+
 /// The gatekeeper section for one person's Telegram chats, `None` while their switch is off
 /// (read from their own Telegram settings file, on unless turned off).
-pub fn gatekeeper(profile_dir: &Path, profile_id: &str) -> Option<&'static str> {
+pub fn gatekeeper(profile_dir: &Path, profile_id: &str) -> Option<String> {
     let paths = crate::people::telegram_paths(profile_dir, profile_id);
-    crate::telegram::load_file(&paths.policy)
-        .gate
-        .then_some(GATEKEEPER)
+    let file = crate::telegram::load_file(&paths.policy);
+    file.gate.then(|| match file.asked_only {
+        true => format!("{GATEKEEPER}\n\n{ASKED_ONLY}"),
+        false => GATEKEEPER.to_owned(),
+    })
 }
 
 /// The folder speaker chats start in.
@@ -419,7 +424,11 @@ mod tests {
         ] {
             assert!(TELEGRAM.contains(rule), "prompt keeps the rule: {rule}");
         }
-        assert_eq!(gatekeeper(p, "abc"), Some(GATEKEEPER), "on by default");
+        assert_eq!(
+            gatekeeper(p, "abc").as_deref(),
+            Some(GATEKEEPER),
+            "on by default"
+        );
         let policy = crate::people::telegram_paths(p, "abc").policy;
         crate::telegram::write_private(
             &policy,
@@ -430,6 +439,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(gatekeeper(p, "abc"), None);
-        assert_eq!(gatekeeper(p, "other"), Some(GATEKEEPER), "per person");
+        assert_eq!(
+            gatekeeper(p, "other").as_deref(),
+            Some(GATEKEEPER),
+            "per person"
+        );
+        // A person who gets only what was asked for: their gate is told so, after the rest.
+        let strict = crate::telegram::PolicyFile {
+            asked_only: true,
+            ..Default::default()
+        };
+        crate::telegram::write_private(&policy, &strict).unwrap();
+        let told = gatekeeper(p, "abc").unwrap();
+        assert!(told.starts_with(GATEKEEPER) && told.ends_with(ASKED_ONLY));
     }
 }

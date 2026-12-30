@@ -85,7 +85,14 @@ fn noted(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
 
 /// The ledger's name for the row an alert is held in.
 fn row_name(id: &str) -> String {
-    format!("alert:{id}")
+    format!("{ROW_NAME}{id}")
+}
+
+const ROW_NAME: &str = "alert:";
+
+/// Whether a ledger row is an alert the hub sent.
+pub(crate) fn is_row_name(ask_id: &str) -> bool {
+    ask_id.starts_with(ROW_NAME)
 }
 
 fn for_the_digest(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
@@ -105,6 +112,7 @@ fn for_the_digest(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
                 text: &text,
                 options: &[],
                 ask_id: Some(&row_name(&a.id)),
+                asked: None,
             },
             now,
         )?;

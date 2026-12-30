@@ -2275,6 +2275,7 @@ async fn the_telegram_settings_view_shows_the_saved_model_and_effort() {
         approvals: false,
         remote_answers: false,
         gate: true,
+        asked_only: false,
         digest: true,
         digest_at: "18:00".into(),
         take_telegram: None,
@@ -2521,7 +2522,8 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     let r = exec.run("phone", person, read(row)).await.unwrap();
     assert_eq!(r["messages"][0]["text"], json!(long));
     assert_eq!(r["messages"][0]["truncated"], Value::Null);
-    assert!(exec.run("phone", person, read(row + 1)).await.is_err());
+    // Not the very next id: the chat may be writing its own next message meanwhile.
+    assert!(exec.run("phone", person, read(row + 1_000)).await.is_err());
 }
 
 /// A chat some other PC runs, as this PC's copy knows it; the stand-in for the watcher answers
@@ -2780,6 +2782,7 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             approvals: false,
             remote_answers: false,
             gate: true,
+            asked_only: false,
             digest: true,
             digest_at: "18:00".into(),
             take_telegram: None,
@@ -2808,6 +2811,7 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
                         text,
                         options: &[],
                         ask_id: None,
+                        asked: None,
                     },
                     10,
                 )?;
@@ -2916,12 +2920,37 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
                     text,
                     options: &[],
                     ask_id: None,
+                    asked: None,
                 },
                 at,
             )
         })
         .unwrap()
     };
+
+    // A person who gets only what was asked for: a row nobody asked for is closed at the next
+    // look, before their chat or the fallback sees it; one with a request stays.
+    let state = |id: &str| {
+        e.db.snapshot(|tx| crate::tg_ledger::state_of(tx, id))
+            .unwrap()
+    };
+    let unasked = waiting(&pid, "Report chat", "Still going.", 500);
+    let asked = waiting(&pid, "Report chat", "The photos.", 500);
+    e.db.write(|tx| {
+        tx.execute(
+            "UPDATE tg_gate_rows SET asked = 'Sam: \"send them the photos\"' WHERE id = ?1",
+            [&asked],
+        )
+    })
+    .unwrap();
+    let mut only_asked = st();
+    only_asked.channels[0].policy.asked_only = true;
+    let mut g = crate::tg_gate::GateLoop::default();
+    tokio::task::block_in_place(|| g.step(&only_asked, 900));
+    assert_eq!(state(&unasked), Some(crate::tg_ledger::State::Dropped));
+    assert_eq!(state(&asked), Some(crate::tg_ledger::State::Pending));
+    e.db.write(|tx| tx.execute("DELETE FROM tg_gate_rows", []))
+        .unwrap();
 
     // One message waiting from the first second: not yet due, then handed over at 31 s.
     let id1 = waiting(&pid, "Report chat", "The build passed.", 1_000);
@@ -4695,6 +4724,7 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
         approvals: false,
         remote_answers,
         gate: true,
+        asked_only: false,
         digest: true,
         digest_at: "18:00".into(),
         take_telegram: None,

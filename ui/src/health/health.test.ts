@@ -37,6 +37,7 @@ const telegram = (over: Partial<TelegramSettings> = {}): TelegramSettings => ({
   approvals: false,
   remoteAnswers: false,
   gate: false,
+  askedOnly: false,
   boardId: '',
   digest: false,
   digestAt: '',

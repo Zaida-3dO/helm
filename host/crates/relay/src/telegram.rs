@@ -73,6 +73,11 @@ pub struct PolicyFile {
     /// straight to the phone, as before. On unless turned off.
     #[serde(default = "on")]
     pub gate: bool,
+    /// This person's phone gets only what a person asked for in their own words
+    /// ([`crate::asked`]), and no away alerts. What the hub sends itself (reminders, home alerts)
+    /// is not touched. Off unless turned on; a chat may turn it on, and off only with approval.
+    #[serde(default)]
+    pub asked_only: bool,
     /// Items the Telegram chat holds are gathered into a daily digest at [`Self::digest_at`].
     /// On unless turned off.
     #[serde(default = "on")]
@@ -163,6 +168,7 @@ impl Default for PolicyFile {
             approvals: false,
             remote_answers: false,
             gate: true,
+            asked_only: false,
             digest: true,
             digest_at: digest_default(),
             model: None,
@@ -918,6 +924,7 @@ mod tests {
             approvals: true,
             remote_answers: true,
             gate: false,
+            asked_only: true,
             digest: true,
             digest_at: "07:30".into(),
             take_telegram: Some(false),

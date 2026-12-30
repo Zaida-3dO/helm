@@ -30,7 +30,8 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              decided_at INTEGER,
              sent_text TEXT,
              reason TEXT,
-             digest_id TEXT
+             digest_id TEXT,
+             asked TEXT
          );
          CREATE INDEX IF NOT EXISTS tg_gate_rows_open ON tg_gate_rows(profile_id, state);
          CREATE TABLE IF NOT EXISTS tg_gate_digest_days (
@@ -39,7 +40,17 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              sent_at INTEGER NOT NULL,
              PRIMARY KEY (profile_id, day)
          );",
-    )
+    )?;
+    // A table from before requests were kept gets the column too.
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('tg_gate_rows') WHERE name = 'asked'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute_batch("ALTER TABLE tg_gate_rows ADD COLUMN asked TEXT")?;
+    }
+    Ok(())
 }
 
 /// What kind of item a row carries.
@@ -144,9 +155,22 @@ pub(crate) struct Row {
     pub sent_text: Option<String>,
     pub reason: Option<String>,
     pub digest_id: Option<String>,
+    /// Who asked for it and their words, when somebody did ([`crate::asked`]).
+    pub asked: Option<String>,
 }
 
 impl Row {
+    /// Whether it may reach the phone of a person who gets only what was asked for: a request
+    /// comes with it, the hub sent it (a reminder, a home alert), or it is the digest of such rows.
+    pub(crate) fn wanted(&self) -> bool {
+        self.asked.is_some()
+            || self.kind == Kind::Digest
+            || self
+                .ask_id
+                .as_deref()
+                .is_some_and(crate::alerts::is_row_name)
+    }
+
     /// Its text collapsed onto one line, for listing it in a message.
     pub(crate) fn flat_text(&self) -> String {
         self.text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -162,11 +186,13 @@ pub(crate) struct NewRow<'a> {
     pub text: &'a str,
     pub options: &'a [String],
     pub ask_id: Option<&'a str>,
+    /// Who asked for it and their words.
+    pub asked: Option<&'a str>,
 }
 
 const COLUMNS: &str = "id, profile_id, from_chat_id, from_title, kind, text, options_json, \
                        ask_id, created_at, state, delivered_at, decided_at, sent_text, reason, \
-                       digest_id";
+                       digest_id, asked";
 
 /// A stored text column that does not read as one of its known values.
 fn bad_text(col: usize, why: String) -> rusqlite::Error {
@@ -195,6 +221,7 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         sent_text: r.get(12)?,
         reason: r.get(13)?,
         digest_id: r.get(14)?,
+        asked: r.get(15)?,
     })
 }
 
@@ -205,8 +232,8 @@ pub(crate) fn insert(tx: &Transaction<'_>, row: &NewRow<'_>, now: i64) -> rusqli
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     tx.execute(
         "INSERT INTO tg_gate_rows (id, profile_id, from_chat_id, from_title, kind, text, \
-         options_json, ask_id, created_at, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending')",
+         options_json, ask_id, created_at, state, asked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10)",
         params![
             id,
             row.profile_id,
@@ -217,6 +244,7 @@ pub(crate) fn insert(tx: &Transaction<'_>, row: &NewRow<'_>, now: i64) -> rusqli
             options,
             row.ask_id,
             now,
+            row.asked,
         ],
     )?;
     Ok(id)
@@ -477,6 +505,7 @@ mod tests {
             text,
             options: &[],
             ask_id,
+            asked: None,
         }
     }
 
@@ -512,6 +541,7 @@ mod tests {
                             text: &format!("t{i}"),
                             options: if k == Kind::Ask { &opts } else { &[] },
                             ask_id,
+                            asked: (k == Kind::Message).then_some("Sam: \"tell me when\""),
                             profile_id: "p",
                         },
                         100 + i as i64,
@@ -530,6 +560,16 @@ mod tests {
         assert_eq!(all[4].kind, Kind::Digest);
         assert_eq!(all[1].ask_id.as_deref(), Some("ask-9"));
         assert_eq!(all[1].options, ["Yes", "No"]);
+        assert_eq!(all[0].asked.as_deref(), Some("Sam: \"tell me when\""));
+        // What may reach a person who gets only what was asked for: a request, the digest, and
+        // what the hub sent.
+        let wanted: Vec<bool> = all.iter().map(Row::wanted).collect();
+        assert_eq!(wanted, [true, false, false, false, true]);
+        let hub = Row {
+            ask_id: Some("alert:leak-1".into()),
+            ..all[3].clone()
+        };
+        assert!(hub.wanted());
         assert_eq!(all[0].from_title, "Report chat");
 
         // Undelivered: all five once; marking twice keeps the same remainder.

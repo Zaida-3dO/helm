@@ -5,9 +5,10 @@
 //!   notifies, headed by the chat's title. The chat can also hand over one real file with it
 //!   (`attachment`): an image goes as a photo, common videos as videos, everything else as a
 //!   document, up to 50 MiB; the hub does the upload and the send is delivered only once
-//!   Telegram has accepted the file. A send with an attachment never waits in the queue. Text
-//!   alone is refused from the Telegram chat itself (its answers already go to Telegram; a file
-//!   does go from there), and every send is refused while the line is down ("nothing was sent"), and past
+//!   Telegram has accepted the file. A send with an attachment never waits in the queue. It goes
+//!   to the person the chat belongs to, or to the one `to` names, by that person's own switches
+//!   and hourly limits. Text alone is refused from a person's Telegram chat to that same person
+//!   (its answers already go there), and every send is refused while the line is down ("nothing was sent"), and past
 //!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
 //!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
 //!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
@@ -33,6 +34,7 @@
 //! it goes up as before.
 
 use crate::approve;
+use crate::asked;
 use crate::channel::telegram_markup;
 use crate::client::{LineHandle, LineState};
 use crate::sink::ChatSink;
@@ -47,7 +49,7 @@ use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -86,24 +88,26 @@ pub fn compose(title: &str, text: &str) -> String {
     format!("{title}: {}", text.trim())
 }
 
-/// A sliding one-hour window over the sends, capped at the budget's own size.
+/// A sliding one-hour window over the sends to each person, capped at the budget's own size.
 pub struct Budget {
-    q: Mutex<VecDeque<i64>>,
+    /// Per profile sent to, so one person's messages never use up another's hour.
+    q: Mutex<BTreeMap<String, VecDeque<i64>>>,
     cap: usize,
 }
 
 impl Budget {
-    /// A budget that allows `cap` sends in any hour.
+    /// A budget that allows `cap` sends to each person in any hour.
     pub const fn new(cap: usize) -> Self {
         Budget {
-            q: Mutex::new(VecDeque::new()),
+            q: Mutex::new(BTreeMap::new()),
             cap,
         }
     }
 
-    /// Take one send, or `false` when the cap was already reached in the last hour.
-    pub fn take(&self, now: i64) -> bool {
-        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
+    /// Take one send to `profile`, or `false` when its cap was already reached in the last hour.
+    pub fn take(&self, profile: &str, now: i64) -> bool {
+        let mut all = self.q.lock().unwrap_or_else(|p| p.into_inner());
+        let q = all.entry(profile.to_owned()).or_default();
         while q.front().is_some_and(|t| now - t >= HOUR_MS) {
             q.pop_front();
         }
@@ -114,9 +118,12 @@ impl Budget {
         true
     }
 
-    /// Give back the send taken at `at`: it never went, so it does not count against the hour.
-    pub fn give_back(&self, at: i64) {
-        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
+    /// Give back the send to `profile` taken at `at`: it never went, so it does not count.
+    pub fn give_back(&self, profile: &str, at: i64) {
+        let mut all = self.q.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(q) = all.get_mut(profile) else {
+            return;
+        };
         if let Some(i) = q.iter().rposition(|t| *t == at) {
             q.remove(i);
         }
@@ -457,6 +464,159 @@ fn tg_file_frame(
     frame
 }
 
+/// Who a send goes to: the channel, and the heading the phone shows above the text.
+struct Recipient {
+    ch: Channel,
+    heading: String,
+    /// The chat is this person's own Telegram chat.
+    own_chat: bool,
+    /// The person the sending chat belongs to, by profile.
+    from: String,
+    name: String,
+}
+
+/// The request a message goes on, when it needs one: always for somebody else's phone, and for a
+/// person who gets only what was asked for. `Err` when it needs one and none was found.
+fn request(
+    db: &Database,
+    dir: &Path,
+    chat: &str,
+    r: &Recipient,
+    quote: Option<&str>,
+) -> Result<Option<Asked>, String> {
+    let mine = r.from == r.ch.profile_id;
+    if mine && !r.ch.policy.asked_only {
+        return Ok(None);
+    }
+    if mine {
+        // They are talking to it on their phone, or set it to run: that is the request.
+        match asked::set_off_by(db, chat).as_deref() {
+            Some(o) if r.own_chat && asked::by_person(o) => {
+                return Ok(Some(Asked::Plain("in their own Telegram conversation")));
+            }
+            Some("schedule") => return Ok(Some(Asked::Plain("a schedule of theirs"))),
+            _ => {}
+        }
+    }
+    let parties = asked::Parties {
+        from: &r.from,
+        to: &r.ch.profile_id,
+        to_name: &r.name,
+    };
+    asked::find(db, dir, &parties, quote, helm_core::now_ms()).map(|q| Some(Asked::Quoted(q)))
+}
+
+/// [`recipient`] and [`request`] together, as a send goes through them.
+#[cfg(test)]
+pub(crate) fn request_for_tests(
+    db: &Database,
+    dir: &Path,
+    chat: &str,
+    to: Option<&str>,
+    quote: Option<&str>,
+) -> Result<Option<Asked>, String> {
+    request(db, dir, chat, &recipient(db, dir, chat, to)?, quote)
+}
+
+/// What a message was sent on.
+#[derive(Debug)]
+pub(crate) enum Asked {
+    /// Said by how the chat came to run.
+    Plain(&'static str),
+    Quoted(asked::Request),
+}
+
+impl Asked {
+    /// As the recipient's Telegram chat reads it.
+    pub(crate) fn shown(&self) -> &str {
+        match self {
+            Asked::Plain(s) => s,
+            Asked::Quoted(q) => &q.shown,
+        }
+    }
+}
+
+/// The message went out or was queued: it counts against its request.
+fn spend(asked: &Option<Asked>) {
+    if let Some(Asked::Quoted(q)) = asked {
+        q.spend();
+    }
+}
+
+/// The person a chat's message goes to: `to` (a profile's name or id), or the person the chat
+/// belongs to. A message to someone else says whose chat it came from.
+fn recipient(db: &Database, dir: &Path, chat: &str, to: Option<&str>) -> Result<Recipient, String> {
+    let own = owner_channel(db, dir, chat)?;
+    let title = title_of(db, chat).unwrap_or_default();
+    let title = title.trim();
+    let all = db
+        .snapshot(|tx| helm_profiles::store::list(tx))
+        .map_err(|_| "The people on this PC could not be read".to_owned())?;
+    let named = match to.map(str::trim).filter(|t| !t.is_empty()) {
+        None => None,
+        Some(who) => {
+            let found: Vec<_> = match all.iter().find(|p| p.id == who) {
+                Some(p) => vec![p],
+                None => all
+                    .iter()
+                    .filter(|p| p.name.trim().to_lowercase() == who.to_lowercase())
+                    .collect(),
+            };
+            let names = || {
+                all.iter()
+                    .map(|p| format!("{} ({})", p.name.trim(), p.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            match found.as_slice() {
+                [one] => Some((*one).clone()),
+                [] => return Err(format!("No person called {who:?}; there is {}", names())),
+                _ => {
+                    return Err(format!(
+                        "More than one person is called {who:?}: use the id, from {}",
+                        names()
+                    ))
+                }
+            }
+        }
+    };
+    let Some(other) = named.filter(|p| p.id != own.profile_id) else {
+        let name = all.iter().find(|p| p.id == own.profile_id);
+        return Ok(Recipient {
+            own_chat: own.tg_chat.as_deref() == Some(chat),
+            from: own.profile_id.clone(),
+            name: name.map(|p| p.name.trim().to_owned()).unwrap_or_default(),
+            ch: own,
+            heading: title.to_owned(),
+        });
+    };
+    let name = other.name.trim().to_owned();
+    let ch = channel_of(other, dir);
+    // The hub reads a missing person as this PC's own, so the message would reach the wrong phone.
+    if ch.person.is_empty() {
+        return Err(format!(
+            "{name} is not linked to a person on the hub yet, so there is no Telegram to send to"
+        ));
+    }
+    let from = all
+        .iter()
+        .find(|p| p.id == own.profile_id)
+        .map(|p| p.name.trim())
+        .filter(|n| !n.is_empty());
+    let heading = match (from, title) {
+        (Some(from), "") => format!("From {from}"),
+        (Some(from), title) => format!("From {from}, {title}"),
+        (None, title) => title.to_owned(),
+    };
+    Ok(Recipient {
+        ch,
+        heading,
+        own_chat: false,
+        from: own.profile_id,
+        name,
+    })
+}
+
 async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     let text = a.get("text").and_then(Value::as_str).unwrap_or("").trim();
     if text.is_empty() {
@@ -480,15 +640,24 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         .services
         .get::<Database>()
         .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
-    // The message goes to the person the chat belongs to: their Telegram, their channel files.
-    let ch = owner_channel(&db, &dir, &ctx.caller_chat_id)
+    // Everything below goes by the recipient: their Telegram, their switches, their hour.
+    let to = a.get("to").and_then(Value::as_str);
+    let who = recipient(&db, &dir, &ctx.caller_chat_id, to)
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was sent.")))?;
-    let own_chat = ch.tg_chat.as_deref() == Some(ctx.caller_chat_id.as_str());
-    if own_chat && attach.is_none() {
+    if who.own_chat && attach.is_none() {
         return Err(ToolError::refused(
-            "This is the Telegram chat: write the text as your answer, which reaches them there. Nothing was sent. A file does go from here, as attachment.",
+            "This is the person's own Telegram chat: write the text as your answer, which reaches them there. Nothing was sent. A file does go from here, as attachment.",
         ));
     }
+    let quote = a.get("asked").and_then(Value::as_str);
+    let asked = request(&db, &dir, &ctx.caller_chat_id, &who, quote)
+        .map_err(|e| ToolError::refused(format!("Nothing was sent. {e}.")))?;
+    let Recipient {
+        ch,
+        heading: title,
+        own_chat,
+        ..
+    } = who;
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
     // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
     // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
@@ -496,12 +665,11 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // row carries text only, so the file goes straight, line up and hour budget as always.
     if attach.is_none() && ch.policy.gate && !ch.person.is_empty() {
         let now = helm_core::now_ms();
-        if !INTAKE.take(now) {
+        if !INTAKE.take(&ch.profile_id, now) {
             return Err(ToolError::refused(format!(
                 "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so this one was not."
             )));
         }
-        let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
         db.write(|tx| {
             tg_ledger::insert(
                 tx,
@@ -513,11 +681,13 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
                     text,
                     options: &[],
                     ask_id: None,
+                    asked: asked.as_ref().map(Asked::shown),
                 },
                 now,
             )
         })
         .map_err(|_| ToolError::refused("The message could not be queued."))?;
+        spend(&asked);
         return Ok(json!({
             "accepted": true,
             "delivered": false,
@@ -566,12 +736,11 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // The hour's slot is given back whenever nothing went: only a send that reached Telegram,
     // or may have, counts.
     let taken_at = helm_core::now_ms();
-    if !BUDGET.take(taken_at) {
+    if !BUDGET.take(&ch.profile_id, taken_at) {
         return Err(ToolError::refused(format!(
             "{MAX_PER_HOUR} Telegram messages were already sent in the last hour, so this one was not."
         )));
     }
-    let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
     let from = if title.trim().is_empty() {
         "a Helm chat"
     } else {
@@ -580,13 +749,14 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     let Some((path, kind, size, b64)) = hand else {
         // Text only: exactly the path it has always taken.
         if !line.telegram_notify(&ch.person, &compose(&title, text)) {
-            BUDGET.give_back(taken_at);
+            BUDGET.give_back(&ch.profile_id, taken_at);
             return Err(ToolError::refused(
                 "Helm's line to the hub dropped, so nothing was sent.",
             ));
         }
         let rt = ctx.services.get::<ChatRuntime>();
         record_sent(rt.as_deref(), &ch, from, text, Some(&ctx.caller_chat_id));
+        spend(&asked);
         return Ok(json!({ "sent": true }));
     };
     // The caption rule: the caption as the phone will see it — the chat's title ahead of the
@@ -594,7 +764,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // would let a long title push the composed caption past the cap, where the hub cuts the end
     // off the user's message. Over it the file goes without one and the whole text follows as
     // its own message: nothing lost either way.
-    // From the Telegram chat it is that chat speaking, so its title is not put ahead of the text.
+    // From their own Telegram chat it is that chat speaking, so no heading.
     let composed = if own_chat {
         text.to_owned()
     } else {
@@ -625,7 +795,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         // The line was already down when the frame went to be sent: nothing crossed at all, so
         // this is a plain refusal — as in [`crate::tg_groups`] — not "sent but undelivered".
         Err(e) if e == "Helm is not connected to the hub." => {
-            BUDGET.give_back(taken_at);
+            BUDGET.give_back(&ch.profile_id, taken_at);
             return Err(ToolError::refused(format!(
                 "Helm's line to the hub dropped before the file reached it, so {name} was never sent (Settings → Hub)."
             )));
@@ -633,10 +803,11 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         // The hub refused (busy, no linked account, too large, Telegram said no), in its own
         // words and with no token in them: nothing went, so nothing is spent.
         Err(e) => {
-            BUDGET.give_back(taken_at);
+            BUDGET.give_back(&ch.profile_id, taken_at);
             return Ok(json!({ "sent": false, "delivered": false, "error": e }));
         }
     };
+    spend(&asked);
     let mut out = json!({ "sent": true, "delivered": delivered });
     // What the chat should know beyond "sent": that a file send skipped its person's queue when
     // that switch is on (the ledger carries text only), and if the follow-up text did not go.
@@ -695,8 +866,12 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
         .services
         .get::<Database>()
         .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
-    let ch = owner_channel(&db, &dir, &ctx.caller_chat_id)
+    let who = recipient(&db, &dir, &ctx.caller_chat_id, None)
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was asked.")))?;
+    let quote = a.get("asked").and_then(Value::as_str);
+    let asked = request(&db, &dir, &ctx.caller_chat_id, &who, quote)
+        .map_err(|e| ToolError::refused(format!("Nothing was asked. {e}.")))?;
+    let ch = who.ch;
     if !telegram::load_approvals(&ch.paths.policy) {
         return Err(ToolError::refused(
             "Approving from Telegram is off (stage telegram {approvals: true} with app_stage_settings and the user approves it), so nothing was asked.",
@@ -747,7 +922,7 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
     // person's Telegram chat has decided; the row waits in their ledger meanwhile. Without a hub
     // person there is no chat to decide, so the question goes out as it always did.
     if ch.policy.gate && !ch.person.is_empty() {
-        if !INTAKE.take(now) {
+        if !INTAKE.take(&ch.profile_id, now) {
             return Err(ToolError::refused(format!(
                 "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so nothing was asked."
             )));
@@ -772,11 +947,13 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
                     text: question,
                     options: &options,
                     ask_id: Some(&id),
+                    asked: asked.as_ref().map(Asked::shown),
                 },
                 now,
             )
         })
         .map_err(|_| ToolError::refused("The question could not be queued."))?;
+        spend(&asked);
         return Ok(json!({
             "asked": true,
             "askId": id,
@@ -784,7 +961,7 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
             "note": "Queued for the person's Telegram chat, which decides when the question reaches their phone. Their answer comes back to you as usual.",
         }));
     }
-    if !BUDGET.take(helm_core::now_ms()) {
+    if !BUDGET.take(&ch.profile_id, helm_core::now_ms()) {
         return Err(ToolError::refused(format!(
             "{MAX_PER_HOUR} Telegram messages were already sent in the last hour, so nothing was asked."
         )));
@@ -804,6 +981,7 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
             "Helm's line to the hub dropped, so nothing was asked.",
         ));
     }
+    spend(&asked);
     let rt = ctx.services.get::<ChatRuntime>();
     let from = if title.trim().is_empty() {
         "a Helm chat"
@@ -836,11 +1014,14 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
              Telegram in Settings → Hub, and only where they are: Helm asks on Telegram while \
              their last activity was there or they are away from this PC, and refuses with \
              nothing asked while they work at the keys in Helm (ask it in this chat then), when \
-             approving is off, or when Helm's line to the hub is not connected.",
+             approving is off, or when Helm's line to the hub is not connected. asked: only for a \
+             person who gets only what was asked for: their own words from the last day that ask \
+             to be asked this.",
             json!({
                 "type": "object",
                 "properties": {
                     "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                    "asked": { "type": "string", "minLength": 1, "maxLength": 1000 },
                     "options": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1, "maxLength": 40 },
@@ -858,8 +1039,8 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_telegram_send",
             format!(
-                "Send the user a short message on Telegram through Helm's bot. It arrives as a \
-                 new message on their phone (headed by this chat's title when it goes straight \
+                "Send the user, or the person `to` names, a short message on Telegram through \
+                 Helm's bot. It arrives as a new message on their phone (headed by this chat's title when it goes straight \
                  there rather than through their Telegram chat); their reply goes to Helm's \
                  Telegram chat, not here. Send one only when it is worth their attention: \
                  something they must act on or decide, finished work they asked to hear about, or \
@@ -868,7 +1049,15 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  next (the image, the report) when there is one. Write a few short lines of plain \
                  English in the user's terms, a high-level summary with no ids, hashes, PR \
                  numbers, paths or jargon unless they need one to act; when you need an answer, \
-                 number the choices. text: at most {MAX_TEXT} characters. attachment: an \
+                 number the choices. text: at most {MAX_TEXT} characters. to: \
+                 another person in the household, by name; leave it out for the person this chat \
+                 belongs to. It then goes by that person's own queue and says whose chat it came \
+                 from. asked: needed with `to`, and for a person who gets only what was asked \
+                 for: the words a person used to ask for this message, copied from what they \
+                 wrote in the last day (\"send this to Sam\", or Sam asking on their own \
+                 Telegram). Helm checks that they wrote it and refuses otherwise; your own \
+                 progress, questions and finished work are never a reason to write to someone \
+                 else. attachment: an \
                  optional file to hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
                  .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, \
                  everything else — bigger images included — as a document; files at most 50 MiB. \
@@ -879,10 +1068,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  with an \
                  attachment never waits in the queue: it goes straight to the hub, which uploads \
                  it and reports back; delivered is true only once Telegram accepted it, and a \
-                 refusal, timeout or drop says so plainly. From the user's own Telegram chat only a \
-                 send with an attachment goes: text there is simply the answer. Refused, with nothing sent, when \
-                 Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were sent in \
-                 the last hour, or the attachment path is relative, not a plain local path (a \
+                 refusal, timeout or drop says so plainly. A person's own Telegram chat hands \
+                 them a file this way too; its text is simply its answer. Refused, with nothing \
+                 sent, when Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were \
+                 sent to that person in the last hour, or the attachment path is relative, not a plain local path (a \
                  network share, device path or alternate stream), missing, unreadable or over \
                  the cap."
             ),
@@ -890,6 +1079,8 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "type": "object",
                 "properties": {
                     "text": { "type": "string", "minLength": 1, "maxLength": MAX_TEXT },
+                    "to": { "type": "string", "minLength": 1, "maxLength": 128 },
+                    "asked": { "type": "string", "minLength": 1, "maxLength": 1000 },
                     "attachment": {
                         "type": "object",
                         "properties": {
@@ -924,7 +1115,7 @@ fn gate_channel<'a>(chans: &'a [Channel], person: &str) -> Option<&'a Channel> {
 /// hourly cap on what may enter the queue applies to it too. `false` when nothing was queued —
 /// the next look offers the alert again.
 fn queue_alert(db: &Database, ch: &Channel, text: &str, now: i64) -> bool {
-    if !INTAKE.take(now) {
+    if !INTAKE.take(&ch.profile_id, now) {
         return false;
     }
     let wrote = db
@@ -939,6 +1130,7 @@ fn queue_alert(db: &Database, ch: &Channel, text: &str, now: i64) -> bool {
                     text,
                     options: &[],
                     ask_id: None,
+                    asked: None,
                 },
                 now,
             )
@@ -976,6 +1168,9 @@ fn ask_out(
                         text,
                         options,
                         ask_id: Some(id),
+                        // Theirs to answer: for a person who gets only what was asked for, only
+                        // their own Telegram conversation asks at all ([`look`]).
+                        asked: Some("a chat of theirs needs their approval"),
                     },
                     helm_core::now_ms(),
                 )
@@ -1032,6 +1227,14 @@ struct Look {
     consent: Option<Vec<approve::ConsentWaiting>>,
     /// Why each open ask of a staged change that no longer waits was taken down.
     settled: HashMap<String, String>,
+}
+
+/// Whether a card of `chat`, which shows in `shown_in`, may be put on the person's phone at all.
+/// One who gets only what was asked for is asked there by their own Telegram conversation alone.
+fn asks_on_phone(ch: &Channel, chat: &str, shown_in: &str) -> bool {
+    let theirs = ch.tg_chat.as_deref();
+    ch.policy.approvals
+        && (!ch.policy.asked_only || theirs == Some(chat) || theirs == Some(shown_in))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1131,7 +1334,7 @@ fn look(
                 else {
                     continue;
                 };
-                if !ch.policy.approvals
+                if !asks_on_phone(ch, &r.chat_id, &r.shown_in)
                     || !matches!(r.kind, AttentionKind::Approval | AttentionKind::Plan)
                 {
                     continue;
@@ -1186,7 +1389,7 @@ fn look(
                 // A card already asked on the phone stays asked: routing only picks where a
                 // new ask goes, and dropping this row would tear the open card down while
                 // its request still waits.
-                if !ch.policy.approvals
+                if !asks_on_phone(ch, &r.chat_id, &r.chat_id)
                     || (!open.iter().any(|i| i == &r.id) && !wanted(ch, &r.chat_id))
                 {
                     continue;
@@ -1376,7 +1579,7 @@ pub fn watch_away(
                 })
                 .unwrap_or_default();
             for ch in &found.channels {
-                if !ch.policy.away_alerts {
+                if !ch.policy.away_alerts || ch.policy.asked_only {
                     away.remove(&ch.profile_id);
                     continue;
                 }
@@ -1413,7 +1616,7 @@ pub fn watch_away(
                         if queue_alert(&db, ch, &alert.text, helm_core::now_ms()) {
                             a.sent(alert.keys);
                         }
-                    } else if BUDGET.take(helm_core::now_ms())
+                    } else if BUDGET.take(&ch.profile_id, helm_core::now_ms())
                         && line.telegram_notify(&ch.person, &alert.text)
                     {
                         // Alerts share the chats' hourly cap; one not sent is tried again next look.
@@ -1525,16 +1728,20 @@ mod tests {
         for cap in [MAX_PER_HOUR, IN_PER_HOUR, OUT_PER_HOUR] {
             let b = Budget::new(cap);
             for i in 0..cap {
-                assert!(b.take(i as i64), "cap {cap}: send {}", i + 1);
+                assert!(b.take("p", i as i64), "cap {cap}: send {}", i + 1);
             }
-            assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
-            b.give_back(cap as i64 - 1);
+            assert!(!b.take("p", HOUR_MS - 1), "cap {cap}: full within the hour");
+            assert!(b.take("q", HOUR_MS - 1), "cap {cap}: per person");
+            b.give_back("p", cap as i64 - 1);
             assert!(
-                b.take(HOUR_MS - 1),
+                b.take("p", HOUR_MS - 1),
                 "cap {cap}: a send given back frees its slot"
             );
-            assert!(!b.take(HOUR_MS - 1), "cap {cap}: and only that one");
-            assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
+            assert!(!b.take("p", HOUR_MS - 1), "cap {cap}: and only that one");
+            assert!(
+                b.take("p", HOUR_MS),
+                "cap {cap}: the oldest left the window"
+            );
         }
     }
 

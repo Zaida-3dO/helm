@@ -98,6 +98,7 @@ pub mod agent_settings;
 pub mod ai_sync;
 mod alerts;
 pub mod approve;
+mod asked;
 pub mod channel;
 pub mod client;
 pub mod config;
@@ -570,7 +571,7 @@ fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let wanted = without_profile(&args);
     let mut f: telegram::PolicyFile = serde_json::from_value(wanted.clone()).map_err(|_| {
         ApiError::bad_args(
-            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, digest, digestAt, and optional model, effort and boardId.",
+            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, askedOnly, digest, digestAt, and optional model, effort and boardId.",
         )
     })?;
     let profile = ctx.services.need::<Profile>()?;
@@ -583,6 +584,10 @@ fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         f.board_id = before.board_id.clone();
     }
     f.board_id = f.board().map(str::to_owned);
+    // Likewise a window that does not know the switch must not turn it off.
+    if wanted.get("askedOnly").is_none() {
+        f.asked_only = before.asked_only;
+    }
     f.check().map_err(ApiError::bad_args)?;
     let took = before.take_telegram;
     let takes = f.take_telegram;

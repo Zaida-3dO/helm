@@ -729,7 +729,7 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                     }));
                     continue;
                 }
-                if !notify::PHONE.take(now) {
+                if !notify::PHONE.take(&ch.profile_id, now) {
                     // Too many for one hour: kept, not refused — the next window (or the
                     // digest) carries it.
                     let moved = mark(
@@ -1166,6 +1166,9 @@ impl GateLoop {
             .filter(|c| c.policy.gate && !c.person.is_empty())
         {
             close_batch(self, env, ch);
+            if ch.policy.asked_only {
+                drop_unasked(env, ch, now);
+            }
             if env.line.state() == LineState::Online {
                 fallback(env, ch, now, scale);
             }
@@ -1204,6 +1207,30 @@ fn close_batch(gate: &mut GateLoop, env: &StepEnv, ch: &Channel) {
         }
     }
     gate.open_batch.remove(&ch.profile_id);
+}
+
+/// For a person who gets only what was asked for: close every waiting row nobody asked for, such
+/// as what was queued before their switch went on, so neither their Telegram chat nor the
+/// unfiltered fallback puts it on the phone.
+fn drop_unasked(env: &StepEnv, ch: &Channel, now: i64) {
+    let rows = env
+        .db
+        .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
+        .unwrap_or_default();
+    for row in rows.iter().filter(|r| !r.wanted()) {
+        let why = Some("nobody asked for it");
+        match env
+            .db
+            .write(|tx| tg_ledger::decide(tx, &row.id, State::Dropped, None, why, None, now))
+        {
+            Ok(_) => {
+                if let Some(id) = &row.ask_id {
+                    env.sink.asks.unsent(id);
+                }
+            }
+            Err(e) => log::warn!("relay: a Telegram row nobody asked for could not be closed: {e}"),
+        }
+    }
 }
 
 /// Whether this row is due for the unfiltered fallback. Anything still waiting gets its turn; a
@@ -1301,7 +1328,7 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
 /// A message or alert whose wait ran out. Past the hourly limit for the phone it is kept back for
 /// the digest instead of pushed through; a line that dropped leaves it waiting to be tried again.
 fn fallback_message(env: &StepEnv, ch: &Channel, row: &Row, text: &str, now: i64) {
-    if !notify::PHONE.take(now) {
+    if !notify::PHONE.take(&ch.profile_id, now) {
         let _ = env.db.write(|tx| {
             tg_ledger::decide(
                 tx,
@@ -1555,6 +1582,7 @@ fn submit_digest(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, day
                 text: &own,
                 options: &[],
                 ask_id: None,
+                asked: None,
             },
             now,
         )?;
@@ -1798,6 +1826,10 @@ fn row_line(n: usize, r: &Row) -> String {
     if !r.options.is_empty() {
         line.push_str(&format!(" · options: {}", r.options.join(" | ")));
     }
+    if let Some(asked) = &r.asked {
+        let asked = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.push_str(&format!(" · asked for by {asked}"));
+    }
     line
 }
 
@@ -2030,6 +2062,7 @@ mod tests {
             sent_text: None,
             reason: None,
             digest_id: digest_id.map(str::to_owned),
+            asked: None,
         }
     }
 

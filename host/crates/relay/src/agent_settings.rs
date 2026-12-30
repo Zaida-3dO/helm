@@ -57,7 +57,8 @@ pub struct TelegramPolicy {
     profile: Option<String>,
 }
 
-/// The two fields a chat stages: an answer sent from outside the app can approve things.
+/// The fields a chat stages: an answer sent from outside the app can approve things, and a person
+/// who gets only what was asked for is not to be written to because a chat changed that.
 const TELEGRAM_STAGED: &[StagedPart] = &[
     StagedPart::new(
         "approvals",
@@ -67,7 +68,17 @@ const TELEGRAM_STAGED: &[StagedPart] = &[
         "remoteAnswers",
         "An answer sent from the hub's Remote page can approve things for you, so you approve turning that on.",
     ),
+    StagedPart::loosening(
+        "askedOnly",
+        "Chats could write to this person without anyone asking, so you approve turning that off.",
+        lets_chats_write,
+    ),
 ];
+
+/// Whether the move takes the "only what was asked for" switch off.
+fn lets_chats_write(before: &Value, after: &Value) -> bool {
+    before.as_bool() == Some(true) && after.as_bool() != Some(true)
+}
 
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. It owns the
 /// channel keys: `telegram`, `voice`, `speaker` and `telegramGroups`.
@@ -285,7 +296,7 @@ fn io_err(e: std::io::Error) -> String {
 fn options() -> Value {
     json!({
         "type": "object",
-        "about": "Settings > Hub: the Telegram chat's tag limits and switches, and the model and effort a new Telegram chat opens with. Change any field except approvals and remoteAnswers, which decide what an answer from outside the app may approve: those two are staged with app_stage_settings and the user approves them. Send only the fields to change; the rest stay as they are. null resets model and effort to unset.",
+        "about": "Settings > Hub: the Telegram chat's tag limits and switches, and the model and effort a new Telegram chat opens with. Change any field except approvals and remoteAnswers, which decide what an answer from outside the app may approve: those two are staged with app_stage_settings and the user approves them, as is turning askedOnly off. Send only the fields to change; the rest stay as they are. null resets model and effort to unset.",
         "default": as_json(&PolicyFile::default()),
         "merge": true,
         "fields": {
@@ -295,6 +306,7 @@ fn options() -> Value {
             "approvals": {"type": "boolean", "about": "Approval prompts can be answered with Telegram buttons."},
             "remoteAnswers": {"type": "boolean", "about": "Waiting prompts can be answered from the hub's Remote page."},
             "gate": {"type": "boolean", "about": "What chats and Helm send this person on Telegram goes through their Telegram chat first, which decides for each item: send now, hold for the digest or drop. Off sends straight to the phone."},
+            "askedOnly": {"type": "boolean", "about": "This person gets only what a person asked for: a chat's message or question must quote the words that asked for it, and there are no away alerts. Reminders and home alerts still come. Turning it off is staged."},
             "digest": {"type": "boolean", "about": "Items held for later are gathered into a daily digest at digestAt instead of waiting for the next conversation."},
             "digestAt": {"type": "string", "rule": "HH:MM local time, 00:00 to 23:59", "about": "The local time the daily digest runs."},
             "takeTelegram": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's Telegram. null: the default, on for the home profile, and for the others only while none of that person's own PCs is on. false: never. Each person can change their own."},
@@ -1183,8 +1195,13 @@ mod tests {
                 .iter()
                 .map(|p| p.path)
                 .collect::<Vec<_>>(),
-            ["approvals", "remoteAnswers"]
+            ["approvals", "remoteAnswers", "askedOnly"]
         );
+        // A chat may let less through to a phone by itself; letting more through again is staged.
+        let asked_only = &e.ext.staged_parts(KEY)[2];
+        let (off, on) = (json!({"askedOnly": false}), json!({"askedOnly": true}));
+        assert!(!asked_only.staged_by(&off, &on));
+        assert!(asked_only.staged_by(&on, &off));
         // Every other field is a chat's own: limits and the alerts switch change like the rest.
         let (_, after) = e
             .apply(json!({"maxAgeHours": 48, "awayAlerts": false, "takeTelegram": true}))
@@ -1232,6 +1249,7 @@ mod tests {
                 approvals: true,
                 remote_answers: false,
                 gate: false,
+                asked_only: false,
                 digest: true,
                 digest_at: "06:45".into(),
                 take_telegram: None,

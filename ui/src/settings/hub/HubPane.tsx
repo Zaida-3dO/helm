@@ -496,6 +496,21 @@ export function HubPane() {
           />
         </SettingRow>
       )}
+      {tg && (
+        <SettingRow
+          testId="hub-tg-asked-only"
+          title="Only what someone asked for"
+          description="Chats write to this phone only when one of you asked them to, and there are no alerts while you're away. Reminders and home alerts still come."
+        >
+          <Switch
+            checked={tg.askedOnly}
+            disabled={busy}
+            onChange={(on) => saveTelegram({ askedOnly: on })}
+            label="Only what someone asked for"
+            testId="hub-tg-asked-only-box"
+          />
+        </SettingRow>
+      )}
       {tg?.gate && (
         <SettingRow
           testId="hub-tg-digest"

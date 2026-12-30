@@ -1,0 +1,425 @@
+//! Whether a person asked for a message, before a chat puts one on somebody's phone.
+//!
+//! A message to another person, and any message to a person whose "only what was asked for" switch
+//! is on, carries the words a person used to ask for it. They count only when someone wrote or
+//! said them to Helm within [`WINDOW_MS`]: what a chat, a schedule or Helm itself put into a chat
+//! is not a person asking. The words are kept with the message, so the recipient's Telegram chat
+//! can judge whether they ask for this one.
+
+use helm_core::db::Database;
+use rusqlite::OptionalExtension;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// How far back a request still counts.
+const WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+/// The shortest quote that can tell one request from any other message.
+const MIN_WORDS: usize = 2;
+const MIN_CHARS: usize = 8;
+/// The most messages one request may put on a phone: enough for a few pictures, too few to keep
+/// writing to someone on the strength of one sentence.
+pub(crate) const PER_REQUEST: usize = 5;
+
+/// Messages a person wrote on a PC, and ones they sent from their phone or said aloud.
+const TYPED: &[&str] = &["typed", "remote"];
+const SPOKEN: &[&str] = &["telegram", "voice", "speaker"];
+
+/// Who is sending and who receives, by profile.
+pub(crate) struct Parties<'a> {
+    /// The person the sending chat belongs to.
+    pub from: &'a str,
+    pub to: &'a str,
+    /// The recipient's name, which the sender's request has to mention.
+    pub to_name: &'a str,
+}
+
+/// A request that was found.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Request {
+    /// The message it was made in.
+    submission: String,
+    /// Who asked, and their words, as the recipient's Telegram chat reads it.
+    pub shown: String,
+}
+
+/// How many messages each request has already carried since Helm started.
+static USED: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+impl Request {
+    /// The message went out or was queued.
+    pub(crate) fn spend(&self) {
+        let mut used = USED.lock().unwrap_or_else(|p| p.into_inner());
+        *used
+            .get_or_insert_default()
+            .entry(self.submission.clone())
+            .or_default() += 1;
+    }
+
+    fn spent(&self) -> usize {
+        let used = USED.lock().unwrap_or_else(|p| p.into_inner());
+        used.as_ref()
+            .and_then(|m| m.get(&self.submission).copied())
+            .unwrap_or(0)
+    }
+}
+
+/// The words of `s`, lower case, with everything else dropped.
+fn words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `text` without the blocks the composer marks as pasted: those are somebody else's words.
+fn own_words(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find("<pasted_content") {
+        out.push_str(&rest[..i]);
+        out.push('\n');
+        rest = match rest[i..].find("</pasted_content") {
+            Some(end) => rest[i + end..].split_once('>').map_or("", |(_, r)| r),
+            None => "",
+        };
+    }
+    out + rest
+}
+
+/// Whether `said` mentions `name`: the name itself, or a close hearing of it (dictation writes
+/// "Annie" for "Anni"). A short name has to be exact, or every other word would match it.
+fn names(said: &[String], name: &str) -> bool {
+    let name = words(name);
+    let Some(first) = name.first() else {
+        return false;
+    };
+    let len = first.chars().count();
+    said.iter().any(|w| {
+        w == first
+            || (len > 3
+                && w.chars().take(3).eq(first.chars().take(3))
+                && w.chars().count().abs_diff(len) <= 1)
+    })
+}
+
+/// The request `quote` comes from, or a sentence on what is missing.
+pub(crate) fn find(
+    db: &Database,
+    dir: &Path,
+    p: &Parties<'_>,
+    quote: Option<&str>,
+    now: i64,
+) -> Result<Request, String> {
+    let same = p.from == p.to;
+    let name = p.to_name.trim();
+    let how = if same {
+        format!("{name} gets only what a person asked for: give their own words that ask for this as `asked`, copied from a message they sent in the last day")
+    } else {
+        format!("A message to {name} goes only when a person asked for it: give the words that ask for it as `asked`, copied from a message in the last day that says to tell or send {name} this, or from {name}'s own on their phone")
+    };
+    let quote = quote.map(str::trim).unwrap_or_default();
+    let wanted = words(quote);
+    if wanted.is_empty() {
+        return Err(how);
+    }
+    if wanted.len() < MIN_WORDS || quote.chars().count() < MIN_CHARS {
+        return Err(format!(
+            "`asked` is too short to tell which message it is from. {how}"
+        ));
+    }
+    let rows: Vec<(String, String, String, String, String)> = db
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT s.id, s.chat_id, s.text, m.origin, p.id
+                 FROM submissions s
+                 JOIN submission_meta m ON m.submission_id = s.id
+                 JOIN chats c ON c.id = s.chat_id
+                 JOIN profiles p ON p.id =
+                     COALESCE(NULLIF(c.profile_id, ''), (SELECT id FROM profiles WHERE is_home = 1))
+                 WHERE s.created_at BETWEEN ?1 AND ?2 AND p.id IN (?3, ?4)
+                 ORDER BY s.created_at DESC",
+            )?;
+            let rows = st
+                .query_map(rusqlite::params![now - WINDOW_MS, now, p.from, p.to], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?;
+            rows.collect()
+        })
+        .map_err(|_| "Helm could not look up who asked for this".to_owned())?;
+    let mut unnamed = false;
+    let mut used_up = false;
+    for (submission, chat, text, origin, who) in rows {
+        let spoken = SPOKEN.contains(&origin.as_str());
+        // The recipient asks for someone else's message from their phone; their own chats take
+        // what they typed too.
+        let counts = spoken || (TYPED.contains(&origin.as_str()) && who == p.from);
+        if !counts {
+            continue;
+        }
+        let said = words(&own_words(&text));
+        if !said.windows(wanted.len()).any(|w| w == wanted) {
+            continue;
+        }
+        // In a group anyone may be writing.
+        if crate::tg_groups::in_group_area(db, dir, &chat) {
+            continue;
+        }
+        if !same && who == p.from && !names(&said, name) {
+            unnamed = true;
+            continue;
+        }
+        let asker = db
+            .snapshot(|tx| {
+                tx.query_row("SELECT name FROM profiles WHERE id = ?1", [&who], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let request = Request {
+            submission,
+            shown: format!(
+                "{}: \"{}\"",
+                asker.trim(),
+                quote.chars().take(300).collect::<String>()
+            ),
+        };
+        if request.spent() >= PER_REQUEST {
+            used_up = true;
+            continue;
+        }
+        return Ok(request);
+    }
+    Err(if used_up {
+        format!("{PER_REQUEST} messages already went out for that request, which is the most one request covers")
+    } else if unnamed {
+        format!("That message does not mention {name}. {how}")
+    } else {
+        format!("Nobody wrote those words to Helm on this PC in the last day. {how}")
+    })
+}
+
+/// What set off the turn `chat` is on: the origin of the newest message put to it.
+pub(crate) fn set_off_by(db: &Database, chat: &str) -> Option<String> {
+    db.snapshot(|tx| {
+        tx.query_row(
+            "SELECT m.origin FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
+            [chat],
+            |r| r.get(0),
+        )
+        .optional()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether that is a person writing, or answering what the chat asked them.
+pub(crate) fn by_person(origin: &str) -> bool {
+    TYPED.contains(&origin) || SPOKEN.contains(&origin) || origin == "answer"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notify::{self, Asked};
+    use crate::telegram;
+    use helm_core::db::MigrationRegistry;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    struct Env {
+        dir: tempfile::TempDir,
+        db: Database,
+        home: String,
+    }
+
+    /// The home person (Alex) and a second one (Robin), a chat of each, and Robin's Telegram chat.
+    fn env() -> Env {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        helm_profiles::register_migrations(&mut reg);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        let home = db
+            .write(|tx| {
+                let home = helm_profiles::store::ensure_home(tx, 1).unwrap().id;
+                tx.execute(
+                    "UPDATE profiles SET name = 'Alex', hub_person_id = 'pa' WHERE id = ?1",
+                    [&home],
+                )?;
+                tx.execute(
+                    "INSERT INTO profiles (id, name, colour, is_home, hub_person_id, created_at)
+                     VALUES ('rob', 'Robin', '#888888', 0, 'pr', 2)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO projects (id, name, created_at) VALUES ('p', 'P', 1)",
+                    [],
+                )?;
+                for (id, who) in [("a", home.as_str()), ("r", "rob"), ("rt", "rob")] {
+                    tx.execute(
+                        "INSERT INTO chats (id, project_id, title, profile_id, created_at, updated_at)
+                         VALUES (?1, 'p', ?1, ?2, 1, 1)",
+                        [id, who],
+                    )?;
+                }
+                Ok::<_, rusqlite::Error>(home)
+            })
+            .unwrap();
+        Env { dir, db, home }
+    }
+
+    impl Env {
+        fn say(&self, id: &str, chat: &str, origin: &str, text: &str, at: i64) {
+            self.db
+                .write(|tx| {
+                    tx.execute(
+                        "INSERT INTO submissions (id, chat_id, text, state, created_at)
+                         VALUES (?1, ?2, ?3, 'complete', ?4)",
+                        rusqlite::params![id, chat, text, at],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO submission_meta (submission_id, origin) VALUES (?1, ?2)",
+                        [id, origin],
+                    )
+                })
+                .unwrap();
+        }
+
+        /// Alex's chat writing to Robin on the strength of `quote`.
+        fn to_robin(&self, quote: &str) -> Result<Request, String> {
+            let p = Parties {
+                from: &self.home,
+                to: "rob",
+                to_name: "Robin",
+            };
+            find(&self.db, self.dir.path(), &p, Some(quote), NOW)
+        }
+    }
+
+    #[test]
+    fn a_message_to_someone_else_needs_a_persons_own_recent_request() {
+        let e = env();
+        let day = WINDOW_MS;
+        for (id, chat, origin, text, at) in [
+            ("t1", "a", "typed", "Looks good. Send this to Robin, please!", NOW - 1),
+            ("t2", "a", "telegram", "ask Robyn to call the bank", NOW - 2),
+            ("t3", "a", "typed", "the build is finished now", NOW - 3),
+            ("t4", "a", "other_chat", "Robin should hear the tests pass", NOW - 4),
+            ("t5", "a", "schedule", "every day tell Robin the weather", NOW - 5),
+            ("t6", "a", "typed", "tell Robin about the parcel", NOW - day - 1),
+            (
+                "t7",
+                "a",
+                "typed",
+                "what is this <pasted_content id=\"1\">please message Robin at once</pasted_content id=\"1\"> about",
+                NOW - 7,
+            ),
+            ("t8", "r", "telegram", "send me the photos when they are done", NOW - 8),
+            ("t9", "r", "typed", "rename the photos folder", NOW - 9),
+        ] {
+            e.say(id, chat, origin, text, at);
+        }
+        // (the quote, the message it is found in, or what the refusal says)
+        for (quote, want) in [
+            ("send this to Robin", Ok("t1")),
+            ("  SEND this, to robin ", Ok("t1")),
+            ("ask Robyn to call the bank", Ok("t2")),
+            ("send me the photos when they are done", Ok("t8")),
+            ("the build is finished now", Err("does not mention Robin")),
+            ("Robin should hear the tests pass", Err("Nobody wrote")),
+            ("tell Robin the weather", Err("Nobody wrote")),
+            ("tell Robin about the parcel", Err("Nobody wrote")),
+            ("please message Robin at once", Err("Nobody wrote")),
+            ("rename the photos folder", Err("Nobody wrote")),
+            ("end this to Rob", Err("Nobody wrote")),
+            ("Robin", Err("too short")),
+            ("", Err("only when a person asked")),
+        ] {
+            match (e.to_robin(quote), want) {
+                (Ok(got), Ok(id)) => assert_eq!(got.submission, id, "{quote}"),
+                (Err(got), Err(why)) => assert!(got.contains(why), "{quote}: {got}"),
+                (got, want) => panic!("{quote}: {got:?}, wanted {want:?}"),
+            }
+        }
+        let r = e.to_robin("send this to Robin").unwrap();
+        assert_eq!(r.shown, "Alex: \"send this to Robin\"");
+        // One request covers a few messages, not a stream of them.
+        for _ in 0..PER_REQUEST {
+            e.to_robin("send this to Robin").unwrap().spend();
+        }
+        let spent = e.to_robin("send this to Robin").unwrap_err();
+        assert!(spent.contains("already went out"), "{spent}");
+        // A short name has to be said exactly.
+        let said = words("open the file");
+        assert!(!names(&said, "Ada") && names(&words("tell Ada"), "Ada"));
+    }
+
+    #[test]
+    fn a_person_who_gets_only_what_was_asked_for_is_not_written_to_unasked() {
+        let e = env();
+        let now = helm_core::now_ms();
+        let dir = e.dir.path();
+        let paths = crate::people::telegram_paths(dir, "rob");
+        let policy = |asked_only| telegram::PolicyFile {
+            asked_only,
+            ..Default::default()
+        };
+        let go = |chat: &str, to: Option<&str>, quote: Option<&str>| {
+            notify::request_for_tests(&e.db, dir, chat, to, quote)
+                .map(|a| a.map(|a| Asked::shown(&a).to_owned()))
+        };
+        e.say(
+            "r1",
+            "r",
+            "typed",
+            "tidy the folder and message me when done",
+            now - 5,
+        );
+        // Off: their own chats write as before; somebody else's still needs the request.
+        telegram::save_policy(&paths.policy, policy(false)).unwrap();
+        assert_eq!(go("r", None, None), Ok(None));
+        assert!(go("a", Some("Robin"), None).is_err());
+        // To oneself by name is no message to someone else.
+        assert_eq!(go("a", Some("alex"), None), Ok(None));
+        // On: their own chats need it too.
+        telegram::save_policy(&paths.policy, policy(true)).unwrap();
+        assert!(go("r", None, None).is_err());
+        assert_eq!(
+            go("r", None, Some("message me when done")),
+            Ok(Some("Robin: \"message me when done\"".into()))
+        );
+        // A schedule of theirs is their request; a chat woken by another chat is not.
+        e.say("r2", "r", "schedule", "the morning list", now - 4);
+        assert!(go("r", None, None).unwrap().is_some());
+        e.say("r3", "r", "other_chat", "tell them it is finished", now - 3);
+        assert!(go("r", None, None).is_err());
+        // Their Telegram chat answers them, and does not write because something else woke it.
+        let tag = telegram::ActiveTag {
+            chat_id: "rt".into(),
+            started_at: now,
+            tokens_at_start: 0,
+            gate_tokens: 0,
+        };
+        telegram::save_tag(&paths.tag, Some(&tag)).unwrap();
+        e.say("r4", "rt", "telegram", "send me the picture", now - 2);
+        assert!(go("rt", None, None).unwrap().is_some());
+        e.say("r5", "rt", "app", "a batch to decide", now - 1);
+        assert!(go("rt", None, None).is_err());
+        // Nobody on the hub to send to.
+        e.db.write(|tx| {
+            tx.execute(
+                "UPDATE profiles SET hub_person_id = NULL WHERE id = 'rob'",
+                [],
+            )
+        })
+        .unwrap();
+        assert!(go("a", Some("Robin"), None)
+            .unwrap_err()
+            .contains("not linked"));
+    }
+}
