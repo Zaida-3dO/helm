@@ -568,6 +568,13 @@ export function remoteInboxRows(
   return out;
 }
 
+/** The Archived place's chats: the put-away ones of this PC (`mine`, as the profile on show sees
+ *  them) and of the other PCs, newest activity first. A chat this PC runs (`here`) is listed once,
+ *  as it is here, whatever another PC's copy says; `gone` were restored a moment ago. */
+export function archivedRows(mine: readonly SidebarRow[], others: readonly SidebarRow[], here: ReadonlySet<string>, gone: ReadonlySet<string>): SidebarRow[] {
+  return [...mine, ...others.filter((r) => !here.has(r.chatId))].filter((r) => r.archived && !gone.has(r.chatId)).sort((a, b) => b.lastActivityAt - a.lastActivityAt || (a.chatId < b.chatId ? -1 : 1));
+}
+
 /** How many chats [`remoteInboxRows`] lists: what the Flagged tile adds to this PC's count. */
 export function remoteInboxCount(
   rows: readonly Pick<SidebarRow, 'chatId' | 'archived' | 'stalled'>[],

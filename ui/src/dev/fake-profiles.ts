@@ -155,7 +155,7 @@ export function profilesFakeOps(): { prefixes: string[]; handler: FakeOpHandler 
         // Own and shared, as the host reads its column.
         adopt(ctx);
         const p = must(a.profileId);
-        const all = ((ctx.call('chat_list', {}) as { id: string }[]) ?? []).map((c) => c.id);
+        const all = ((ctx.call('chat_list', { archived: true }) as { id: string }[]) ?? []).map((c) => c.id);
         const home = profiles.find((x) => x.isHome)?.id;
         const owner = (id: string) => labels.get(id) ?? home;
         return { chatIds: all.filter((id) => owner(id) === p.id || shares.get(id)?.has(p.id)) };

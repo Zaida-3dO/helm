@@ -1085,7 +1085,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       }
       return c.chat;
     },
-    chat_list: () => [...chats.values()].map((c) => c.chat).filter((c) => !c.archived && !c.sideSourceId && !c.hostDeviceId).sort((x, y) => y.createdAt - x.createdAt),
+    chat_list: (a) => [...chats.values()].map((c) => c.chat).filter((c) => (a.archived === true || !c.archived) && !c.sideSourceId && !c.hostDeviceId).sort((x, y) => y.createdAt - x.createdAt),
     chat_get: (a) => {
       const c = find(a.chatId);
       return { chat: c.chat, thread: c.thread };

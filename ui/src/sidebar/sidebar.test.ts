@@ -7,7 +7,7 @@ import { SidebarData } from './data.ts';
 import { toast } from '../ui/toasts.ts';
 import { SidebarActions, type ActionDeps } from './actions.ts';
 import { UndoStack } from './undo.ts';
-import { buildList, chatAncestors, chatIndent, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, remoteInboxRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
+import { archivedRows, buildList, chatAncestors, chatIndent, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, remoteInboxRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
 import { loadMore, readBudget, type PageResult } from './paging.ts';
 import { age, foldStatus, needsYouLabel, rowStateLabel, rowStatusLabel, type FoldSignals } from './status.ts';
 import { layout, visibleRange } from './virtual.ts';
@@ -472,6 +472,36 @@ test('one click stops at the first page that starts with a chat not held', async
   assert.equal(r.productive, 1);
   assert.equal(r.complete, false);
   assert.equal(held.size, 1500);
+});
+
+test('the archived list: more of it after a restore skips no chat, and other PCs add theirs once', async () => {
+  const stored = ['a', 'b', 'c', 'd', 'e'].map((id, i) => row(id, 'p', { archived: true, lastActivityAt: 10 - i }));
+  let down = true;
+  const data = new SidebarData({
+    list: async () => [project('p')],
+    rows: async (ids: string[]) => stored.filter((r) => ids.includes(r.chatId)),
+    page: async (_view: string, cursor?: string) => {
+      if (down) throw new Error('the host is busy');
+      const all = stored.filter((r) => r.archived);
+      const at = Number(cursor ?? 0);
+      return { rows: all.slice(at, at + 2), nextCursor: at + 2 < all.length ? String(at + 2) : null };
+    },
+  } as unknown as ProjectOps);
+  const put = () => data.snapshot.rows.filter((r) => r.archived).map((r) => r.chatId).join('');
+  await data.moreFromTop('archived');
+  assert.deepEqual([data.snapshot.paging.archived.error, data.snapshot.paging.archived.complete], ['the host is busy', false], 'a failed read says so');
+  down = false;
+  await data.moreFromTop('archived');
+  assert.deepEqual([put(), data.snapshot.paging.archived.error], ['ab', null]);
+  stored[0] = { ...stored[0]!, archived: false, revision: 2 };
+  await data.refetch(['a']);
+  await data.moreFromTop('archived');
+  await data.moreFromTop('archived');
+  assert.deepEqual([put(), data.snapshot.paging.archived.complete], ['bcde', true]);
+
+  const others = [row('z', 'q', { archived: true, lastActivityAt: 9.5 }), row('a', 'p', { archived: true }), row('y', 'q', { archived: true, lastActivityAt: 1 })];
+  const here = new Set(data.snapshot.rows.map((r) => r.chatId));
+  assert.equal(archivedRows(data.snapshot.rows, others, here, new Set(['y'])).map((r) => r.chatId).join(''), 'zbcde');
 });
 
 test('one click stops after 10 productive pages', async () => {
