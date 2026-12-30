@@ -52,7 +52,8 @@ pub enum Scope {
     Speaker,
     /// Posts alerts for people's phones (`/alert`); never anything else.
     Alert,
-    /// The phone app: the voice line, the Remote page's call and the library's phone side.
+    /// The phone app: the voice line, the Remote page's call, the library's phone side and the
+    /// library pictures its person sees.
     Phone,
 }
 

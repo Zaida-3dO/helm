@@ -95,12 +95,13 @@ is read on every request, so a revoke takes effect at once.
 | `voice` | `/voice/*` and the library's phone side (status, album list, upload): a phone's voice line (below). It stands alone |
 | `speaker` | `/speaker/*` only: a room speaker's line (below). It stands alone |
 | `remote` | `POST /remote/api/call` only: the Remote page's calls (below). It stands alone |
+| `phone` | the phone app: what `voice` and `remote` reach, and the `original` and `preview` of the library items its person sees (below). It stands alone |
 
 A paired machine gets `memory:rw,relay,app,peer`. `/mcp` needs a memory or `app` scope, `/relay`
 needs `relay`, and a token with neither cannot reach what it has no scope for. A `voice` token
 reaches nothing but `/voice/*` and the library's phone routes, a `speaker` token nothing but
-`/speaker/*`, an `alert` token nothing but `/alert`, and a `remote` token nothing but the Remote
-page's call: `/mcp`, `/relay`, `/telegram/update` and the other scopes' routes answer them with 403. A new kind of
+`/speaker/*`, an `alert` token nothing but `/alert`, a `remote` token nothing but the Remote
+page's call, and a `phone` token nothing but what its row says: `/mcp`, `/relay`, `/telegram/update` and the other scopes' routes answer them with 403. A new kind of
 caller is a new scope in `src/auth.rs` that its route checks with `Client::has`.
 
 Tokens are held only as SHA-256 digests and compared in constant time. `GET /health` is the one
@@ -763,15 +764,18 @@ it away, and then every library route answers 404.
 | `DELETE /library/albums/{id}` | peer | take an album out; its items stay |
 | `POST /library/upload` | voice, peer | one file, raw, described by an `X-Library-Meta` header |
 | `GET /library/changes?since=&limit=` | peer | everything that changed since a number, in order |
-| `GET /library/items/{id}/original` | peer | the file as it was shared |
-| `GET /library/items/{id}/preview` | peer | the picture a machine draws as a thumbnail |
+| `GET /library/items/{id}/original` | phone, peer | the file as it was shared |
+| `GET /library/items/{id}/preview` | phone, peer | the picture a machine draws as a thumbnail |
 | `GET /library/items/{id}/readable` | peer | a copy every machine can open |
 | `PATCH /library/items/{id}` | peer | `{caption?, scope?, albums?: {add?, remove?}}` |
 | `DELETE /library/items/{id}` | peer | take an item out; it can come back for 7 days |
 | `POST /library/items/{id}/restore` | peer | bring a deleted item back |
 
 A phone (a `voice` token) reaches the status, the album list and an upload; everything else needs
-a `peer` token, which a paired machine gets. An upload describes itself with a base64url JSON
+a `peer` token, which a paired machine gets. The phone app (a `phone` token) also reads an item's
+`original` and `preview`, for the pictures shown in chats, when its own person sees the item by
+default: it is shared with everyone, or it is that person's own. Someone else's personal item and a
+deleted one answer 404, exactly like an item that does not exist. An upload describes itself with a base64url JSON
 `X-Library-Meta` header (`clientId`, `part` — `original`, `preview` or `readable` — `name`, and
 optionally `caption`, `album`, `albumName`, `scope`, `takenAt`, `sourceChat`, `sourceLabel`) and
 sends the file as the raw body with a `Content-Length`. The same `clientId` with the same bytes

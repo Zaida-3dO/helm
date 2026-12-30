@@ -47,7 +47,7 @@ pub const USAGE: &str = "  helm-hub person add <name> | person list
 
   Scopes: memory:ro, memory:rw, relay, app, peer, telegram, voice, speaker, remote, alert,
   phone (comma separated; telegram, voice, speaker, remote, alert and phone stand alone; phone is
-  the phone app's own, and does what voice and remote do).
+  the phone app's own: what voice and remote do, and the library pictures its person sees).
   Default for a machine: memory:rw,relay,app,peer. A person that does not exist yet is made.
   --acts-for takes people who exist, comma separated; a machine always acts for its own person.
   `client list` shows each acts-for with its source: admin (set here) or device (announced by

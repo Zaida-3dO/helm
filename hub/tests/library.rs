@@ -7,6 +7,7 @@
 
 use base64::{engine::general_purpose, Engine as _};
 use futures_util::StreamExt;
+use helm_hub::auth::{Scope, Scopes};
 use helm_hub::library::{Library, Limits, MAX_CONCURRENT_UPLOADS};
 use helm_hub::lines::Lines;
 use helm_hub::mcp::Options;
@@ -26,6 +27,8 @@ use tokio_tungstenite::tungstenite::Message;
 const PC: &str = "pc-token-0123456789abcdef";
 /// A phone's token: the `voice` scope.
 const PHONE: &str = "phone-token-0123456789abcde";
+/// The phone app's token, of the same person: the `phone` scope.
+const PHONE_APP: &str = "phone-app-token-0123456789a";
 /// A line token with no library scope at all: refused everywhere.
 const LINE: &str = "line-token-0123456789abcdef";
 /// A token that is not in the registry.
@@ -38,16 +41,25 @@ struct Hub {
     addr: String,
     /// The library this hub runs, held so a test can sweep it directly.
     lib: Option<Arc<Library>>,
+    /// The phone app's token of another person.
+    other_phone: String,
 }
 
 impl Hub {
-    /// A hub with the three tokens above. `None` switches the library off.
+    /// A hub with the four tokens above and another person's phone. `None` switches the library off.
     async fn start(limits: Option<Limits>) -> Hub {
-        let registry = Registry::from_legacy_spec(
-            &format!("pc:{PC}:relay+peer, phone:{PHONE}:voice, line:{LINE}:relay"),
+        let mut registry = Registry::from_legacy_spec(
+            &format!(
+                "pc:{PC}:relay+peer, phone:{PHONE}:voice, phone-app:{PHONE_APP}:phone, \
+                 line:{LINE}:relay"
+            ),
             "Sam",
         )
         .unwrap();
+        let other_phone = registry
+            .add_client("Kim", "phone", &Scopes::new([Scope::Phone]))
+            .unwrap()
+            .token;
         let registry = Arc::new(Mutex::new(registry));
         let (lines, _upstream) = Lines::new(registry.clone());
         let lines = Arc::new(lines);
@@ -72,7 +84,11 @@ impl Hub {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Hub { addr, lib }
+        Hub {
+            addr,
+            lib,
+            other_phone,
+        }
     }
 }
 
@@ -844,6 +860,102 @@ async fn the_sweep_takes_out_and_purges() {
         "the feed says the item is purged"
     );
     assert!(lib.item(&b_id).unwrap().unwrap().deleted_at.is_none());
+}
+
+#[tokio::test]
+async fn a_phone_app_reads_the_pictures_its_person_sees() {
+    let hub = Hub::start(Some(Limits {
+        max_item_bytes: 1024 * 1024,
+        quota_bytes: 1024 * 1024,
+        inbox_days: 0,
+    }))
+    .await;
+    // Sam's phone files a shared picture and a personal one, Kim's phone a personal one; the last
+    // is Sam's and deleted. Each has a preview.
+    let kim = hub.other_phone.clone();
+    let mut ids = Vec::new();
+    for (n, (token, scope)) in [
+        (PHONE_APP, "everyone"),
+        (PHONE_APP, "me"),
+        (kim.as_str(), "me"),
+        (PHONE_APP, "me"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut id = String::new();
+        for part in ["original", "preview"] {
+            let client = format!("upload-phone-{n}");
+            let meta = general_purpose::URL_SAFE.encode(
+                json!({"clientId": client, "part": part, "name": "photo.png", "scope": scope})
+                    .to_string(),
+            );
+            let png = png_bytes(n as u8);
+            let r = send(
+                &hub,
+                "POST",
+                "/library/upload",
+                Some(token),
+                Some(png.len()),
+                &[("x-library-meta", &meta), ("content-type", "image/png")],
+                &png,
+            )
+            .await;
+            assert!(matches!(r.status, 200 | 201), "{n} {part}: {}", r.status);
+            id = r.json()["item"]["id"].as_str().unwrap().to_owned();
+        }
+        ids.push(id);
+    }
+    let gone = format!("/library/items/{}", ids[3]);
+    let r = send(&hub, "DELETE", &gone, Some(PC), None, &[], &[]).await;
+    assert_eq!(r.status, 200);
+    ids.push("not-an-item-00".into());
+
+    let get = |id: &str, part: &str, token: &str| {
+        let (target, token) = (format!("/library/items/{id}/{part}"), token.to_owned());
+        let hub = &hub;
+        async move { send(hub, "GET", &target, Some(&token), None, &[], &[]).await }
+    };
+    let names = ["shared", "Sam's", "Kim's", "deleted", "not there"];
+    // (token, what it gets for each item)
+    for (who, token, want) in [
+        ("Sam's phone", PHONE_APP, [200, 200, 404, 404, 404]),
+        ("Kim's phone", &kim, [200, 404, 200, 404, 404]),
+        ("a computer", PC, [200, 200, 200, 200, 404]),
+        ("a voice token", PHONE, [403; 5]),
+        ("a line token", LINE, [403; 5]),
+    ] {
+        for part in ["original", "preview"] {
+            let missing = get("not-an-item-00", part, token).await;
+            for (n, id) in ids.iter().enumerate() {
+                let r = get(id, part, token).await;
+                assert_eq!(r.status, want[n], "{who}, {} {part}", names[n]);
+                match r.status {
+                    200 => assert_eq!(r.body, png_bytes(n as u8)),
+                    // Someone else's reads exactly like one that does not exist.
+                    404 => {
+                        let undated = |r: &Reply| -> Vec<String> {
+                            let dated = |l: &&str| !l.to_ascii_lowercase().starts_with("date:");
+                            r.head.lines().filter(dated).map(str::to_owned).collect()
+                        };
+                        assert_eq!(undated(&r), undated(&missing));
+                        assert_eq!(r.body, missing.body);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // The readable copy, the feed and every change stay with the computers.
+    let shared = format!("/library/items/{}", ids[0]);
+    for (method, target) in [
+        ("GET", format!("{shared}/readable")),
+        ("GET", "/library/changes?since=0".to_owned()),
+        ("DELETE", shared),
+    ] {
+        let r = send(&hub, method, &target, Some(PHONE_APP), None, &[], &[]).await;
+        assert_eq!(r.status, 403, "{method} {target}");
+    }
 }
 
 #[tokio::test]

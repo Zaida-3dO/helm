@@ -1716,6 +1716,14 @@ pub fn visible_by_default(scope: ItemScope, owner: i64, viewer: i64, named: bool
     }
 }
 
+/// Whether a phone of `viewer` may read this item's bytes: it is still in the library, and the
+/// person sees it by default. An item whose scope is not known is shown to nobody.
+pub fn readable_on_phone(row: &ItemRow, viewer: i64) -> bool {
+    row.deleted_at.is_none()
+        && ItemScope::parse(&row.scope)
+            .is_some_and(|scope| visible_by_default(scope, row.owner_person, viewer, false))
+}
+
 /// Whether an item has been promoted: in any album other than the built-in one. `in_inbox` is,
 /// for each album the item is live in, whether that album is the built-in one.
 pub fn is_promoted(in_inbox: &[bool]) -> bool {

@@ -4,10 +4,11 @@
 //! `PATCH`/`DELETE /library/albums/{id}`, `POST /library/upload`, `GET /library/changes`,
 //! `GET /library/items/{id}/original|/preview|/readable`, `PATCH`/`DELETE /library/items/{id}`
 //! and `POST /library/items/{id}/restore`. The phone (a `voice` token) reaches the status, the
-//! album list and an upload; every other route needs a token with the `peer` scope. The rules
-//! live in [`crate::library`]; this file reads requests, answers with the statuses the contract
-//! names, runs the database and file work on the blocking pool, and tells the machines on their
-//! lines when something changed.
+//! album list and an upload; the phone app (a `phone` token) also reads the `original` and the
+//! `preview` of the items its person sees; every other route needs a token with the `peer` scope.
+//! The rules live in [`crate::library`]; this file reads requests, answers with the statuses the
+//! contract names, runs the database and file work on the blocking pool, and tells the machines on
+//! their lines when something changed.
 //!
 //! Like the voice and speaker routes these are merged outside the hub's 4 MiB body limit: an
 //! upload is streamed to disk in chunks and never held whole in memory.
@@ -15,9 +16,10 @@
 use crate::auth::{Client, Scope};
 use crate::images;
 use crate::library::{
-    clamp_chars, clean_album_name, clean_name, AlbumOutcome, FinishUpload, ItemDeleteOutcome,
-    ItemRestoreOutcome, ItemRow, ItemScope, Library, Part, PatchOutcome, PreCheck, UploadOutcome,
-    MAX_CAPTION_CHARS, MAX_FEED_LIMIT, MAX_SHORT_FIELD_CHARS, MAX_TAKEN_AT_CHARS,
+    clamp_chars, clean_album_name, clean_name, readable_on_phone, AlbumOutcome, FinishUpload,
+    ItemDeleteOutcome, ItemRestoreOutcome, ItemRow, ItemScope, Library, Part, PatchOutcome,
+    PreCheck, UploadOutcome, MAX_CAPTION_CHARS, MAX_FEED_LIMIT, MAX_SHORT_FIELD_CHARS,
+    MAX_TAKEN_AT_CHARS,
 };
 use crate::mcp::{self, ActAsError};
 use crate::server::{client_of, refused, unauthorized, AppState};
@@ -77,6 +79,27 @@ fn gate(
     headers: &HeaderMap,
     pc_only: bool,
 ) -> Result<(Client, Arc<Library>), Box<Response>> {
+    let (scopes, why): (&[Scope], _) = if pc_only {
+        (
+            &[Scope::Peer],
+            "only a token with the peer scope may use this library route",
+        )
+    } else {
+        (
+            &[Scope::Voice, Scope::Peer],
+            "only a phone or a computer may use the library",
+        )
+    };
+    gate_any(state, headers, scopes, why)
+}
+
+/// [`gate`] for a route that any one of `scopes` opens; `why` is said to a token with none.
+fn gate_any(
+    state: &AppState,
+    headers: &HeaderMap,
+    scopes: &[Scope],
+    why: &str,
+) -> Result<(Client, Arc<Library>), Box<Response>> {
     let Some(client) = client_of(state, headers) else {
         return Err(Box::new(unauthorized()));
     };
@@ -86,20 +109,8 @@ fn gate(
             "The library is switched off on this hub.",
         )));
     };
-    let allowed = if pc_only {
-        client.has(Scope::Peer)
-    } else {
-        client.has(Scope::Voice) || client.has(Scope::Peer)
-    };
-    if !allowed {
-        return Err(Box::new(refused(
-            StatusCode::FORBIDDEN,
-            if pc_only {
-                "only a token with the peer scope may use this library route"
-            } else {
-                "only a phone or a computer may use the library"
-            },
-        )));
+    if !scopes.iter().any(|s| client.has(*s)) {
+        return Err(Box::new(refused(StatusCode::FORBIDDEN, why)));
     }
     Ok((client, lib))
 }
@@ -661,17 +672,30 @@ fn parse_range(value: &str) -> Option<u64> {
 }
 
 async fn send_bytes(state: Arc<AppState>, headers: HeaderMap, id: String, part: Part) -> Response {
-    let (_client, lib) = match gate(&state, &headers, true) {
+    let gated = match part {
+        Part::Readable => gate(&state, &headers, true),
+        Part::Original | Part::Preview => gate_any(
+            &state,
+            &headers,
+            &[Scope::Phone, Scope::Peer],
+            "only a computer or the phone app may read the library's files",
+        ),
+    };
+    let (client, lib) = match gated {
         Ok(g) => g,
         Err(r) => return *r,
     };
+    // A computer mirrors every row and applies the default view itself. A phone has no such view,
+    // so it is applied here, for the token's own person.
+    let viewer = (!client.has(Scope::Peer)).then_some(client.person_id);
     let lib2 = lib.clone();
     let found = match tokio::task::spawn_blocking(move || {
         let row = match lib2.item(&id) {
             Ok(Some(row)) => row,
             _ => return None,
         };
-        if row.purged {
+        // Not the phone's to see: answered like an item that does not exist.
+        if row.purged || viewer.is_some_and(|person| !readable_on_phone(&row, person)) {
             return None;
         }
         blob_of(&lib2, &row, part)
