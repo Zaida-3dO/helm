@@ -81,7 +81,7 @@ function useObjectUrl(view: FileView | null): string | null {
  * Whether the chat runs on another PC. Its files are read there, so "Show in File Explorer" would
  * act on the wrong PC; such a viewer offers "Save to this PC" instead.
  */
-function useRunsElsewhere(chatId: string | null): boolean {
+export function useRunsElsewhere(chatId: string | null): boolean {
   const shell = useShell();
   const kept = useSyncExternalStore(shell.store.subscribe, () => (chatId ? shell.store.view(chatId).chat : null));
   const [read, setRead] = useState<{ chatId: string; hostDeviceId: string } | null>(null);

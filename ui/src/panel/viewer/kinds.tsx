@@ -12,7 +12,7 @@ import { registerLinkRoute } from '../links.ts';
 import type { PanelTab } from '../model.ts';
 import { openInPanel, panelStore, registerPanelKind, registerPanelSlot } from '../registry.ts';
 import type { TabContext } from '../registry.ts';
-import { FileViewer } from './FileViewer.tsx';
+import { FileViewer, useRunsElsewhere } from './FileViewer.tsx';
 import type { Location } from './FileViewer.tsx';
 import { FilesTree } from './FilesTree.tsx';
 import { Button, useLayer } from '../../ui/index.ts';
@@ -155,11 +155,14 @@ function OpenInApp({ path, loaded }: { path: string; loaded: boolean }) {
 }
 
 /** Header action "Run page": an HTML file previews inertly; this opens it as a sealed page that runs its scripts. */
-function RunPage({ path }: { path: string }) {
+function RunPage({ path, chatId }: { path: string; chatId: string | null }) {
+  // A page runs from this PC's disk, so a file of a chat on another PC cannot.
+  const elsewhere = useRunsElsewhere(chatId);
   return (
     <Button
       data-testid="run-page"
-      title="Run this page with its scripts in a sealed frame"
+      disabled={elsewhere}
+      title={elsewhere ? 'This file is on the other PC, so it cannot run as a page here' : 'Run this page with its scripts in a sealed frame'}
       onClick={() => {
         if (!openPageTab(path)) panelStore.showNotice('The side panel has no room for another tab.');
       }}
@@ -179,7 +182,7 @@ registerPanelKind({
     const d = tab.data as FileTabData;
     return (
       <>
-        {d.currentKind === 'html' && <RunPage path={d.current ?? d.path} />}
+        {d.currentKind === 'html' && <RunPage path={d.current ?? d.path} chatId={tab.set === '' ? null : tab.set} />}
         <OpenInApp path={d.current ?? d.path} loaded={d.currentKind !== undefined} />
       </>
     );

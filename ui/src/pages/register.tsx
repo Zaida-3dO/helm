@@ -8,6 +8,7 @@ import { registerPanelKind, panelStore } from '../panel/registry.ts';
 import type { TabContext } from '../panel/registry.ts';
 import type { PanelTab } from '../panel/model.ts';
 import { basename } from '../panel/viewer/paths.ts';
+import { useRunsElsewhere } from '../panel/viewer/FileViewer.tsx';
 import { PageFrame } from './PageFrame.tsx';
 import { PAGE_KIND, validPagePath, validRemote } from './open.ts';
 import type { PageTabData } from './open.ts';
@@ -16,9 +17,11 @@ function PageTab({ tab, ctx }: { tab: PanelTab; ctx: TabContext }) {
   const data = tab.data as PageTabData;
   // Messages from an unlinked page go to the chat in view.
   const current = useSyncExternalStore(panelStore.subscribe, () => panelStore.current);
+  // A chat on another PC is not one this PC's pages can be opened for or pinned to.
+  const elsewhere = useRunsElsewhere(current);
   const api = panelStore.api;
   if (!api) return <div className="sp-empty">Helm is still starting. Try again in a moment.</div>;
-  return <PageFrame api={api} path={data.path} remote={data.remote} chatId={current} visible={ctx.visible} onTitle={ctx.setTitle} />;
+  return <PageFrame api={api} path={data.path} remote={data.remote} chatId={current} chatElsewhere={elsewhere} visible={ctx.visible} onTitle={ctx.setTitle} />;
 }
 
 registerPanelKind({

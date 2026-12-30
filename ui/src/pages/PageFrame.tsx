@@ -69,6 +69,8 @@ export interface PageFrameProps {
   remote?: PageRemote;
   /** The chat in view when the page was opened: where messages go if the page is not linked. */
   chatId: string | null;
+  /** That chat runs on another PC: page ops here do not name it. */
+  chatElsewhere?: boolean;
   /** The tab is shown. A page is not read before this is first true. */
   visible: boolean;
   onTitle?: (title: string) => void;
@@ -83,7 +85,7 @@ function words(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageFrameProps) {
+export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, onTitle }: PageFrameProps) {
   const ops = useMemo(() => pageOps(api), [api]);
   const [shown, setShown] = useState(visible);
   const [nonce, setNonce] = useState(0);
@@ -114,7 +116,12 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
   pinRef.current = pin;
   chatRef.current = chatId;
   sessionRef.current = session;
-  const canLinkHere = Boolean(!remote && pin && chatId && pin.chatId !== chatId);
+  // The chat this PC's page ops may name: not one that runs on another PC, which is not here to
+  // open for or link to. A page's messages still go to it.
+  const hereChat = chatElsewhere ? null : chatId;
+  const hereRef = useRef(hereChat);
+  hereRef.current = hereChat;
+  const canLinkHere = Boolean(!remote && pin && hereChat && pin.chatId !== hereChat);
   const relinkRef = useRef(canLinkHere);
   relinkRef.current = canLinkHere;
 
@@ -129,7 +136,7 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
     let opened: PageSession | null = null;
     setOpenError(null);
     setSession(null);
-    (remote ? ops.openRemote(remote.deviceUid, remote.pageId) : ops.open(path, chatRef.current))
+    (remote ? ops.openRemote(remote.deviceUid, remote.pageId) : ops.open(path, hereRef.current))
       .then((s) => {
         if (cancelled) {
           void ops.close(s.session).catch(() => undefined);
@@ -338,7 +345,7 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
     if (!session) return;
     const action = pin
       ? ops.unpin(pin.id).then(() => setPin(null))
-      : ops.pin(session.path, { chatId }).then((r) => setPin(r.page));
+      : ops.pin(session.path, { chatId: hereChat }).then((r) => setPin(r.page));
     // The network follows the pin, and the host fixes it when the session opens: end this open
     // so the new rule takes effect at once.
     action
