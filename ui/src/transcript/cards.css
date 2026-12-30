@@ -350,6 +350,10 @@ button.gc-thumb:hover {
   margin-bottom: 0;
   overflow-wrap: anywhere;
 }
+/* Its options are never pressable, so only the ones passed over fade. */
+.asked-question .ask-option[data-on] {
+  opacity: 1;
+}
 .asked-none {
   margin-top: var(--space-4);
   color: var(--secondary);
