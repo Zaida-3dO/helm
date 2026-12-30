@@ -30,6 +30,7 @@
 //! | [`knowledge_line`] | the household's knowledge files over the line: pull and push, the hub's people as profiles, and the sync loop |
 //! | [`index_line`] | the hub's search index over the line: requests and their answers, and the hub's questions to this PC |
 //! | [`devlink`] | the household's devices over the line: the device crate's frames up and down, and the service that answers other devices |
+//! | [`pc_ties`] | the chats that stay on this PC when chats move, because a channel's messages come here |
 //! | [`hub_http`] | plain http to the hub's library routes, with the line's own token |
 //!
 //! Wiring: [`register_services`] adds the line (its [`client::LineHandle`] and
@@ -111,6 +112,7 @@ pub mod knowledge_line;
 pub mod lean;
 pub mod notify;
 pub mod pair;
+pub mod pc_ties;
 pub mod people;
 mod phone;
 pub mod pref_rules;
@@ -213,6 +215,12 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // A frame naming a hub person is only this PC's business when a profile of theirs is
     // linked here (the home profile's person always is).
     if let Some(db) = services.get::<helm_core::db::Database>() {
+        services.insert(Arc::new(helm_chats::moving::Ties(Arc::new(
+            pc_ties::ChannelTies {
+                db: Arc::clone(&db),
+                profile_dir: profile.dir.clone(),
+            },
+        ))));
         client.restore_sharing(household::load(&db));
         let db_check = Arc::clone(&db);
         client.set_person_check(Arc::new(move |p: &str| {
