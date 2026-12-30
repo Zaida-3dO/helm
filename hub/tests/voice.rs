@@ -16,7 +16,9 @@ use helm_hub::server::{router, AppState};
 use helm_hub::store::Store;
 use helm_hub::stt::{Stt, SttConfig, SttHealed, SttHealth, STT_RETRY_AFTER};
 use helm_hub::telegram::now_ms;
-use helm_hub::voice::{VoiceBridge, VoiceConfig, AUDIO_BUDGET, BUSY, EXPIRED, STT_FAILED};
+use helm_hub::voice::{
+    VoiceBridge, VoiceConfig, AUDIO_BUDGET, BUSY, DICTATE_LIMIT, EXPIRED, STT_FAILED, STT_SLOW,
+};
 use helm_hub::wake::Wake;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -31,7 +33,7 @@ const TABLET: &str = "tablet-token-0123456789abcdefghi";
 const FORWARDER: &str = "forwarder-token-0123456789abcdef";
 const NOTES: &str = "notes-token-0123456789abcdefghij";
 const NOBODY: &str = "not-a-token-0123456789abcdefgh";
-/// The phone app's own token: the `phone` scope, which reaches the voice routes and nothing else.
+/// The phone app's own token: the `phone` scope, which reaches every voice route.
 const PHONE_APP: &str = "phone-app-token-0123456789abcdef";
 
 struct Opts {
@@ -47,6 +49,8 @@ struct Opts {
     stt_retry: Duration,
     /// When the speech server was last seen healthy (`None`: never probed).
     stt_seen_ok: Option<i64>,
+    /// How long a dictation may take (normally [`DICTATE_LIMIT`]).
+    dictate_limit: Duration,
 }
 
 impl Default for Opts {
@@ -60,6 +64,7 @@ impl Default for Opts {
             audio_budget: AUDIO_BUDGET,
             stt_retry: STT_RETRY_AFTER,
             stt_seen_ok: None,
+            dictate_limit: DICTATE_LIMIT,
         }
     }
 }
@@ -70,13 +75,16 @@ struct FakeStt {
     url: String,
     answer: Arc<Mutex<(u16, String)>>,
     uploads: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    /// How long it thinks before it answers.
+    delay: Arc<Mutex<Duration>>,
 }
 
 impl FakeStt {
     async fn start() -> FakeStt {
         let answer = Arc::new(Mutex::new((200u16, "Synthetic words.".to_owned())));
         let uploads = Arc::new(Mutex::new(Vec::new()));
-        let (a, u) = (answer.clone(), uploads.clone());
+        let delay = Arc::new(Mutex::new(Duration::ZERO));
+        let (a, u, d) = (answer.clone(), uploads.clone(), delay.clone());
         let app = axum::Router::new().route(
             "/v1/audio/transcriptions",
             axum::routing::post(move |headers: HeaderMap, body: Bytes| async move {
@@ -86,6 +94,8 @@ impl FakeStt {
                     .unwrap_or("")
                     .to_owned();
                 u.lock().unwrap().push((kind, body.to_vec()));
+                let wait = *d.lock().unwrap();
+                tokio::time::sleep(wait).await;
                 let (status, text) = a.lock().unwrap().clone();
                 (StatusCode::from_u16(status).unwrap(), text)
             }),
@@ -100,7 +110,22 @@ impl FakeStt {
             url,
             answer,
             uploads,
+            delay,
         }
+    }
+
+    fn thinks_for(&self, ms: u64) {
+        *self.delay.lock().unwrap() = Duration::from_millis(ms);
+    }
+
+    /// Which of `clips` each upload so far carried, in the order they came.
+    fn order(&self, clips: &[Vec<u8>]) -> Vec<Option<usize>> {
+        let uploads = self.uploads.lock().unwrap();
+        let carries = |body: &[u8], clip: &[u8]| body.windows(clip.len()).any(|w| w == clip);
+        uploads
+            .iter()
+            .map(|(_, body)| clips.iter().position(|clip| carries(body, clip)))
+            .collect()
     }
 
     fn says(&self, status: u16, text: &str) {
@@ -170,7 +195,8 @@ async fn start(o: Opts) -> Hub {
             },
         )
         .with_seq_base(o.seq_base)
-        .with_audio_budget(o.audio_budget);
+        .with_audio_budget(o.audio_budget)
+        .with_dictate_limit(o.dictate_limit);
         if o.stt {
             b = b
                 .with_stt(Arc::new(Stt::new(&SttConfig {
@@ -279,6 +305,26 @@ fn id(kind: &str, n: u32) -> String {
 async fn post_turn(hub: &Hub, turn: &str, extra: &str, ctype: &str, body: &[u8]) -> Reply {
     let target = format!("/voice/turn?turn={turn}&mode=conversation{extra}");
     http(hub, "POST", &target, Some(PHONE), ctype, body).await
+}
+
+/// `POST /voice/transcribe` as the phone app makes it.
+async fn dictate(hub: &Hub, ctype: &str, body: &[u8]) -> Reply {
+    let target = "/voice/transcribe";
+    http(hub, "POST", target, Some(PHONE_APP), ctype, body).await
+}
+
+/// A dictation sent whole by a phone that has not read its answer yet: dropping the socket is the
+/// phone hanging up.
+async fn dictate_and_hold(hub: &Hub, body: &[u8]) -> tokio::net::TcpStream {
+    let mut s = tokio::net::TcpStream::connect(&hub.addr).await.unwrap();
+    let head = format!(
+        "POST /voice/transcribe HTTP/1.1\r\nhost: hub\r\nauthorization: Bearer {PHONE_APP}\r\n\
+         content-type: audio/ogg\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body).await.unwrap();
+    s
 }
 
 /// An OGG file that says it is `seconds` long (the page position at 48 kHz).
@@ -429,7 +475,7 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
     let body_heard = br#"{"reports":[{"reply":"reply-0001","state":"all"}]}"#.to_vec();
     let body_es = br#"{"events":[{"id":"reply-0001","seen":true,"taps":["casa"]}]}"#.to_vec();
     // (method, target, content type, body, what a voice token gets)
-    let routes: [(&str, &str, &str, Vec<u8>, u16); 7] = [
+    let routes: [(&str, &str, &str, Vec<u8>, u16); 8] = [
         (
             "POST",
             "/voice/turn?turn=turn-0001&mode=chat",
@@ -437,6 +483,7 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
             typed("Synthetic hello."),
             202,
         ),
+        ("POST", "/voice/transcribe", "audio/ogg", ogg(2), 200),
         ("POST", "/voice/heard", "application/json", body_heard, 200),
         (
             "POST",
@@ -552,6 +599,8 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
         Some(404)
     );
     let r = post_turn(&off, "turn-0001", "", "application/json", &typed("hi")).await;
+    assert_eq!(r.status, 404);
+    let r = dictate(&off, "audio/ogg", &ogg(2)).await;
     assert_eq!(r.status, 404);
     let r = http(
         &off,
@@ -798,6 +847,206 @@ async fn a_turn_is_accepted_or_refused_with_the_statuses_of_the_protocol() {
     assert_eq!(second, 202, "the first recording gave its share back");
     let r = post_turn(&tight, "turn-0110", "", "application/json", &typed("hi")).await;
     assert_eq!(r.status, 202, "typed turns never count");
+}
+
+#[tokio::test]
+async fn a_dictation_gives_its_words_back_and_helm_hears_nothing() {
+    let hub = start(Opts {
+        stt_retry: Duration::from_millis(1),
+        ..Opts::default()
+    })
+    .await;
+    let mut helm = pc(&hub).await;
+    let (mut live, _) = phone(&hub, PHONE_APP, 0, true).await;
+    let too_long = json!({"error": "That recording is too long."});
+    let failed = json!({ "error": STT_FAILED });
+    // (name, what the speech server answers, content type, body, status, the whole answer)
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(&str, (u16, &str), &str, Vec<u8>, u16, Value)> = vec![
+        (
+            "words, trimmed",
+            (200, " Synthetic words.\n"),
+            "audio/ogg; codecs=opus",
+            ogg(119),
+            200,
+            json!({"ok": true, "text": "Synthetic words."}),
+        ),
+        (
+            "a WAV",
+            (200, "Synthetic words."),
+            "audio/wav",
+            wav(3200),
+            200,
+            json!({"ok": true, "text": "Synthetic words."}),
+        ),
+        (
+            "silence",
+            (200, ""),
+            "audio/ogg",
+            ogg(2),
+            200,
+            json!({"ok": true, "text": ""}),
+        ),
+        (
+            "a speech server that is down",
+            (503, ""),
+            "audio/ogg",
+            ogg(2),
+            503,
+            failed.clone(),
+        ),
+        (
+            "a speech server that fails",
+            (500, "broken"),
+            "audio/ogg",
+            ogg(2),
+            503,
+            failed,
+        ),
+        (
+            "typed text",
+            (200, "x"),
+            "application/json",
+            typed("hi"),
+            415,
+            json!({"error": "Send audio/ogg or audio/wav."}),
+        ),
+        (
+            "an empty recording",
+            (200, "x"),
+            "audio/ogg",
+            vec![],
+            400,
+            json!({"error": "That recording is empty."}),
+        ),
+        (
+            "131 seconds of audio",
+            (200, "x"),
+            "audio/ogg",
+            ogg(131),
+            413,
+            too_long.clone(),
+        ),
+        (
+            "a body over 8 MiB",
+            (200, "x"),
+            "audio/ogg",
+            vec![0u8; 8 * 1024 * 1024 + 1024],
+            413,
+            too_long,
+        ),
+    ];
+    for (name, (code, says), ctype, body, status, want) in rows {
+        hub.stt.says(code, says);
+        let r = dictate(&hub, ctype, &body).await;
+        assert_eq!((r.status, r.body), (status, want), "{name}");
+    }
+    // Three were heard and two failed (the 503 was tried twice); the refused ones never left.
+    assert_eq!(hub.stt.count(), 6);
+    assert!(hub.stt.upload(1).1.contains("filename=\"turn.wav\""));
+    // None of it was a turn: Helm and the phone's live socket heard nothing.
+    for ws in [&mut helm, &mut live] {
+        let heard = frames(&drain(ws, 300).await);
+        let about = |f: &&Value| f["type"] == "voice" || f["type"] == "turn";
+        assert_eq!(heard.iter().find(about), None);
+    }
+
+    let bare = start(Opts {
+        stt: false,
+        ..Opts::default()
+    })
+    .await;
+    let r = dictate(&bare, "audio/ogg", &ogg(2)).await;
+    assert_eq!(r.status, 503);
+    assert_eq!(r.body["error"], "Speech-to-text isn't set up on the hub.");
+}
+
+#[tokio::test]
+async fn a_dictation_shares_the_budget_and_the_queue_with_spoken_turns() {
+    // Over the budget it is refused at once; a phone that hangs up gives its share back while the
+    // server is still busy with what it sent.
+    let hub = start(Opts {
+        audio_budget: 50,
+        ..Opts::default()
+    })
+    .await;
+    let r = dictate(&hub, "audio/wav", &wav(3200)).await;
+    assert_eq!((r.status, r.body["error"].as_str()), (429, Some(BUSY)));
+    hub.stt.thinks_for(2_000);
+    let clips = [ogg(2), ogg(3)];
+    let gone = dictate_and_hold(&hub, &clips[0]).await;
+    uploads_reach(&hub, 1).await;
+    let since = std::time::Instant::now();
+    let r = dictate(&hub, "audio/ogg", &clips[1]).await;
+    assert_eq!(r.status, 429, "the first one holds its share");
+    drop(gone);
+    within_2s("the share to come back", || {
+        hub.bridge().reserve_audio(50).is_some()
+    })
+    .await;
+    assert!(
+        since.elapsed() < Duration::from_millis(1_500),
+        "it came back before the server was done"
+    );
+    // The next one still waits until the server is done with the abandoned one.
+    hub.stt.thinks_for(0);
+    let r = dictate(&hub, "audio/ogg", &clips[1]).await;
+    assert_eq!(r.status, 200);
+    assert!(
+        since.elapsed() > Duration::from_millis(1_500),
+        "one recording at a time"
+    );
+    assert_eq!(hub.stt.order(&clips), [Some(0), Some(1)]);
+
+    // One queue, first come first served, turns and dictations alike; one whose phone hangs up
+    // while it waits never reaches the server.
+    let hub = start(Opts::default()).await;
+    hub.stt.thinks_for(600);
+    let clips = [ogg(2), ogg(3), ogg(4), ogg(5)];
+    let r = post_turn(&hub, "turn-0301", "", "audio/ogg", &clips[0]).await;
+    assert_eq!(r.status, 202);
+    uploads_reach(&hub, 1).await;
+    let gone = dictate_and_hold(&hub, &clips[1]).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (dictated, turned) = tokio::join!(dictate(&hub, "audio/ogg", &clips[2]), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(gone);
+        post_turn(&hub, "turn-0302", "", "audio/ogg", &clips[3]).await
+    });
+    assert_eq!((dictated.status, turned.status), (200, 202));
+    uploads_reach(&hub, 3).await;
+    assert_eq!(hub.stt.order(&clips), [Some(0), Some(2), Some(3)]);
+}
+
+#[tokio::test]
+async fn a_dictation_that_takes_too_long_ends_at_its_limit() {
+    let hub = start(Opts {
+        dictate_limit: Duration::from_millis(400),
+        ..Opts::default()
+    })
+    .await;
+    hub.stt.thinks_for(5_000);
+    let since = std::time::Instant::now();
+    let r = dictate(&hub, "audio/ogg", &ogg(2)).await;
+    assert_eq!((r.status, r.body), (504, json!({ "error": STT_SLOW })));
+    // The call to the server ended with it, so what comes next does not wait for the server.
+    hub.stt.thinks_for(0);
+    within_2s("the place to be free", || {
+        hub.bridge().reserve_audio(AUDIO_BUDGET).is_some()
+    })
+    .await;
+    let r = post_turn(&hub, "turn-0401", "", "audio/ogg", &ogg(3)).await;
+    assert_eq!(r.status, 202);
+    uploads_reach(&hub, 2).await;
+    assert!(since.elapsed() < Duration::from_secs(4), "it was let go");
+
+    // The wait for its place counts too: behind a long turn it is told in time.
+    hub.stt.thinks_for(1_500);
+    let r = post_turn(&hub, "turn-0402", "", "audio/ogg", &ogg(4)).await;
+    assert_eq!(r.status, 202);
+    uploads_reach(&hub, 3).await;
+    assert_eq!(dictate(&hub, "audio/ogg", &ogg(5)).await.status, 504);
+    assert_eq!(hub.stt.count(), 3, "it never reached the server");
 }
 
 #[tokio::test]
@@ -1306,7 +1555,7 @@ async fn turns_wait_while_helm_is_offline_and_a_turn_helm_never_takes_expires() 
     let status = http(&hub, "GET", "/voice/status", Some(PHONE), "", &[]).await;
     assert_eq!(
         status.body,
-        json!({"ok": true, "helm": "offline", "version": 1, "urgency": true, "stt": true, "pc": pc_unknown()})
+        json!({"ok": true, "helm": "offline", "version": 1, "urgency": true, "transcribe": true, "stt": true, "pc": pc_unknown()})
     );
 }
 
@@ -1576,7 +1825,7 @@ async fn status_fresh_and_heard_reports() {
     let get = |target: &'static str| http(&hub, "GET", target, Some(PHONE), "", &[]);
     assert_eq!(
         get("/voice/status").await.body,
-        json!({"ok": true, "helm": "offline", "version": 1, "urgency": true, "stt": true, "pc": pc_unknown()})
+        json!({"ok": true, "helm": "offline", "version": 1, "urgency": true, "transcribe": true, "stt": true, "pc": pc_unknown()})
     );
     let fresh = http(&hub, "POST", "/voice/fresh", Some(PHONE), "", &[]).await;
     assert_eq!(

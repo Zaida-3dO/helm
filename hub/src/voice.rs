@@ -18,6 +18,9 @@
 //!   turn goes down the person's best relay line as a `voice` frame and is sent again every
 //!   [`RESEND_AFTER_MS`] (or at once on a new connection) until Helm sends `voice_ack`. A turn Helm
 //!   has not taken within the queue time expires. At most `queue_max` turns wait at once.
+//! - **Dictation** (phone to phone). A recording whose words go straight back to the phone
+//!   ([`VoiceBridge::dictate`]): no turn, nothing for Helm, nothing kept. It takes its place among
+//!   the spoken turns in the one queue for the speech-to-text server, first come, first served.
 //! - **Outbox** (Helm to phone). Replies, news and the final states of turns get the next `seq`
 //!   and wait there until the phone acks a `seq` (cumulative) or they outlive the outbox time,
 //!   whichever is first. A reconnecting phone is sent everything above the `lastSeq` it names. An
@@ -49,7 +52,9 @@ use crate::heal::{HELD_AUDIO_MAX, HELD_COUNT_MAX, HELD_MAX_MS, HELD_RETRY_MS, VO
 use crate::lines::{Lines, PersonUpstream};
 use crate::registry::VoiceAiRow;
 use crate::relay::{Channel, Line, Upstream};
-use crate::stt::{retry_transcribing, SttHealed, SttHealth, Transcribe, STT_RETRY_AFTER};
+use crate::stt::{
+    retry_transcribing, SttError, SttFailure, SttHealed, SttHealth, Transcribe, STT_RETRY_AFTER,
+};
 use crate::telegram::now_ms;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -57,6 +62,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 /// The voice protocol version.
 pub const VERSION: u64 = 1;
@@ -124,6 +131,14 @@ pub const AI_BAD_EFFORT: &str = "The effort must be low, medium, high, xhigh or 
 /// What the phone is told when the speech-to-text server fails; the reason goes to the log only.
 pub const STT_FAILED: &str = "The speech-to-text server didn't answer.";
 pub const STT_OFF: &str = "Speech-to-text isn't set up on the hub.";
+/// What a phone is told when its dictation was not transcribed within [`DICTATE_LIMIT`].
+pub const STT_SLOW: &str = "Speech-to-text is taking too long; try again in a moment.";
+/// How long a dictation may take once its recording is in, the wait for its place included.
+/// Someone is holding the phone, and a cold speech model needs time to load. A reverse proxy
+/// commonly gives up on a silent request after 60 s and answers with a page of its own, so this
+/// stays under that and the phone gets the hub's own sentence. It is also below the shortest
+/// time the hub's setting can give the server (a minute).
+pub const DICTATE_LIMIT: Duration = Duration::from_secs(50);
 /// What a recording is told when the hub already holds [`AUDIO_BUDGET`] of them.
 pub const BUSY: &str = "The hub is busy; try again in a moment.";
 /// What a turn is told when too many turns wait.
@@ -1528,6 +1543,15 @@ impl Person {
     }
 }
 
+/// Why a dictation has no words to give back, in words for the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictateError {
+    /// No speech-to-text server, or one that failed.
+    Unavailable(String),
+    /// It took longer than [`DICTATE_LIMIT`], or than the server may take.
+    TooSlow,
+}
+
 /// A share of the hub's recording budget ([`VoiceBridge::reserve_audio`]), given back on drop.
 pub struct AudioPermit {
     held: Arc<AtomicUsize>,
@@ -1569,6 +1593,17 @@ impl Drop for AudioPermit {
     }
 }
 
+/// What is asked of the speech-to-text server for one recording.
+#[derive(Clone, Copy)]
+enum Ask {
+    /// The words, in the server's own time.
+    Text,
+    /// The words with the time of each.
+    Timed,
+    /// The words, by this moment.
+    Before(Instant),
+}
+
 /// The voice line of the whole hub: one [`Person`]'s state per person with a phone or a Helm.
 pub struct VoiceBridge {
     lines: Arc<Lines>,
@@ -1579,8 +1614,11 @@ pub struct VoiceBridge {
     /// A failing transcription is tried once more after this (normally [`STT_RETRY_AFTER`]).
     stt_retry_after: Duration,
     /// One recording is transcribed at a time, so the container holds one clip at once and a long
-    /// recording never blocks Telegram's own transcriptions.
-    stt_gate: tokio::sync::Semaphore,
+    /// recording never blocks Telegram's own transcriptions. Spoken turns and dictations wait here
+    /// in the order they came.
+    stt_gate: Arc<Semaphore>,
+    /// How long a dictation may take (normally [`DICTATE_LIMIT`]).
+    dictate_limit: Duration,
     people: Mutex<HashMap<i64, Person>>,
     live_gen: AtomicU64,
     /// Bytes of recordings held until they are transcribed, for the whole hub.
@@ -1604,7 +1642,8 @@ impl VoiceBridge {
             stt: None,
             stt_health: None,
             stt_retry_after: STT_RETRY_AFTER,
-            stt_gate: tokio::sync::Semaphore::new(1),
+            stt_gate: Arc::new(Semaphore::new(1)),
+            dictate_limit: DICTATE_LIMIT,
             people: Mutex::new(HashMap::new()),
             live_gen: AtomicU64::new(0),
             seq_base: u64::try_from(now_ms()).unwrap_or(0),
@@ -1664,6 +1703,12 @@ impl VoiceBridge {
     /// Retry a failing transcription after `wait` (instead of [`STT_RETRY_AFTER`]).
     pub fn with_stt_retry(mut self, wait: Duration) -> Self {
         self.stt_retry_after = wait;
+        self
+    }
+
+    /// Give a dictation this long (instead of [`DICTATE_LIMIT`]).
+    pub fn with_dictate_limit(mut self, limit: Duration) -> Self {
+        self.dictate_limit = limit;
         self
     }
 
@@ -1917,7 +1962,7 @@ impl VoiceBridge {
             self.heard(person, turn, Transcript::Failed(STT_OFF.into()), now_ms());
             return;
         };
-        let Ok(_permit) = self.stt_gate.acquire().await else {
+        let Ok(place) = self.stt_gate.clone().acquire_owned().await else {
             return;
         };
         let waiting = {
@@ -1931,21 +1976,8 @@ impl VoiceBridge {
         let Some(timed) = waiting else {
             return;
         };
-        let name = if mime.contains("wav") {
-            "turn.wav"
-        } else {
-            "turn.ogg"
-        };
-        let result = match retry_transcribing(stt.endpoint(), self.stt_retry_after, || {
-            if timed {
-                stt.transcribe_timed(audio.clone(), name, mime)
-            } else {
-                let text = stt.transcribe(audio.clone(), name, mime);
-                Box::pin(async move { text.await.map(|t| (t, None)) })
-            }
-        })
-        .await
-        {
+        let kind = if timed { Ask::Timed } else { Ask::Text };
+        let result = match self.ask_stt(&stt, place, &audio, mime, kind).await {
             Ok((text, Some(speech))) => Transcript::Timed(text, speech),
             Ok((text, None)) => Transcript::Text(text),
             Err(why) => {
@@ -1973,6 +2005,85 @@ impl VoiceBridge {
             }
         };
         self.heard(person, turn, result, now_ms());
+    }
+
+    /// Send a recording to the speech-to-text server, once more when the trouble looks passing.
+    /// `place` is its place in the queue. Each call keeps the place until it ends, even when
+    /// the caller stops waiting: a call cannot be broken off, and the next recording must not
+    /// reach the server while it still works on this one.
+    async fn ask_stt(
+        &self,
+        stt: &Arc<dyn Transcribe>,
+        place: OwnedSemaphorePermit,
+        audio: &[u8],
+        mime: &str,
+        ask: Ask,
+    ) -> Result<(String, Option<Value>), SttError> {
+        let place = Arc::new(place);
+        let name = if mime.contains("wav") {
+            "turn.wav"
+        } else {
+            "turn.ogg"
+        };
+        retry_transcribing(stt.endpoint(), self.stt_retry_after, || {
+            let (stt, place) = (stt.clone(), place.clone());
+            let (audio, mime) = (audio.to_vec(), mime.to_owned());
+            let call = tokio::spawn(async move {
+                let _place = place;
+                match ask {
+                    Ask::Timed => stt.transcribe_timed(audio, name, &mime).await,
+                    Ask::Text => Ok((stt.transcribe(audio, name, &mime).await?, None)),
+                    Ask::Before(end) => {
+                        let left = end
+                            .saturating_duration_since(Instant::now())
+                            .max(Duration::from_millis(1));
+                        let text = stt.transcribe_within(audio, name, &mime, left).await?;
+                        Ok((text, None))
+                    }
+                }
+            });
+            async move {
+                call.await.unwrap_or_else(|e| {
+                    Err(SttError::plain(format!("the call did not finish: {e}")))
+                })
+            }
+        })
+        .await
+    }
+
+    /// The words of a recording, for the phone that sent it and for nobody else: no turn is made,
+    /// Helm hears nothing and nothing is kept or logged. Silence is an empty text. It waits its
+    /// turn behind the recordings that came before it and has [`DICTATE_LIMIT`] in all. Dropping
+    /// the future gives its place up at once while it waits; once the server has the recording,
+    /// the place is free when that call ends, at the latest at the limit.
+    pub async fn dictate(&self, audio: &[u8], mime: &str) -> Result<String, DictateError> {
+        let Some(stt) = self.stt.clone() else {
+            return Err(DictateError::Unavailable(STT_OFF.into()));
+        };
+        let end = Instant::now() + self.dictate_limit;
+        let work = async {
+            let place = self
+                .stt_gate
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| SttError::plain(e.to_string()))?;
+            self.ask_stt(&stt, place, audio, mime, Ask::Before(end))
+                .await
+        };
+        let why = match tokio::time::timeout_at(end, work).await {
+            Ok(Ok((text, _))) => return Ok(clamp(text.trim(), MAX_TEXT_CHARS)),
+            Ok(Err(e)) => e,
+            Err(_) => return Err(DictateError::TooSlow),
+        };
+        match why.kind {
+            SttFailure::NoText => Ok(String::new()),
+            SttFailure::ReadTimeout => Err(DictateError::TooSlow),
+            _ => {
+                eprintln!("voice: transcription failed: {why}");
+                Err(DictateError::Unavailable(self.stt_failed_text()))
+            }
+        }
     }
 
     /// Set the recording aside for [`VoiceBridge::stt_back`]. False: the bridge already holds as

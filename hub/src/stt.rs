@@ -72,6 +72,8 @@ pub enum SttFailure {
     Status(u16),
     /// The connection was open but no answer came in time.
     ReadTimeout,
+    /// The server answered well, with no words in it: it heard nothing.
+    NoText,
     /// Anything else.
     Other,
 }
@@ -548,6 +550,18 @@ pub trait Transcribe: Send + Sync {
         name: &'a str,
         mime: &'a str,
     ) -> SttFuture<'a, String>;
+    /// [`Transcribe::transcribe`] for someone who waits for the words: the call itself ends after
+    /// `limit` (or the server's own time to answer, when that is shorter), so one nobody waits for
+    /// any more does not run on. A transcriber with no clock of its own ignores the limit.
+    fn transcribe_within<'a>(
+        &'a self,
+        audio: Vec<u8>,
+        name: &'a str,
+        mime: &'a str,
+        _limit: Duration,
+    ) -> SttFuture<'a, String> {
+        self.transcribe(audio, name, mime)
+    }
     /// The transcript with the server's detailed answer beside it (OpenAI's `verbose_json`: the
     /// time of each word, or of each sentence), or `None` from a server that gives no times.
     fn transcribe_timed<'a>(
@@ -763,20 +777,25 @@ fn stt_reply(status: u16, body: &str) -> Result<String, SttError> {
         }
     }
     match body {
-        "" => Err(SttError::plain(format!("{server} returned no text"))),
+        "" => Err(SttError {
+            kind: SttFailure::NoText,
+            why: format!("{server} returned no text"),
+        }),
         b => Ok(b.to_owned()),
     }
 }
 
 impl Stt {
     /// One request to the server, with these fields beside the model, the language and the file.
-    /// Answers its status and its body.
+    /// It may take `limit` in all, never more than the configured time. Answers its status and its
+    /// body.
     fn ask(
         &self,
         audio: &[u8],
         name: &str,
         mime: &str,
         fields: &[(&str, &str)],
+        limit: Duration,
     ) -> SttFuture<'static, (u16, String)> {
         let boundary = format!("helm-hub-{}", uuid::Uuid::new_v4().simple());
         let mut all = vec![
@@ -790,13 +809,19 @@ impl Stt {
             self.cfg.url.clone(),
             self.headers.clone(),
         );
-        let minutes = self.cfg.timeout.as_secs().div_ceil(60);
+        let limit = limit.min(self.cfg.timeout);
+        let minutes = limit.as_secs().div_ceil(60);
         Box::pin(blocking_typed(
             move || {
-                let mut req = agent.post(&url).header(
-                    "Content-Type",
-                    format!("multipart/form-data; boundary={boundary}"),
-                );
+                let mut req = agent
+                    .post(&url)
+                    .config()
+                    .timeout_global(Some(limit))
+                    .build()
+                    .header(
+                        "Content-Type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    );
                 for (k, v) in &headers {
                     req = req.header(*k, v.as_str());
                 }
@@ -828,7 +853,17 @@ impl Transcribe for Stt {
         name: &'a str,
         mime: &'a str,
     ) -> SttFuture<'a, String> {
-        let asked = self.ask(&audio, name, mime, &[("response_format", "text")]);
+        self.transcribe_within(audio, name, mime, self.cfg.timeout)
+    }
+
+    fn transcribe_within<'a>(
+        &'a self,
+        audio: Vec<u8>,
+        name: &'a str,
+        mime: &'a str,
+        limit: Duration,
+    ) -> SttFuture<'a, String> {
+        let asked = self.ask(&audio, name, mime, &[("response_format", "text")], limit);
         Box::pin(async move {
             let (status, body) = asked.await?;
             stt_reply(status, &body)
@@ -850,6 +885,7 @@ impl Transcribe for Stt {
                 ("timestamp_granularities[]", "word"),
                 ("timestamp_granularities[]", "segment"),
             ],
+            self.cfg.timeout,
         );
         Box::pin(async move {
             let (status, body) = asked.await?;

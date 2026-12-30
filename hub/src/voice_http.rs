@@ -1,7 +1,8 @@
 //! The phone's side of the voice line: the HTTP routes and the live socket.
 //!
-//! `POST /voice/turn`, `POST /voice/heard`, `POST /voice/es`, `GET /voice/status`,
-//! `POST /voice/fresh`, `POST /voice/pc`, `GET`/`PUT /voice/ai` and the WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
+//! `POST /voice/turn`, `POST /voice/transcribe`, `POST /voice/heard`, `POST /voice/es`,
+//! `GET /voice/status`, `POST /voice/fresh`, `POST /voice/pc`, `GET`/`PUT /voice/ai` and the
+//! WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
 //! token's person. The state and the rules live in `voice.rs` ([`VoiceBridge`]); this file reads
 //! requests, answers with the statuses the protocol names, and runs the socket loop (the hello,
 //! the pings and the silence timeout). The protocol is described in `hub/README.md` (The voice
@@ -13,8 +14,8 @@ use crate::relay::Channel;
 use crate::server::{client_of, refused, unauthorized, AppState, REVALIDATE_EVERY};
 use crate::telegram::now_ms;
 use crate::voice::{
-    self, AiRefused, AiView, Begin, EsPost, Hello, Mode, NewTurn, Out, PhoneFrame, Reject, Report,
-    VoiceBridge,
+    self, AiRefused, AiView, AudioPermit, Begin, DictateError, EsPost, Hello, Mode, NewTurn, Out,
+    PhoneFrame, Reject, Report, VoiceBridge,
 };
 use axum::body::{Body, HttpBody};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -27,7 +28,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A recording: the hub's global 4 MiB limit is lifted for this route only.
+/// A recording: the hub's global 4 MiB limit is lifted for the two routes that take one.
 pub const MAX_TURN_BODY: usize = 8 * 1024 * 1024;
 /// A typed turn is at most 8000 characters; 4 bytes each plus the JSON around them fits.
 pub const MAX_TYPED_BODY: usize = 64 * 1024;
@@ -58,6 +59,7 @@ pub const LIVE_SILENCE: Duration = Duration::from_secs(90);
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/voice/turn", post(post_turn))
+        .route("/voice/transcribe", post(post_transcribe))
         .route("/voice/heard", post(post_heard))
         .route("/voice/es", post(post_es))
         .route("/voice/status", get(get_status))
@@ -154,6 +156,62 @@ fn too_long() -> Response {
     refused(StatusCode::PAYLOAD_TOO_LARGE, "That recording is too long.")
 }
 
+/// The type a body says it is, without its parameters.
+fn content_type(headers: &HeaderMap) -> String {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// The recording type `content_type` names, or `None` when it is not one the hub takes.
+fn recording_type(content_type: &str) -> Option<&'static str> {
+    ["audio/ogg", "audio/wav"]
+        .into_iter()
+        .find(|t| *t == content_type)
+}
+
+/// A recording and its share of the hub's budget, or the answer to refuse it with. The share is
+/// taken before the body is read (as much as it says it is, or the whole limit when it does not
+/// say) and is given back when the permit drops, so keep it until the recording is transcribed.
+async fn read_recording(
+    bridge: &VoiceBridge,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<(Vec<u8>, AudioPermit), Box<Response>> {
+    if !bridge.has_stt() {
+        return Err(Box::new(refused(
+            StatusCode::SERVICE_UNAVAILABLE,
+            voice::STT_OFF,
+        )));
+    }
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(MAX_TURN_BODY, |n| n.min(MAX_TURN_BODY));
+    let Some(mut permit) = bridge.reserve_audio(declared) else {
+        return Err(Box::new(busy()));
+    };
+    let bytes = match read_capped(body, MAX_TURN_BODY).await {
+        Ok(b) => b,
+        Err(ReadError::TooBig) => return Err(Box::new(too_long())),
+        Err(ReadError::Broken) => return Err(Box::new(bad_request("The upload was cut off."))),
+    };
+    if !permit.resize(bytes.len()) {
+        return Err(Box::new(busy()));
+    }
+    if bytes.is_empty() {
+        return Err(Box::new(bad_request("That recording is empty.")));
+    }
+    if voice::audio_seconds(&bytes).is_some_and(|s| s > voice::MAX_AUDIO_SECONDS) {
+        return Err(Box::new(too_long()));
+    }
+    Ok((bytes, permit))
+}
+
 /// `POST /voice/turn?turn=<id>&mode=conversation|chat[&continues=<id>][&urgency=quick|deep]`:
 /// a new turn, as audio (`audio/ogg` or `audio/wav`) or as typed text (`application/json`,
 /// `{"text": "..."}`).
@@ -180,70 +238,26 @@ async fn post_turn(State(state): State<Arc<AppState>>, req: Request) -> Response
         Some(u @ ("quick" | "deep")) => Some(u.to_owned()),
         Some(_) => return bad_request("The urgency must be quick or deep."),
     };
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_default();
+    let content_type = content_type(&parts.headers);
     // `Some(type)` for a recording, `None` for a typed turn.
-    let audio_type = match content_type.as_str() {
-        "audio/ogg" => Some("audio/ogg"),
-        "audio/wav" => Some("audio/wav"),
-        "application/json" => None,
-        _ => {
-            return refused(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send audio/ogg, audio/wav or JSON.",
-            )
-        }
-    };
-    if audio_type.is_some() && !bridge.has_stt() {
-        return refused(StatusCode::SERVICE_UNAVAILABLE, voice::STT_OFF);
+    let audio_type = recording_type(&content_type);
+    if audio_type.is_none() && content_type != "application/json" {
+        return refused(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send audio/ogg, audio/wav or JSON.",
+        );
     }
-
-    let limit = if audio_type.is_some() {
-        MAX_TURN_BODY
+    let (text, recording) = if let Some(mime) = audio_type {
+        match read_recording(&bridge, &parts.headers, body).await {
+            Ok((audio, permit)) => (None, Some((audio, permit, mime))),
+            Err(refusal) => return *refusal,
+        }
     } else {
-        MAX_TYPED_BODY
-    };
-    // A recording takes its share of the hub's budget before it is read (as much as it says it
-    // is, or the whole limit when it does not say), and keeps it until it is transcribed.
-    let mut permit = None;
-    if audio_type.is_some() {
-        let declared = parts
-            .headers
-            .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<usize>().ok())
-            .map_or(MAX_TURN_BODY, |n| n.min(MAX_TURN_BODY));
-        match bridge.reserve_audio(declared) {
-            Some(p) => permit = Some(p),
-            None => return busy(),
-        }
-    }
-    let bytes = match read_capped(body, limit).await {
-        Ok(b) => b,
-        Err(ReadError::TooBig) if audio_type.is_some() => return too_long(),
-        Err(ReadError::TooBig) => return bad_request("That message is too long."),
-        Err(ReadError::Broken) => return bad_request("The upload was cut off."),
-    };
-
-    if let Some(p) = permit.as_mut() {
-        if !p.resize(bytes.len()) {
-            return busy();
-        }
-    }
-    let (text, audio) = if audio_type.is_some() {
-        if bytes.is_empty() {
-            return bad_request("That recording is empty.");
-        }
-        if voice::audio_seconds(&bytes).is_some_and(|s| s > voice::MAX_AUDIO_SECONDS) {
-            return too_long();
-        }
-        (None, Some(bytes))
-    } else {
+        let bytes = match read_capped(body, MAX_TYPED_BODY).await {
+            Ok(b) => b,
+            Err(ReadError::TooBig) => return bad_request("That message is too long."),
+            Err(ReadError::Broken) => return bad_request("The upload was cut off."),
+        };
         let typed = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|v| v.get("text").and_then(Value::as_str).map(str::to_owned));
@@ -264,7 +278,7 @@ async fn post_turn(State(state): State<Arc<AppState>>, req: Request) -> Response
     };
     match bridge.begin_turn(client.person_id, new, now_ms()) {
         Begin::New { helm_online } => {
-            if let (Some(audio), Some(mime)) = (audio, audio_type) {
+            if let Some((audio, permit, mime)) = recording {
                 let (bridge, person, id) = (bridge.clone(), client.person_id, turn.to_owned());
                 tokio::spawn(async move {
                     bridge.transcribe_turn(person, &id, audio, mime).await;
@@ -320,6 +334,38 @@ async fn post_turn(State(state): State<Arc<AppState>>, req: Request) -> Response
             }
             (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response()
         }
+    }
+}
+
+/// `POST /voice/transcribe`: a recording in (`audio/ogg` or `audio/wav`, the limits and the budget
+/// of a spoken turn), its words out: `200 {"ok": true, "text"}`, the text empty when nothing was
+/// heard. It is not a turn: Helm is told nothing, and the hub keeps and logs none of it. 503
+/// without a speech-to-text server that works, 504 when it takes longer than
+/// [`voice::DICTATE_LIMIT`]. A phone that hangs up drops this whole call, and the recording and
+/// its share of the budget with it.
+async fn post_transcribe(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (client, bridge) = match gate(&state, &parts.headers) {
+        Ok(x) => x,
+        Err(refusal) => return *refusal,
+    };
+    let Some(mime) = recording_type(&content_type(&parts.headers)) else {
+        return refused(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send audio/ogg or audio/wav.",
+        );
+    };
+    let (audio, _permit) = match read_recording(&bridge, &parts.headers, body).await {
+        Ok(x) => x,
+        Err(refusal) => return *refusal,
+    };
+    match bridge.dictate(&audio, mime).await {
+        Ok(text) => {
+            eprintln!("voice: {} had a recording transcribed", client.name);
+            Json(json!({ "ok": true, "text": text })).into_response()
+        }
+        Err(DictateError::Unavailable(why)) => refused(StatusCode::SERVICE_UNAVAILABLE, &why),
+        Err(DictateError::TooSlow) => refused(StatusCode::GATEWAY_TIMEOUT, voice::STT_SLOW),
     }
 }
 
@@ -405,6 +451,8 @@ async fn get_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         // This hub takes an urgency on each turn. A phone shows the quick/deep choice only when
         // it sees this; an older hub has no such field at all.
         "urgency": true,
+        // This hub has `POST /voice/transcribe`; whether it can transcribe now is `stt`.
+        "transcribe": true,
     });
     if let Some(pc) = bridge.pc(client.person_id, now_ms()) {
         body["pc"] = pc;
