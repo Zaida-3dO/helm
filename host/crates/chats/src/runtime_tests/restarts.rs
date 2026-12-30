@@ -655,7 +655,17 @@ async fn the_quit_drain_records_continuations_and_shuts_workers_down() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(h.col("SELECT chat_id FROM restart_continuations"), [chat]);
+    assert_eq!(
+        h.col("SELECT chat_id FROM restart_continuations"),
+        [chat.as_str()]
+    );
+
+    // An update that cannot start after the drain calls the quit off: Helm stays, so the chat
+    // it stopped goes on and takes messages again.
+    h.rt.resume();
+    h.send(&chat, "still here", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
 }
 
 /// Archiving, or changing the model, drops a pending restart continuation.

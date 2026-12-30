@@ -1747,6 +1747,10 @@ pub(crate) fn settle_after_restart(rt: &ChatRuntime) {
         })
         .unwrap_or_default();
     for (chat_id, sub) in left {
+        // A round still being made, as after a quit that was called off, is not left behind.
+        if lanes().lock().unwrap().contains_key(&chat_id) {
+            continue;
+        }
         let key = match &sub {
             Some(id) => format!("a:{id}"),
             None => format!("a:{}", uuid::Uuid::new_v4()),

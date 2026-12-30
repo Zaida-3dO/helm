@@ -351,7 +351,11 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     // Refuse before stopping anything when the file is not good.
     svc.candidate()?;
     match quit
-        .run_for_update(ctx.events.clone(), workers, ctx.services.get::<Database>())
+        .run_for_update(
+            ctx.events.clone(),
+            workers.clone(),
+            ctx.services.get::<Database>(),
+        )
         .await
     {
         QuitOutcome::Quit { ui_saved, drained } => {
@@ -359,6 +363,7 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             let hidden = give_space_back(svc.db.clone(), &shell).await;
             let call_off = || {
                 quit.abort();
+                workers.resume();
                 if hidden {
                     shell.show_main();
                 }
@@ -452,13 +457,17 @@ mod tests {
         }
     }
 
-    struct Busy(usize);
+    struct Busy(usize, AtomicBool);
     impl WorkerDrain for Busy {
         fn running_work(&self) -> Vec<String> {
             (0..self.0).map(|i| format!("chat {i} (C:/p)")).collect()
         }
         fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            self.1.store(true, Ordering::SeqCst);
             Box::pin(async {})
+        }
+        fn resume(&self) {
+            self.1.store(false, Ordering::SeqCst);
         }
     }
 
@@ -482,7 +491,8 @@ mod tests {
         s.insert(profile.clone());
         s.insert(svc.clone());
         s.insert(quit.clone());
-        s.insert(Arc::new(Workers(Arc::new(Busy(6)))));
+        let workers = Arc::new(Busy(6, AtomicBool::new(false)));
+        s.insert(Arc::new(Workers(workers.clone())));
         s.insert(Arc::new(Shell(shell.clone())));
         // The setup can be made to fail to start.
         let refuse = Arc::new(AtomicBool::new(false));
@@ -609,6 +619,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "internal");
         assert!(!quit.is_quitting());
+        assert!(
+            !workers.1.load(Ordering::SeqCst),
+            "the chats take work again"
+        );
         assert!(helm_core::trail::take_update_resume(&diag, helm_core::now_ms()).is_none());
         assert!(helm_core::trail::read_update_pending(&diag).is_none());
         assert!(watched.lock().unwrap().is_empty());

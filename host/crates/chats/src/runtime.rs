@@ -287,6 +287,9 @@ pub trait Spawner: Send + Sync {
     /// The app is quitting: end any gatekeeper helper still running, so none outlives it.
     fn close_helpers(&self) {}
 
+    /// The quit was called off: helpers may run again.
+    fn open_helpers(&self) {}
+
     /// When an update of Claude Code last held up this spawner's starts: now while one runs, else
     /// the moment the last one let go. A limit on how long a start may take counts from there.
     fn last_held(&self) -> Option<std::time::Instant> {
@@ -782,6 +785,10 @@ impl Spawner for ProcessSpawner {
         self.closing.store(true, Ordering::SeqCst);
     }
 
+    fn open_helpers(&self) {
+        self.closing.store(false, Ordering::SeqCst);
+    }
+
     fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
         self.restricted.get(chat_id)
     }
@@ -1156,8 +1163,8 @@ impl ChatRuntime {
 
     /// The build queue's look ([`crate::buildqueue`]): every minute, and at once when a chat's
     /// status changes, settle a running entry whose whole chat tree has been quiet for two
-    /// minutes, then start the next waiting one if nothing holds the slot. It stops when the app
-    /// is quitting.
+    /// minutes, then start the next waiting one if nothing holds the slot. It does nothing while
+    /// the app is quitting.
     fn start_build_queue_watch(&self) {
         let me = self.clone();
         self.sh.handle.spawn(async move {
@@ -1167,7 +1174,7 @@ impl ChatRuntime {
                     _ = me.sh.build_queue_poke.notified() => {}
                 }
                 if me.sh.shutting_down.load(Ordering::SeqCst) {
-                    break;
+                    continue;
                 }
                 let rt = me.clone();
                 let starter = crate::buildqueue::ChatStarter { rt: me.clone() };
@@ -2159,6 +2166,14 @@ impl ChatRuntime {
         }
     }
 
+    /// The quit was called off after [`ChatRuntime::drain`]: take work again, and send the
+    /// chats it stopped on their way as a start would.
+    pub fn resume(&self) {
+        self.sh.shutting_down.store(false, Ordering::SeqCst);
+        self.sh.spawner.open_helpers();
+        self.start_continuations();
+    }
+
     /// Terminate every worker now (after the drain timed out).
     pub fn terminate_all(&self) {
         let handles: Vec<ActorHandle> = self.sh.actors.lock().unwrap().values().cloned().collect();
@@ -2301,5 +2316,8 @@ impl helm_core::lifecycle::WorkerDrain for RuntimeDrain {
             let _g = Guard(rt.clone());
             rt.drain().await;
         })
+    }
+    fn resume(&self) {
+        self.0.resume();
     }
 }

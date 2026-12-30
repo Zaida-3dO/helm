@@ -34,6 +34,8 @@ pub trait WorkerDrain: Send + Sync {
     }
     /// Send every worker its shutdown line and wait for them to exit.
     fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+    /// The app stays after all, once [`WorkerDrain::drain`] has run: take work again.
+    fn resume(&self) {}
 }
 
 pub struct NoWorkers;

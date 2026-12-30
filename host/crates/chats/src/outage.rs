@@ -241,7 +241,7 @@ impl OutageWatch {
                     .shutting_down
                     .load(std::sync::atomic::Ordering::SeqCst)
                 {
-                    break;
+                    continue;
                 }
                 me.look().await;
             }
