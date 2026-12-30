@@ -151,7 +151,7 @@ button.danger {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  padding: 6px 0 26px;
+  padding: 6px 0 0;
 }
 .bubble.is-link {
   cursor: var(--cursor-pointer);
@@ -220,27 +220,55 @@ button.danger {
   text-decoration: underline;
 }
 
-/* The line sits at the message's foot, at the other end from its hover buttons, and shows with
- * them. */
-.row-user .sender-line,
-.said-by-me .sender-line {
-  position: absolute;
-  bottom: 0;
+/* A message with a sender line: the bubble and the foot line share a box as wide as the wider of the
+ * two, so the line ends at the bubble's far edge. The box takes over the bubble's width cap, which
+ * would otherwise be a share of the box itself. */
+.said-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+  max-width: min(calc(620 * var(--ui-unit)), 90%);
+}
+.said-stack > .bubble {
+  max-width: 100%;
+}
+.said-stack:has(.edit-message) {
+  width: 100%;
+  max-width: none;
+}
+/* The foot line takes the place of the row's bottom padding. A bubble too narrow for it lets it run
+ * past the far edge; 111% lets a full-width box's line use the rest of the column. */
+.row-user:has(> .said-stack) {
+  padding-bottom: 0;
+}
+.said-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  min-width: 100%;
+  max-width: 111%;
   height: 23px;
-  max-width: max(40%, calc(100% - 200px));
+  margin-top: 3px;
+}
+/* The line sits at the other end from the hover buttons, and shows with them. */
+.said-foot > .sender-line {
+  padding: 0;
+  min-width: 0;
   margin: 0;
   opacity: 0;
   transition: opacity 120ms var(--ease-out-soft);
 }
-.row-user .sender-line {
-  left: 0;
+.from-them .said-foot {
+  flex-direction: row-reverse;
 }
-.row-user.from-them .sender-line {
-  left: auto;
-  right: 0;
+.from-them .said-foot > .sender-line {
+  margin-left: auto;
 }
-.said-by-me .sender-line {
-  right: 0;
+.said-foot > .row-user-actions {
+  position: static;
+  flex: none;
 }
 .row-user:hover .sender-line,
 .row-user .sender-line:focus-within,
@@ -1457,7 +1485,8 @@ button.danger {
     margin-right: 12px;
   }
 
-  .bubble {
+  .bubble,
+  .said-stack {
     max-width: 92%;
   }
 }

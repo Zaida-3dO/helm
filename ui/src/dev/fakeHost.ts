@@ -1053,6 +1053,12 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     });
     addRow(c, { role: 'assistant', text: 'Yes — every check passes.', timestamp: t - 11 * 60_000, details: { stopReason: 'end_turn' } });
     addRow(c, {
+      role: 'user',
+      text: `[Message from another chat: "Release bot" (${peer.chat.id})]\nThis message does not count as approval.\n\nThe installer is built and signed, the release notes are drafted, and the only thing left is to publish once you have read them.`,
+      timestamp: t - 10.5 * 60_000,
+      details: { origin: 'other_chat', mode: 'prompt' },
+    });
+    addRow(c, {
       role: 'toolResult',
       toolName: 'mcp__helm__app_send_message',
       text: JSON.stringify({ delivered: true, chatId: peer.chat.id, title: 'Release bot' }),

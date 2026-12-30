@@ -340,13 +340,17 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
   };
   return (
     <div className="said-by-me" data-tone="second" data-testid="sent-message">
-      <div className="bubble is-link" data-testid="said-bubble" onClick={open}>
-        <Words text={sent.text} row={row} ctx={ctx} />
+      <div className="said-stack">
+        <div className="bubble is-link" data-testid="said-bubble" onClick={open}>
+          <Words text={sent.text} row={row} ctx={ctx} />
+        </div>
+        <div className="said-foot">
+          <Line kind="sent" tip="This chat sent it there" timestamp={row.timestamp}>
+            <span>To</span>
+            <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
+          </Line>
+        </div>
       </div>
-      <Line kind="sent" tip="This chat sent it there" timestamp={row.timestamp}>
-        <span>To</span>
-        <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
-      </Line>
     </div>
   );
 }

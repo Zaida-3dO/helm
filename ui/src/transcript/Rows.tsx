@@ -232,9 +232,9 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     // The person's own words, wherever they wrote them; a page's words are not.
     const own = !sender || (sender.side === 'me' && sender.kind !== 'page');
     const text = sender?.text ?? row.text;
-    return (
-      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
-        {sender && !isHere(sender, ctx.selfDevice) && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} />}
+    const line = sender && !isHere(sender, ctx.selfDevice) ? <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} /> : null;
+    const body = (
+      <>
         {ctx.editing?.rowId === row.id && ctx.onResend && ctx.onCancelEdit ? (
           <EditMessage edit={ctx.editing} onResend={ctx.onResend} onCancel={ctx.onCancelEdit} />
         ) : own ? (
@@ -255,10 +255,30 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         )}
         {rowMenu.menu}
         {row.status !== 'complete' && <div className="row-meta muted">{row.status}</div>}
-        {ctx.editing?.rowId !== row.id && (
-          <UserActions row={row} sctx={slotContext(row, ctx)} onEdit={own && canEditRow(row, ctx, !!ctx.onEdit) ? () => ctx.onEdit?.(row) : undefined} />
+      </>
+    );
+    const actions = ctx.editing?.rowId !== row.id && (
+      <UserActions row={row} sctx={slotContext(row, ctx)} onEdit={own && canEditRow(row, ctx, !!ctx.onEdit) ? () => ctx.onEdit?.(row) : undefined} />
+    );
+    return (
+      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
+        {line ? (
+          // The sender line is placed against the bubble, so they share a box as wide as the wider one.
+          <div className="said-stack">
+            {body}
+            <Footers row={row} ctx={ctx} />
+            <div className="said-foot">
+              {line}
+              {actions}
+            </div>
+          </div>
+        ) : (
+          <>
+            {body}
+            {actions}
+            <Footers row={row} ctx={ctx} />
+          </>
         )}
-        <Footers row={row} ctx={ctx} />
       </div>
     );
   }
