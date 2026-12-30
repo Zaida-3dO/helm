@@ -139,11 +139,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // A chat's own reply length; follows the chat's deletion.
     ("chat_verbosity", Data),
     ("agent_feedback", Data),
-    ("feedback_items", Tool),
-    ("feedback_entries", Tool),
-    // A feedback item's history and its soft deletes, written through app_update_feedback.
-    ("feedback_events", Tool),
-    ("feedback_deleted", Tool),
+    // The retired feedback store: its rows are kept, and nothing reads or writes them.
+    ("feedback_items", Data),
+    ("feedback_entries", Data),
+    ("feedback_events", Data),
+    ("feedback_deleted", Data),
     // Usage: the last plan-usage reading.
     ("plan_usage", Data),
     // Item links: which chats work on which board item. Stored only in Helm.

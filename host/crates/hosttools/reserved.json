@@ -6,7 +6,6 @@
     "app_add_skill",
     "app_allow_click_site",
     "app_answer_waiting",
-    "app_append_feedback",
     "app_attention",
     "app_background_result",
     "app_browser_signed_in",
@@ -19,7 +18,6 @@
     "app_computer",
     "app_consent_check",
     "app_create_chat",
-    "app_create_feedback",
     "app_create_library_album",
     "app_create_project",
     "app_create_schedule",
@@ -32,7 +30,6 @@
     "app_fork_chat",
     "app_forward_port",
     "app_gather_mode",
-    "app_get_feedback",
     "app_get_settings",
     "app_gmail_draft",
     "app_gmail_drafts",
@@ -45,7 +42,6 @@
     "app_gmail_trash",
     "app_google_sign_in",
     "app_gpu",
-    "app_helm_feedback",
     "app_help",
     "app_ide_context",
     "app_import_mcp_servers",
@@ -55,7 +51,6 @@
     "app_list_attention",
     "app_list_chats",
     "app_list_failures",
-    "app_list_feedback",
     "app_list_forwards",
     "app_list_knowledge",
     "app_list_library",
@@ -122,7 +117,6 @@
     "app_update",
     "app_update_attention",
     "app_update_chat",
-    "app_update_feedback",
     "app_update_library_album",
     "app_update_library_item",
     "app_update_mcp_server",
@@ -140,8 +134,13 @@
     "app_worktree_status"
   ],
   "dropped": [
+    "app_append_feedback",
+    "app_create_feedback",
+    "app_get_feedback",
     "app_handback_result",
+    "app_helm_feedback",
     "app_list_box_folders",
+    "app_list_feedback",
     "app_mac_files_list",
     "app_mac_files_read",
     "app_mac_files_search",
@@ -157,6 +156,7 @@
     "app_subagent_resume",
     "app_subagent_status",
     "app_subagent_stop",
-    "app_subagent_wait"
+    "app_subagent_wait",
+    "app_update_feedback"
   ]
 }

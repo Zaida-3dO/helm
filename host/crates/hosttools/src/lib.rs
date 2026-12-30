@@ -79,7 +79,6 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     schedule_tools::register_host_tools(r);
     // Registered last among the built-ins.
     feedback::register_host_tools(r);
-    feedback_items::register_host_tools(r);
     ide::register_host_tools(r);
     show_images::register_host_tools(r);
     options::register_host_tools(r);
@@ -102,6 +101,5 @@ pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
 pub fn register_ops(reg: &mut helm_ipc::OpRegistry) {
     settings::register_ops(reg);
     feedback::register_ops(reg);
-    feedback_items::register_ops(reg);
     chat_verbosity::register_ops(reg);
 }

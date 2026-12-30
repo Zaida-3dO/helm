@@ -80,19 +80,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_update_attention",
         ],
     ),
-    (
-        "feedback",
-        &[
-            "app_helm_feedback",
-            "app_feedback",
-            "app_feedback_summary",
-            "app_create_feedback",
-            "app_append_feedback",
-            "app_get_feedback",
-            "app_list_feedback",
-            "app_update_feedback",
-        ],
-    ),
+    ("feedback", &["app_feedback", "app_feedback_summary"]),
     (
         "schedules",
         &[
@@ -266,23 +254,6 @@ pub const FACADES: &[FacadeSpec] = &[
             ("address", "action", "address"),
             ("snooze", "action", "snooze"),
         ],
-    },
-    FacadeSpec {
-        name: "app_helm_feedback",
-        group: "feedback",
-        description: "Ratings of Helm's own features by agents, and notes about them. Something a person asked for, a bug or a gap is a task on the task board when one is connected, not feedback here. Rate a Helm feature you used (rate), file a new item (create), add to one (append), read one (get), list them (list), manage one (update), or summarise agents' ratings (summary).",
-        guidelines: "rate: feature, score -2..2, kind (existing, missing, remove, tweak), note; once per feature per turn.\ncreate: title and text; forUser true when you record what the user told you. Check list first and append instead of filing a duplicate.\nappend: id and text (same rules as create).\nget: id. list: filters status, author, since, text, limit.\nupdate: id; status, note, boardItem, title, text, entryId, delete. Whatever you change is recorded under your chat.\nsummary: per-feature ratings; filters feature, since, minScore, maxScore, order, limit.\nNever put secrets in feedback. It is stored on this machine only.",
-        core: false,
-        actions: &[
-            ("rate", "app_feedback"),
-            ("create", "app_create_feedback"),
-            ("append", "app_append_feedback"),
-            ("get", "app_get_feedback"),
-            ("list", "app_list_feedback"),
-            ("update", "app_update_feedback"),
-            ("summary", "app_feedback_summary"),
-        ],
-        fixed: &[],
     },
     FacadeSpec {
         name: "app_schedule",
