@@ -292,6 +292,7 @@ pub fn stage(
             kind: None,
             },
         )?;
+        crate::sender::record_here(tx, &sid, &a.chat_id, now)?;
         carry_images(
             tx,
             attachments,

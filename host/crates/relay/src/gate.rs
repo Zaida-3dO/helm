@@ -115,6 +115,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_mcp_servers", Class::Denied(MCP)),
     ("app_mcp_tools", Class::Denied(MCP)),
     ("app_offer_options", Class::Denied(LOCAL)),
+    ("app_palettes", Class::Allowed),
     ("app_open_chat", Class::Denied(CHANGES)),
     ("app_open_panel", Class::Denied(CHANGES)),
     ("app_pages", Class::Denied(LOCAL)),
@@ -538,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_vetted_ten_are_allowed() {
+    fn only_the_vetted_tools_are_allowed() {
         assert_eq!(
             allowed_tools(),
             [
@@ -549,6 +550,7 @@ mod tests {
                 "app_list_projects",
                 "app_list_waiting",
                 "app_make_room_for_speech",
+                "app_palettes",
                 "app_read_chat",
                 "app_send_message",
                 "app_stop_chat"

@@ -1590,6 +1590,9 @@ pub struct Hello {
     /// "Move to profile" for this device's chats.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles: Vec<ProfileInfo>,
+    /// The colours each of them set on this device, to show their messages in wherever read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<helm_chats::palettes::Palette>,
     /// `null` when this device's `model_catalogue` op failed at hello time.
     pub catalogue: Option<Value>,
 }

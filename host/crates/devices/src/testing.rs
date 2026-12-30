@@ -416,6 +416,7 @@ impl ChatPort for FakePort {
                 shared_id: format!("board-{}", c.title),
             }))
             .collect(),
+            palettes: Vec::new(),
             profiles: vec![
                 ProfileInfo {
                     profile_id: "profile-local".to_owned(),

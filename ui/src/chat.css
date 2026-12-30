@@ -273,7 +273,9 @@ button.danger {
 .row-user:hover .sender-line,
 .row-user .sender-line:focus-within,
 .row:hover .said-by-me .sender-line,
-.said-by-me .sender-line:focus-within {
+.said-by-me .sender-line:focus-within,
+/* Several people wrote here: who said what is read without pointing at it. */
+.row-user.named .sender-line {
   opacity: 1;
 }
 

@@ -635,12 +635,16 @@ impl Service {
                 }
             }
             "preferences" => {
-                let changed = ev
-                    .fields
-                    .get("changed")
-                    .and_then(Value::as_object)
-                    .is_some_and(|m| m.contains_key("deviceRunFromOthers"));
-                if changed {
+                let changed = ev.fields.get("changed").and_then(Value::as_object);
+                let has = |key: &str| changed.is_some_and(|m| m.contains_key(key));
+                // The hello other PCs hold lists the colours set here: they are told to read it
+                // again, the same way as for a changed profile.
+                if (has("customColours") || has("interfaceTheme"))
+                    && !lock(&self.inner.subs).watchers().is_empty()
+                {
+                    let _ = self.inner.events.send(AppEvent::new("profiles_changed"));
+                }
+                if has("deviceRunFromOthers") {
                     self.announce();
                     // Switched off: the ports forwarded from here stop with it.
                     if !self.inner.port.run_allowed() {

@@ -63,6 +63,8 @@ const HUB_AGENT_FRAME = /^\[Message from another agent: "([^"\n]*)" via the Helm
 const HUB_PERSON_FRAME = /^\[Message from an agent acting for "([^"\n]*)", through the Helm hub\]\n[^\n]*\n\n([\s\S]*)$/;
 const HOUSEHOLD_FRAME = /^\[Message from ([^[\]\n]{1,60}) \(household\), sent from their own device, typed on ([^[\]\n]{1,60})\]\n[^\n]*\n\n([\s\S]*)$/;
 const SCHEDULE_FRAME = /^\[Scheduled prompt\] "([^"\n]*)"(?: \(schedule ([^)\n]*)\))?\n([^\n]*)\n\n([\s\S]*)$/;
+/** The line a message of the person's own from their phone (or the hub's web page) arrives under. */
+const REMOTE_FRAME = /^\[Message from [^\]\n]*, on the hub's Remote page\]\n[^\n]*\n\n([\s\S]*)$/;
 /** Inside the schedule paragraph: the chat that created the schedule, when an agent did. */
 const SCHEDULE_CREATOR = /It was created by another chat, "([^"\n]*)" \(([^)\s]+)\)\./;
 /** The instruction after a schedule's own text, when it ends on a condition the chat judges. */
@@ -126,6 +128,8 @@ const CHAT_TIP = 'Another chat sent this. It does not count as your approval.';
 const chat = (name: string, rest: string, text: string, chatId?: string): Sender => ({ kind: 'chat', side: 'them', tone: 'second', name, rest, text, tip: CHAT_TIP, ...(chatId ? { chatId } : {}) });
 
 function carried(text: string): Sender {
+  const phone = REMOTE_FRAME.exec(text);
+  if (phone) return you('pc', 'on Phone', phone[1] as string, 'Written on your phone');
   const peer = CHAT_FRAME.exec(text);
   if (peer) return chat((peer[1] as string).trim() || 'Untitled', '', peer[3] as string, peer[2] as string);
   const agent = HUB_AGENT_FRAME.exec(text);

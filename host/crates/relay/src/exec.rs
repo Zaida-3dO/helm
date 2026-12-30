@@ -30,7 +30,7 @@
 use crate::client::{BoxFut, Executor, ToolFailure};
 use crate::gate::{self, Admitted};
 use crate::household;
-use helm_chats::submit::{host_send, HostSend};
+use helm_chats::submit::{host_send_as, HostSend};
 use helm_chats::types::SubmissionOrigin;
 use helm_hosttools::{Caller, CallerBinding, ChatRequest, HostTools};
 use helm_ipc::{EventSink, Services};
@@ -218,7 +218,13 @@ impl AppExecutor {
             .ok_or_else(|| refused("Helm's chats are not available."))?;
         let text = framed(args["message"].as_str().unwrap_or(""));
         let sid = uuid::Uuid::new_v4().to_string();
-        let sent = host_send(
+        let from = match as_person {
+            SendAs::OwnWords(p) => db
+                .snapshot(|tx| Ok::<_, rusqlite::Error>(helm_chats::sender::on_phone(tx, p)))
+                .map_err(|_| refused("The chat could not be looked up."))?,
+            _ => None,
+        };
+        let sent = host_send_as(
             &rt,
             HostSend {
                 chat_id: to,
@@ -229,6 +235,7 @@ impl AppExecutor {
                 kind: None,
                 wait: None,
             },
+            from.as_ref(),
         )
         .map_err(|e| refused(e.message))?;
         // Counted only once it is stored: a refused send never uses up the allowance.

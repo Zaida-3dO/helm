@@ -79,6 +79,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .recovery_capture("chats-restart-capture", capture_continuations)
         .recovery_capture("chats-retry-leftovers", cancel_retry_leftovers)
         .recovery_step("chats-stall-reset", reset_stalls)
+        .initializer("chats-senders", crate::sender::init)
         .recovery_step("chats-stop-holds-clear", clear_stop_holds)
         .recovery_step("chats-auto-holds-clear", clear_auto_holds)
         .recovery_step("chats-title-jobs-parked", park_stale_title_jobs);

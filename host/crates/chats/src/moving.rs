@@ -61,6 +61,7 @@ const BY_SUBMISSION: &str = "submission_id IN (SELECT id FROM submissions WHERE 
 const TABLES: &[(&str, &str)] = &[
     ("submissions", BY_CHAT),
     ("submission_meta", BY_SUBMISSION),
+    ("submission_sender", BY_SUBMISSION),
     ("runs", BY_CHAT),
     ("chat_titles", BY_CHAT),
     ("chat_succession", BY_CHAT),

@@ -4989,11 +4989,13 @@ impl Pc {
             // The profiles table is the profiles crate's: just enough of it.
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS profiles
-                     (id TEXT PRIMARY KEY, hub_person_id TEXT, name TEXT, colour TEXT, about TEXT);",
+                     (id TEXT PRIMARY KEY, hub_person_id TEXT, name TEXT, colour TEXT, about TEXT,
+                      is_home INTEGER NOT NULL DEFAULT 0);",
             )?;
             for p in people {
                 tx.execute(
-                    "INSERT OR IGNORE INTO profiles VALUES (?1, ?1, ?1, 'red', '')",
+                    "INSERT OR IGNORE INTO profiles(id, hub_person_id, name, colour, about)
+                     VALUES (?1, ?1, ?1, 'red', '')",
                     [p],
                 )?;
             }
@@ -5295,6 +5297,55 @@ fn start(pc: &Pc, chat: &str, to: &str) -> Value {
 }
 
 #[test]
+fn a_message_says_who_and_which_pc_and_their_colours_are_known_while_that_pc_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = MemRouter::new();
+    let (a, b) = two_pcs(dir.path(), &router);
+    let w = whole_chat(&a);
+    a.db.write(|tx| {
+        helm_core::prefs::set_raw(
+            tx,
+            "customColours",
+            &json!({"person-a": {"accentHue": 310}}),
+        )
+        .map_err(|e| rusqlite::Error::InvalidParameterName(e.to_string()))
+    })
+    .unwrap();
+    wait("the laptop sees the chat", || b.sees(&w.chat, "dev-a"));
+    b.call(
+        "chat_send",
+        json!({"chatId": w.chat, "submissionId": uuid::Uuid::new_v4().to_string(),
+               "text": "hi", "action": "default", "draftRevision": 0}),
+    )
+    .unwrap();
+    wait("the desk notes who sent it", || {
+        a.count(
+            "SELECT COUNT(*) FROM submission_sender
+             WHERE device_id = 'dev-b' AND device_name = 'Laptop' AND profile_id = 'person-a'",
+        ) == 1
+    });
+    b.call("devices_projects_refresh", json!({"deviceUid": "dev-a"}))
+        .unwrap();
+    a.close();
+    let out = b.call("palettes", json!({})).unwrap();
+    let of_desk = out["palettes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["deviceId"] == "dev-a" && p["personId"] == "person-a")
+        .cloned()
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(
+        (
+            of_desk["accentHue"].as_u64(),
+            of_desk["deviceName"].as_str()
+        ),
+        (Some(310), Some("Desk"))
+    );
+    b.close();
+}
+
+#[test]
 fn a_chat_moves_to_another_pc_and_back() {
     let dir = tempfile::tempdir().unwrap();
     let router = MemRouter::new();
@@ -5509,7 +5560,7 @@ fn a_chat_that_cannot_move_says_why() {
     a.sql(
         "CREATE TABLE agent_waits (chat_id TEXT, state TEXT, delivered INTEGER);
          CREATE TABLE schedules (state TEXT, definition TEXT);
-         INSERT INTO profiles VALUES ('person-z', 'person-z', 'Zoe', 'red', '');",
+         INSERT INTO profiles VALUES ('person-z', 'person-z', 'Zoe', 'red', '', 0);",
     );
     let earlier = &w.earlier;
     let cases = [
@@ -5530,7 +5581,7 @@ fn a_chat_that_cannot_move_says_why() {
         (
             &b,
             "DELETE FROM profiles WHERE id = 'person-a'".to_owned(),
-            "INSERT INTO profiles VALUES ('person-a', 'person-a', 'person-a', 'red', '')"
+            "INSERT INTO profiles VALUES ('person-a', 'person-a', 'person-a', 'red', '', 0)"
                 .to_owned(),
             "person-a has no profile on Laptop. Add it there",
             false,

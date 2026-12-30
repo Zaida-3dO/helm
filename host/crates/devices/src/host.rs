@@ -23,7 +23,9 @@ use crate::wire::{
     WireError, MAX_BLOB_BYTES,
 };
 use base64::Engine as _;
+use helm_chats::sender;
 use helm_chats::submit::{self, HostFile, HostImage, HostSend};
+use helm_chats::types::SentBy;
 use helm_chats::types::{ChatGetResult, ChatRecord, MessageRow, SubmissionOrigin};
 use helm_chats::{store, ChatRuntime};
 use helm_core::db::Database;
@@ -247,6 +249,35 @@ pub(crate) fn household_message(name: &str, pc: &str, body: &str) -> String {
     )
 }
 
+/// Who wrote a person's message sent from `device`: the household member named `from`, else the
+/// chat's own person. A message of the phone's passed on by that PC stays the phone's.
+fn sender_of(
+    conn: &rusqlite::Connection,
+    chat_id: &str,
+    from: Option<&str>,
+    device: &DeviceInfo,
+    text: &str,
+) -> Option<SentBy> {
+    let profile: String = match from {
+        Some(name) => conn.query_row("SELECT id FROM profiles WHERE name = ?1", [name], |r| {
+            r.get(0)
+        }),
+        None => conn.query_row(
+            "SELECT profile_id FROM chats WHERE id = ?1",
+            [chat_id],
+            |r| r.get(0),
+        ),
+    }
+    .ok()?;
+    let line = text.lines().next().unwrap_or_default();
+    let at = if line.ends_with(", on the hub's Remote page]") {
+        (sender::PHONE, "Phone")
+    } else {
+        (device.uid.as_str(), device.name.as_str())
+    };
+    sender::person(conn, &profile, at)
+}
+
 /// Whether another PC's send was written by a chat, or by an agent through the hub: each comes
 /// already under Helm's own frame. A chat's also carries its kind word.
 fn from_an_agent(text: &str, kind: Option<&str>) -> bool {
@@ -283,6 +314,14 @@ impl HostPort {
                 people,
                 projects,
                 profiles: self.profile_list(),
+                palettes: self
+                    .db()
+                    .ok()
+                    .and_then(|db| {
+                        db.snapshot(|tx| Ok::<_, rusqlite::Error>(helm_chats::palettes::own(tx)))
+                            .ok()
+                    })
+                    .unwrap_or_default(),
                 catalogue,
             })
         })
@@ -1264,6 +1303,22 @@ impl ChatPort for HostPort {
             // A chat or an agent writing for the owner is neither: its words already say who sent
             // them. One in another person's name is still framed as from that person.
             let framed = from_an_agent(&text, kind.as_deref());
+            // A person wrote everything else: who, for every PC that reads the chat to show.
+            let sender = if framed {
+                None
+            } else {
+                self.db()?
+                    .snapshot(|tx| {
+                        Ok::<_, rusqlite::Error>(sender_of(
+                            tx,
+                            &chat_id,
+                            from.as_deref(),
+                            &device,
+                            &text,
+                        ))
+                    })
+                    .map_err(db_err)?
+            };
             let (text, origin, page_meta) = match from {
                 None if framed => (text, SubmissionOrigin::OtherChat, None),
                 None => match page {
@@ -1328,6 +1383,7 @@ impl ChatPort for HostPort {
                     &attached,
                     context.as_ref().zip(builder.as_deref()),
                     now,
+                    sender.as_ref(),
                 )
             })
             .await

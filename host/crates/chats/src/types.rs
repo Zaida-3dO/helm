@@ -1196,9 +1196,28 @@ impl AskedRecord {
 }
 
 /// The `details` bag of a message row. Every field is optional and absent when unset.
+/// The person who sent a message and the PC they were at.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SentBy {
+    /// Their profile on the PC that runs the chat.
+    pub profile_id: String,
+    /// The hub person that profile is linked to, else empty: how another PC finds its own.
+    #[serde(default)]
+    pub person_id: String,
+    pub name: String,
+    pub device_id: String,
+    pub device_name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetails {
+    /// For a row a person wrote: who, and on which PC. Absent for older rows and for what no
+    /// person typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<SentBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub usage: Option<Usage>,

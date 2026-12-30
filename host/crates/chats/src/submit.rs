@@ -323,6 +323,10 @@ pub fn chat_send(
                     now,
                 },
             )?;
+            // A person wrote or chose this at this PC.
+            if matches!(origin, SendOrigin::Composer | SendOrigin::Page) {
+                crate::sender::record_here(tx, &sid, &a.chat_id, now)?;
+            }
             if origin == SendOrigin::Page {
                 // A page's send keeps the words it wants on its card beside the origin, so the
                 // transcript can name the page again after a reload. Long ones are cut short
@@ -1131,7 +1135,7 @@ pub fn host_send_with_attachments(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, None, None)
+    host_send_inner(rt, s, images, files, None, None, None)
 }
 
 /// [`host_send_with_attachments`] for a message a person typed on another device, with what their
@@ -1144,21 +1148,33 @@ pub fn host_send_from_device(
     files: &[HostFile<'_>],
     context: Option<(&serde_json::Value, &crate::seams::SendContext)>,
     now: bool,
+    from: Option<&SentBy>,
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, now.then_some(Mark::SendNow), context)
+    let mark = now.then_some(Mark::SendNow);
+    host_send_inner(rt, s, images, files, mark, context, from)
+}
+
+/// [`host_send`] for words a person wrote somewhere else than this PC's composer: `from` says who
+/// and where, and every PC that reads the chat shows it.
+pub fn host_send_as(
+    rt: &ChatRuntime,
+    s: HostSend<'_>,
+    from: Option<&SentBy>,
+) -> Result<HostSent, ApiError> {
+    host_send_inner(rt, s, &[], &[], None, None, from)
 }
 
 /// [`host_send`] for a note that itself says AFK is on: it is marked, so the AFK turn text is not
 /// added to it a second time.
 pub fn host_send_afk_note(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote), None)
+    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote), None, None)
 }
 
 /// [`host_send`] for a message that comes again and again by itself (a repeating schedule's): the
 /// turn it opens counts as work that started by itself, whatever chat it lands in
 /// ([`crate::starter`]).
 pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats), None)
+    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats), None, None)
 }
 
 /// What a host send is marked as, beside its origin.
@@ -1294,6 +1310,7 @@ fn host_send_inner(
     files: &[HostFile<'_>],
     mark: Option<Mark>,
     context: Option<(&serde_json::Value, &crate::seams::SendContext)>,
+    from: Option<&SentBy>,
 ) -> Result<HostSent, ApiError> {
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1412,6 +1429,9 @@ fn host_send_inner(
                 now,
             },
         )?;
+        if let Some(from) = from {
+            crate::sender::record(tx, s.submission_id, from, now)?;
+        }
         crate::titles::write_fallback(tx, s.chat_id, s.text)?;
         let column = match mark {
             Some(Mark::AfkNote) => Some("afk_note"),

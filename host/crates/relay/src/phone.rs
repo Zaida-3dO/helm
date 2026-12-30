@@ -5,7 +5,7 @@ use crate::client::ToolFailure;
 use crate::exec::{refused, Wiring};
 use crate::gate;
 use helm_chats::store::Boards;
-use helm_chats::submit::{host_send, HostSend};
+use helm_chats::submit::{host_send_as, HostSend};
 use helm_chats::types::SubmissionOrigin;
 use helm_core::db::Database;
 use serde_json::{json, Value};
@@ -175,7 +175,13 @@ pub async fn create_chat(
         // The hub stamps a call with a person only when it knows them: the frame says no more.
         let named = person.map(|_| profile.name.as_str());
         let text = gate::remote_frame(named, args["message"].as_str().unwrap_or_default());
-        host_send(
+        let from = db
+            .snapshot(|tx| {
+                let phone = (helm_chats::sender::PHONE, "Phone");
+                Ok::<_, rusqlite::Error>(helm_chats::sender::person(tx, &profile.id, phone))
+            })
+            .map_err(|e| e.to_string())?;
+        host_send_as(
             &rt,
             HostSend {
                 chat_id: &id,
@@ -186,6 +192,7 @@ pub async fn create_chat(
                 kind: None,
                 wait: None,
             },
+            from.as_ref(),
         )
         .map_err(|e| e.message)?;
         Ok::<_, String>(title)

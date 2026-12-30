@@ -101,6 +101,7 @@ export type { SendAction } from './SendAction.ts';
 export type { SendBehavior } from './SendBehavior.ts';
 export type { SendMode } from './SendMode.ts';
 export type { SendOrigin } from './SendOrigin.ts';
+export type { SentBy } from './SentBy.ts';
 export type { SessionMark } from './SessionMark.ts';
 export type { SideChatAction } from './SideChatAction.ts';
 export type { SideChatResolveArgs } from './SideChatResolveArgs.ts';

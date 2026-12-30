@@ -2,7 +2,7 @@
 // context rows, and error/retry rows. Every row carries the stable `transcript-row` hook with its
 // status and role.
 
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode, type CSSProperties } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { EditMessage, type EditState } from './EditMessage.tsx';
 import { boardRef, forwardRef, galleryRef, panelRef, progressText, sentRef, type ForwardRef } from './cards.ts';
@@ -15,6 +15,7 @@ import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
 import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
+import { accentOf, attributed, NOBODY, paletteFor, type People } from './people.ts';
 import { helmLine, isHere, senderOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
 import { Button } from '../ui/index.ts';
@@ -64,6 +65,9 @@ export interface RowContext {
   remoteDevice?: string;
   /** The name of the PC the reader is on, so a message typed on it is not labelled with it. */
   selfDevice?: string;
+  /** Who is reading and each person's colours, and whether several people wrote in this chat. */
+  people?: People;
+  several?: boolean;
   /** Edit and resend: the message being edited, if any. */
   editing?: EditState | null;
   /** A turn end is being checked against the working mode: the quiet line under the latest reply. */
@@ -228,11 +232,17 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         </div>
       );
     }
-    const sender = senderOf(row);
+    // Whose it is comes from what the host noted; the words around it say how it got here.
+    const from = row.details?.from;
+    const who = attributed(senderOf(row), from, ctx.people ?? NOBODY, !!ctx.several, row.text);
+    const sender = who.sender;
     // The person's own words, wherever they wrote them; a page's words are not.
     const own = !sender || (sender.side === 'me' && sender.kind !== 'page');
     const text = sender?.text ?? row.text;
-    const line = sender && !isHere(sender, ctx.selfDevice) ? <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} /> : null;
+    const named = from && ctx.people?.selfDevice ? who.line : !!sender && !isHere(sender, ctx.selfDevice);
+    const palette = from && who.tinted ? paletteFor(ctx.people ?? NOBODY, from) : undefined;
+    const tint = palette ? accentOf(palette) : null;
+    const line = sender && named ? <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} /> : null;
     const body = (
       <>
         {ctx.editing?.rowId === row.id && ctx.onResend && ctx.onCancelEdit ? (
@@ -261,7 +271,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       <UserActions row={row} sctx={slotContext(row, ctx)} onEdit={own && canEditRow(row, ctx, !!ctx.onEdit) ? () => ctx.onEdit?.(row) : undefined} />
     );
     return (
-      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
+      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}${from && ctx.several && line ? ' named' : ''}`} data-tone={tint ? 'person' : (sender?.tone ?? 'accent')} style={tint ? ({ '--t': tint } as CSSProperties) : undefined} {...common} onContextMenu={rowMenu.onContextMenu}>
         {line ? (
           // The sender line is placed against the bubble, so they share a box as wide as the wider one.
           <div className="said-stack">

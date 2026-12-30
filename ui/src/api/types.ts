@@ -28,6 +28,7 @@ export type {
   MessageRole,
   MessageRow,
   MessageStatus,
+  SentBy,
   ModelCatalogue,
   MutedKind,
   MutedRow,

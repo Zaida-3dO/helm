@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { MessageRow } from '../api/types.ts';
 import { row as base } from '../dev/fixtures.ts';
 import { errorWords } from './errorWords.ts';
+import { attributed, NOBODY, paletteFor, severalWrote, type People } from './people.ts';
 import { helmLine, isHelmNote, isLong, isQuietReply, saidText, senderOf, summaryOf, type Sender } from './sender.ts';
 
 type Details = MessageRow['details'];
@@ -37,6 +38,7 @@ test('every message from elsewhere names its sender and leaves out the notes mea
     [row(`[Message from an agent acting for "Sam", through the Helm hub]\n${FIXED}\n\nSend the list.`, 'other_chat'), 'Sam’s agent through the hub', 'Send the list.'],
     [row(`[Message from Sam (household), sent from their own device, typed on Laptop]\n${FIXED}\n\nCan you book it?`, 'other_chat'), 'Sam on Laptop', 'Can you book it?', { kind: 'person', side: 'them', tone: 'accent' }],
     [row('just a note between chats', 'other_chat'), 'Another chat', 'just a note between chats'],
+    [row(`[Message from Sam, on the hub's Remote page]\n${FIXED}\n\nLights off?`, 'other_chat'), 'You on Phone', 'Lights off?', { side: 'me', tone: 'accent' }],
     [row('[Scheduled prompt] "Morning check" (schedule 7a1c)\nThis message was sent by a saved schedule.\n\nCheck the build.\n\nEnd condition: when you have finished this occurrence, decide whether this condition has been met: green', 'schedule'), 'Morning check', 'Check the build.', { side: 'them', tone: 'timer', scheduleId: '7a1c' }],
     [row(`[Scheduled prompt] "Watch the deploy" (schedule 9z)\nSent by a schedule. It was created by another chat, "Release bot" (${ID}). Carry on.\n\nIs it green?`, 'schedule'), 'Watch the deploy', 'Is it green?', { madeBy: { chatId: ID, title: 'Release bot' } }],
     [row('run the weekly tally', 'schedule'), 'A schedule', 'run the weekly tally'],
@@ -67,6 +69,30 @@ test('what the person sent from here has no sender line, and text that imitates 
     assert.equal(senderOf(r), null, r.text);
     assert.equal(saidText(r), r.text);
   }
+});
+
+test('a message a person wrote says who and on which PC only where that is news', () => {
+  const sent = (profileId: string, deviceId: string) => ({ profileId, personId: '', name: profileId, deviceId, deviceName: deviceId });
+  const set = (profileId: string, deviceId: string, lastUsedAt: number) => ({ profileId, personId: '', name: profileId, deviceId, deviceName: deviceId, theme: 'default', accentHue: lastUsedAt, secondHue: null, tint: 'none', contrast: 'standard', lastUsedAt });
+  const people: People = { palettes: [set('ana', 'desk', 1), set('ana', 'laptop', 2), set('sam', 'desk', 3)], selfDevice: 'desk', selfProfile: 'ana', selfPerson: '' };
+  // [who sent it, several wrote] → the line above the bubble, or none, and whether it takes their colour.
+  const cases: [ReturnType<typeof sent>, boolean, string | null, boolean][] = [
+    [sent('ana', 'desk'), false, null, false],
+    [sent('ana', 'desk'), true, 'You', false],
+    [sent('ana', 'laptop'), false, 'You on laptop', true],
+    [sent('sam', 'desk'), false, 'sam', true],
+    [sent('sam', 'laptop'), true, 'sam on laptop', true],
+  ];
+  for (const [from, several, line, tinted] of cases) {
+    const who = attributed(null, from, people, several, 'hi');
+    assert.equal(who.line && who.sender ? [who.sender.name, who.sender.rest].filter(Boolean).join(' ') : null, line, `${from.profileId} on ${from.deviceId}`);
+    assert.equal(who.tinted, tinted, `${from.profileId} on ${from.deviceId}`);
+  }
+  assert.equal(attributed(null, sent('ana', 'laptop'), NOBODY, true, 'hi').sender, null, 'nothing is said before the reader is known');
+  assert.equal(paletteFor(people, sent('ana', 'phone'))?.deviceId, 'laptop', 'the phone takes the colours last used');
+  assert.equal(paletteFor(people, sent('sam', 'laptop')), undefined);
+  assert.equal(severalWrote([{ details: { from: sent('ana', 'desk') } }, { details: { from: sent('ana', 'laptop') } }, { details: null }]), false);
+  assert.equal(severalWrote([{ details: { from: sent('ana', 'desk') } }, { details: { from: sent('sam', 'desk') } }]), true);
 });
 
 test("Helm's notes to the agent: hidden, one quiet line, or a message", () => {

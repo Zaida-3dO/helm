@@ -14,6 +14,7 @@ import { useDevices, useRemoteChat } from './devices/hooks.ts';
 import { RemoteChatBar } from './devices/RemoteChatBar.tsx';
 import { deviceOps } from './devices/api.ts';
 import { forwardLine } from './settings/devices/model.ts';
+import { severalWrote, usePeople } from './transcript/people.ts';
 import { autoOpenPicks, loopbackLink, type ForwardRef } from './transcript/cards.ts';
 import type { SendShortcut } from './composer/keymap.ts';
 import { claudeHold, holdLine, waitReason } from './composer/inFlight.ts';
@@ -401,6 +402,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const [folded, setFolded] = useState<ReadonlyMap<number, string>>(new Map());
   const { snap: devSnap } = useDevices(shell.api, shell.bus);
   const selfDevice = devSnap.list?.devices.find((d) => d.uid === devSnap.list?.self)?.name;
+  const people = usePeople(shell.api, shell.bus);
+  const several = useMemo(() => severalWrote(view.rows), [view.rows]);
   const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
   const signedOut = chat?.status === 'interrupted' && !isLocalModelId(chat.model) && isSignInError(chat.error);
   const signInBannerAfter = signedOut ? (lastUser?.id ?? 0) : undefined;
@@ -420,6 +423,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       editing,
       remoteDevice: remote?.state.deviceName,
       selfDevice,
+      people,
+      several,
       // Editing a sent message goes to the PC that runs the chat: the text reads from the
       // mirror's device and the edit applies there; a refusal (busy, archived) comes back as
       // that PC's own words. A picture chat offers no pencil: each message is its own picture,
@@ -464,7 +469,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, devices, openCards, setCardOpen, selfDevice, signInBannerAfter],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, devices, openCards, setCardOpen, selfDevice, people, several, signInBannerAfter],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at

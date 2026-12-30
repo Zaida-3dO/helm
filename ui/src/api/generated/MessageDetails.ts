@@ -7,6 +7,7 @@ import type { MessageRef } from "./MessageRef";
 import type { PictureRound } from "./PictureRound";
 import type { RetryInfo } from "./RetryInfo";
 import type { RollInfo } from "./RollInfo";
+import type { SentBy } from "./SentBy";
 import type { Subagent } from "./Subagent";
 import type { SubmissionMode } from "./SubmissionMode";
 import type { SubmissionOrigin } from "./SubmissionOrigin";
@@ -15,10 +16,12 @@ import type { ToolSource } from "./ToolSource";
 import type { Usage } from "./Usage";
 import type { WatchedChat } from "./WatchedChat";
 
+export type MessageDetails = { 
 /**
- * The `details` bag of a message row. Every field is optional and absent when unset.
+ * For a row a person wrote: who, and on which PC. Absent for older rows and for what no
+ * person typed.
  */
-export type MessageDetails = { usage?: Usage, stopReason?: string, errorMessage?: string, tools?: Array<ToolCallSummary>, 
+from?: SentBy, usage?: Usage, stopReason?: string, errorMessage?: string, tools?: Array<ToolCallSummary>, 
 /**
  * For a `toolResult` row: the call's arguments as JSON, cut to 4 KiB.
  */

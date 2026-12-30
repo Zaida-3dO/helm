@@ -6,6 +6,11 @@
   --t-bg: var(--accent-bg);
   --t-line: var(--accent-line);
 }
+/* A person's own colour, set as --t on the element. */
+[data-tone='person'] {
+  --t-bg: color-mix(in srgb, var(--t) 16%, var(--surface));
+  --t-line: color-mix(in srgb, var(--t) 45%, var(--surface));
+}
 [data-tone='second'] {
   --t: var(--accent-2);
   --t-bg: var(--accent-2-bg);

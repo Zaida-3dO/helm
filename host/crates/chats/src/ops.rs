@@ -131,6 +131,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("chat_warm", OpClass::Blocking, chat_warm)
         .blocking("attention_get", OpClass::Blocking, attention_get)
         .blocking("chat_stack", OpClass::Blocking, chat_stack)
+        .blocking("palettes", OpClass::Blocking, crate::palettes::op)
         .blocking("queue_list", OpClass::Blocking, queue_list)
         .blocking("queue_action", OpClass::Maintenance, queue_action)
         .blocking("build_queue_list", OpClass::Blocking, build_queue_list)
@@ -1242,6 +1243,7 @@ pub(crate) mod tests {
             ("submission_action", OpClass::Maintenance),
             ("interaction_answer", OpClass::Async),
             ("draft_save", OpClass::Blocking),
+            ("palettes", OpClass::Blocking),
             ("chat_set_model", OpClass::Maintenance),
             ("chat_set_fast_mode", OpClass::Maintenance),
             ("chat_set_rollover", OpClass::Maintenance),

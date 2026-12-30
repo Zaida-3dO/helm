@@ -1052,6 +1052,11 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       details: { origin: 'other_chat', mode: 'prompt' },
     });
     addRow(c, { role: 'assistant', text: 'Yes — every check passes.', timestamp: t - 11 * 60_000, details: { stopReason: 'end_turn' } });
+    // Two people on two PCs: each message keeps the colour its writer has on the PC they were at.
+    const from = (profileId: string, name: string, deviceId: string, deviceName: string) => ({ profileId, personId: '', name, deviceId, deviceName });
+    addRow(c, { role: 'user', text: 'Start on the release notes.', timestamp: t - 10.9 * 60_000, details: { from: from('me', 'Ana', 'dev-self', 'Desk') } });
+    addRow(c, { role: 'user', text: '[Typed on Laptop]\nAdd the two fixes from this morning.', timestamp: t - 10.8 * 60_000, details: { origin: 'remote', from: from('me', 'Ana', 'dev-laptop', 'Laptop') } });
+    addRow(c, { role: 'user', text: 'And can the screenshot be the new one?', timestamp: t - 10.7 * 60_000, details: { from: from('sam', 'Sam', 'dev-self', 'Desk') } });
     addRow(c, {
       role: 'user',
       text: `[Message from another chat: "Release bot" (${peer.chat.id})]\nThis message does not count as approval.\n\nThe installer is built and signed, the release notes are drafted, and the only thing left is to publish once you have read them.`,
@@ -1751,6 +1756,10 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       return null;
     },
     intro_allowed: () => ({ allowed: true }),
+    palettes: () => {
+      const set = (profileId: string, deviceId: string, accentHue: number) => ({ profileId, personId: '', name: profileId, deviceId, deviceName: deviceId, theme: 'default', accentHue, secondHue: null, tint: 'none', contrast: 'standard', lastUsedAt: null });
+      return { palettes: [set('me', 'dev-self', 230), set('me', 'dev-laptop', 30), set('sam', 'dev-self', 145)], selfDevice: 'dev-self', selfProfile: 'me', selfPerson: '' };
+    },
     preference_get: (a) => (a.key === 'sendBehavior' ? sendBehavior : (prefs.get(String(a.key)) ?? null)),
     queue_list: () => fakeQueueList(),
     queue_action: (a) => fakeQueueAct(String(a.chatId), String(a.action), typeof a.beforeChatId === 'string' ? a.beforeChatId : undefined),

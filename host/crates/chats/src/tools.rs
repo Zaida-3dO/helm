@@ -694,13 +694,23 @@ fn this_chat(ctx: &ToolCtx, _a: Value) -> ToolResult {
 /// is read from this PC's copy of it, and from the device itself for pages the copy lacks.
 async fn read_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    match remote_for(&ctx, &id) {
-        Some(r) => read_mirror_chat(&ctx, r, &id, &a).await,
+    let store = db(&ctx)?;
+    let mut out = match remote_for(&ctx, &id) {
+        Some(r) => read_mirror_chat(&ctx, r, &id, &a).await?,
         // The reads are plain SQLite: off the async runtime.
         None => tokio::task::spawn_blocking(move || read_local_chat(&ctx, a))
             .await
-            .map_err(|e| ToolError::maybe(e.to_string()))?,
+            .map_err(|e| ToolError::maybe(e.to_string()))??,
+    };
+    if let Some(messages) = out["messages"].as_array_mut() {
+        store
+            .snapshot(|tx| {
+                crate::palettes::name_senders(tx, messages);
+                Ok::<_, rusqlite::Error>(())
+            })
+            .map_err(|e| ToolError::maybe(e.to_string()))?;
     }
+    Ok(out)
 }
 
 /// Where `app_read_chat` starts: the newest page, older than a cursor, forward from a cursor,
@@ -969,6 +979,9 @@ fn read_message_row(id: &str, r: &Value, cap: usize) -> Value {
     if let Some(t) = r["toolName"].as_str() {
         m["tool"] = json!(t);
     }
+    if r["details"]["from"].is_object() {
+        m["from"] = r["details"]["from"].clone();
+    }
     m
 }
 
@@ -1095,7 +1108,9 @@ fn page_rows(
 ) -> rusqlite::Result<Vec<Value>> {
     let asc = where_id.starts_with("id >");
     let mut st = tx.prepare(&format!(
-        "SELECT id, role, text, tool_name, timestamp FROM messages
+        "SELECT id, role, text, tool_name, timestamp,
+             CASE WHEN json_valid(details) THEN json_extract(details, '$.from') END
+         FROM messages
          WHERE chat_id = ?1 AND active = 1 AND {where_id}
            AND (role IN ('user', 'assistant') OR (?3 AND role = 'toolResult'))
            AND (text <> '' OR role = 'toolResult')
@@ -1118,6 +1133,10 @@ fn page_rows(
             }
             if let Some(t) = r.get::<_, Option<String>>(3)? {
                 m["tool"] = json!(t);
+            }
+            let from = r.get::<_, Option<String>>(5)?;
+            if let Some(f) = from.and_then(|f| serde_json::from_str::<Value>(&f).ok()) {
+                m["from"] = f;
             }
             Ok(m)
         })?
@@ -2908,7 +2927,7 @@ fn flag_attention(ctx: &ToolCtx, a: Value, limits: &crate::flags::FlagLimits) ->
     Ok(json!({"status": filed.as_str()}))
 }
 
-const HELD_FLAG_NOTE: &str = "Not filed yet: this chat is set to run to completion. If there is a default that is easy to undo, take it, say so in one line and carry on. If only the user can clear this (a sign-in, money, live data, a step that cannot be undone, or a choice they asked to make), file it again and it goes through.";
+const HELD_FLAG_NOTE: &str = "Not filed yet: this chat is set to run to completion. If there is a default that is easy to undo, take it, say so in one line and carry on. If this needs the user (a sign-in, money, live data, a step that cannot be undone, or a choice they asked to make), file it again and it goes through.";
 
 const MUTED_FLAG_NOTE: &str = "This chat is muted, so the user is not notified; the flag stays in the chat and in the inbox's Muted group.";
 
@@ -2933,6 +2952,14 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         .when(helm_hosttools::Condition::Worker)
         .self_locking(),
         crate::end_check::question,
+    )
+    .blocking(
+        ToolSpec::read(
+            "app_palettes",
+            "Each person's colour settings on each of their PCs (theme, accentHue, secondHue, tint, contrast, lastUsedAt), answered also while a PC is off. A message's `from` in app_read_chat names the profileId and deviceId to look up.",
+            obj(json!({}), &[]),
+        ),
+        crate::palettes::tool,
     )
     .blocking(
         ToolSpec::read(

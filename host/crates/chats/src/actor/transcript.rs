@@ -278,6 +278,7 @@ impl Actor {
                 status: MessageStatus::Complete,
                 details: MessageDetails {
                     submission_id: Some(sid.clone()),
+                    from: crate::sender::of(&self.sh.db, &sid),
                     mode: sub.as_ref().map(|s| s.mode),
                     origin: sub
                         .as_ref()
