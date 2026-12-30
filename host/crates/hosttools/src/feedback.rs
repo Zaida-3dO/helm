@@ -333,7 +333,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
             "app_feedback",
-            "Rate one of Helm's own features so the user can see what helps you: feature (what you used or missed), score from -2 (got in the way) to 2 (helped a lot), kind (existing, missing, remove or tweak) and a short note. Once per feature per turn; it is stored on this machine only. Use it when a Helm feature clearly helped or hindered the work, not for every call.",
+            "Rate a Helm feature you used: score -2 (got in the way) to 2 (helped a lot). A rating is not a request. A bug, or anything to add, change or remove, is a task on the task board, which is the one list of what was asked for and what is left. File it with the board's own tools, in the project it concerns, with the user's words in the body, a priority, links and one loop for each thing to check. No board tools in this chat (look with app_mcp_tools too): app_mcp_servers {action: \"list\"}, then add the board with {action: \"add\", askUser: true}. Give feature (what you used or missed), kind (existing, missing, remove or tweak) and a short note. Once per feature per turn; it is stored on this machine only. Use it when a Helm feature clearly helped or hindered the work, not for every call.",
             json!({
                 "type": "object",
                 "properties": {

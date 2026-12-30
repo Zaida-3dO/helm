@@ -56,6 +56,9 @@ export function FeedbackTab() {
           </Button>
         </span>
       </div>
+      <p className="usage-fine">
+        Ratings only. Something to fix or add is a task on your task board: ask a chat to file it.
+      </p>
       {error && (
         <p className="usage-notice" data-state="inactive" data-testid="feedback-error">
           {error}
@@ -63,7 +66,7 @@ export function FeedbackTab() {
       )}
       {features && features.length === 0 && (
         <p className="usage-notice" data-state="inactive" data-testid="feedback-empty">
-          No agent has rated a Helm feature yet. Agents file feedback with the app_feedback tool when a feature helps or gets in the way; it stays on this computer.
+          No agent has rated a Helm feature yet. Agents rate with the app_feedback tool when a feature helps or gets in the way; ratings stay on this computer.
         </p>
       )}
       <div className="fb-list">
