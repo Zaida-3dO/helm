@@ -1453,6 +1453,7 @@ dd {
   min-height: 0;
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 .settings-grid[data-narrow] {
   grid-template-columns: minmax(0, 1fr);
@@ -1493,6 +1494,7 @@ dd {
 .settings-list-item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: var(--space-3);
   width: 100%;
   padding: var(--space-2) var(--space-3);
