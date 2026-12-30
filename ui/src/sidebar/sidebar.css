@@ -15,6 +15,8 @@
   --sb-accent-mark: var(--accent-mark, var(--accent));
   --sb-select-share: var(--chat-selected-accent, 11%);
   --sb-chat-h: 34px;
+  /* What a second line adds: the row stays inside the list's place for it (HEIGHTS.twoLine). */
+  --sb-second-line: 20px;
   --sb-header-h: 38px;
   --sb-bar-inset: 8px;
   position: relative;
@@ -30,6 +32,7 @@
 
 .sb-root[data-compact='true'] {
   --sb-chat-h: 26px;
+  --sb-second-line: 10px;
   --sb-header-h: 32px;
   --sb-bar-inset: 6px;
 }
@@ -603,6 +606,10 @@
   gap: 3px;
 }
 
+.sb-root[data-compact='true'] .sb-chat-text {
+  gap: 0;
+}
+
 .sb-chat-title {
   font-size: 14px;
   overflow: hidden;
@@ -620,12 +627,12 @@
 }
 
 .sb-root[data-view='activity'] .sb-chat {
-  height: calc(var(--sb-chat-h) + 20px);
+  height: calc(var(--sb-chat-h) + var(--sb-second-line));
   padding-left: 12px;
 }
 
 .sb-root[data-view='activity'] .sb-chat-wrap {
-  height: calc(var(--sb-chat-h) + 20px);
+  height: calc(var(--sb-chat-h) + var(--sb-second-line));
 }
 
 /* The far-right cluster: activity phrase, queue, needs-you flag, the one status icon, and the age

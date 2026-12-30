@@ -72,6 +72,8 @@ export class PanelModel {
   place: PlaceId | null = null;
   /** The place a document was opened from; the document's header leads back to it. */
   from: PlaceId | null = null;
+  /** The chats (views) the Flagged list was left open over. */
+  private readonly flaggedOver = new Set<string>();
 
   private readonly rules: (kind: string) => KindRules | undefined;
 
@@ -236,6 +238,18 @@ export class PanelModel {
     this.hidden = true;
   }
 
+  /**
+   * The Flagged list belongs to the chat it was opened over, as that chat's documents do: moving
+   * to another chat puts it away, and coming back brings it out again.
+   */
+  switchChat(from: string | null, to: string | null): void {
+    if (this.place === 'flagged') {
+      this.flaggedOver.add(PanelModel.view(from));
+      this.closePlace();
+    } else this.flaggedOver.delete(PanelModel.view(from));
+    if (!this.place && this.flaggedOver.has(PanelModel.view(to))) this.openPlace('flagged');
+  }
+
   /** Closes the place; the chat has the room again, or the documents that were open beside it. */
   closePlace(): void {
     this.place = null;
@@ -322,6 +336,7 @@ export class PanelModel {
    */
   carry(from: string, to: string): number {
     if (from === to || from === '' || to === '') return 0;
+    if (this.flaggedOver.delete(from)) this.flaggedOver.add(to);
     let moved = 0;
     for (const t of this.tabs) {
       if (t.set !== from) continue;
@@ -347,6 +362,7 @@ export class PanelModel {
     for (const t of this.tabs.filter((x) => x.set === set)) this.close(t.id, 'evicted');
     this.selected.delete(set);
     this.slotUsed.delete(set);
+    this.flaggedOver.delete(set);
   }
 
   /** Moves a displayed tab to `toIndex` among the view's displayed tabs. */

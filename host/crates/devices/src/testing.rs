@@ -6,7 +6,7 @@ use crate::serve::{ChatPort, ChatState, PageScope, PanelRead, PortResult, SentFi
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MoveOp,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
     MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
     PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
@@ -180,6 +180,7 @@ pub struct FakeState {
     pub exported: Vec<String>,
     pub organized: Vec<OrganizeArgs>,
     pub unread_marked: Vec<String>,
+    pub read_marked: Vec<String>,
     pub muted: Vec<MuteArgs>,
     pub profiles_moved: Vec<MoveProfileArgs>,
     pub permission_set: Vec<SetPermissionArgs>,
@@ -757,6 +758,11 @@ impl ChatPort for FakePort {
 
     fn mark_unread(&self, chat_id: String) -> BoxFut<'_, PortResult<()>> {
         self.st().unread_marked.push(chat_id);
+        ready(Ok(()))
+    }
+
+    fn mark_read(&self, a: MarkReadArgs) -> BoxFut<'_, PortResult<()>> {
+        self.st().read_marked.push(a.chat_id);
         ready(Ok(()))
     }
 

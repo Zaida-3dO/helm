@@ -61,6 +61,7 @@ import { SIDE_CHAT_KIND, setSideChatOps } from './sidechat/index.tsx';
 import { sideChatAnchor } from './sidechat/anchor.ts';
 import { anchorSession } from './transcript/session.ts';
 import { readingRow } from './transcript/readingRow.ts';
+import { anchorRow, scrollMemory } from './transcript/scrollMemory.ts';
 // Settings → Chat registers itself.
 import './settings/chat/index.tsx';
 import { parseChatElements, type ChatElements } from './settings/chat/elements.ts';
@@ -79,12 +80,22 @@ export interface ChatViewProps {
   sendShortcut: SendShortcut;
 }
 
+function watchVisibility(changed: () => void): () => void {
+  if (typeof document === 'undefined') return () => undefined;
+  document.addEventListener('visibilitychange', changed);
+  return () => document.removeEventListener('visibilitychange', changed);
+}
+const windowVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+
 export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatViewProps) {
   const view = useSyncExternalStore(store.subscribe, () => store.view(chatId));
   const [notice, setNotice] = useState<string | null>(null);
   const [mcpNotice, setMcpNotice] = useState<ReturnType<typeof chatMcpNotice>>(null);
   const [jumpTo, setJumpTo] = useState<number | null>(null);
   const [scrollSignal, setScrollSignal] = useState(0);
+  const [resume] = useState(() => scrollMemory.recall(chatId, Date.now()));
+  // The message to read around, for the first load only, when the newest page stops short of it.
+  const resumeRow = useRef(anchorRow(resume));
   const [editing, setEditing] = useState<EditState | null>(null);
   const [rollConfirm, setRollConfirm] = useState<ConfirmSpec | null>(null);
   const setTextRef = useRef<(text: string) => void>(() => undefined);
@@ -195,7 +206,14 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       const [{ chat, thread }, fresh] = await Promise.all([ops.get(chatId), ops.page(chatId, { stack: true })]);
       store.chat(chat);
       store.thread(thread);
-      return fresh;
+      const back = resumeRow.current;
+      resumeRow.current = null;
+      if (back === null || !fresh.hasOlder || fresh.messages.some((r) => r.id <= back)) return fresh;
+      // The reader left further up than the newest page reaches.
+      const around = await ops.page(chatId, { around: back, inclusive: true, stack: true }).catch(() => null);
+      if (!around) return fresh;
+      store.setKeep(chatId, 'oldest');
+      return around;
     });
     const top = page.messages.reduce((m, r) => Math.max(m, r.id), 0);
     readUpTo.current = Number.isFinite(readUpTo.current) ? Math.max(readUpTo.current, top) : top;
@@ -262,21 +280,22 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const unreadToken = chat?.unread.markToken ?? null;
   const completionId = chat?.unread.completionId ?? null;
   useEffect(() => {
-    if (!unreadToken || cleared.current !== null || remote) return;
+    if (!unreadToken || cleared.current !== null) return;
     cleared.current = unreadToken;
     void ops.clearUnread(chatId, unreadToken).catch(() => undefined);
-  }, [unreadToken, ops, chatId, remote]);
+  }, [unreadToken, ops, chatId]);
   const loaded = chat !== null;
   useEffect(() => {
     // Loaded without a mark: any mark made from now on is one the user made while here.
     if (loaded && unreadToken === null && cleared.current === null) cleared.current = '';
   }, [loaded, unreadToken]);
   const status = chat?.status;
+  // A reply that lands while the window is hidden is read when the window comes back.
+  const visible = useSyncExternalStore(watchVisibility, windowVisible);
   useEffect(() => {
-    if (!completionId || !status || isBusy(status) || remote) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (!completionId || !status || isBusy(status) || !visible) return;
     void ops.ackCompletion(chatId, completionId).catch(() => undefined);
-  }, [completionId, status, ops, chatId, remote]);
+  }, [completionId, status, ops, chatId, visible]);
   const behavior = thread?.sendBehavior ?? HOME_SEND_BEHAVIOR;
   const busy = chat ? isBusy(chat.status) : false;
 
@@ -591,6 +610,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         ctx={ctx}
         jumpToRowId={jumpTo}
         scrollSignal={scrollSignal}
+        resume={resume}
+        onLeave={(anchors) => scrollMemory.leave(chatId, anchors, Date.now())}
         sessionMarks={view.sessionMarks}
         queue={queue}
         onLoadOlder={async () => {

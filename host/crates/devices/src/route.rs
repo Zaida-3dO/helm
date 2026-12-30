@@ -2096,6 +2096,7 @@ impl RemoteChats for Mirror {
             let wire = match op.as_str() {
                 "chat_compact" => "compact",
                 "unread_mark" => "mark_unread",
+                "unread_clear" | "completion_ack" => "mark_read",
                 "chat_mute" => "mute",
                 "chat_set_permission_mode" => "set_permission",
                 "chat_set_fast_mode" => "set_fast_mode",
@@ -2120,7 +2121,15 @@ impl RemoteChats for Mirror {
             // The open-item state answers with the chat record: keep this PC's copy's state
             // in step. An explicit null is a real value here: the chat is folded again.
             let st = args.get("state").cloned();
+            let read = match op.as_str() {
+                "unread_clear" => Some("markToken"),
+                "completion_ack" => Some("completionId"),
+                _ => None,
+            };
             m.change(&chat_id, wire, args, move |rec| {
+                if let Some(u) = read.and_then(|f| Some((f, rec.get_mut("unread")?))) {
+                    u.1[u.0] = Value::Null;
+                }
                 if let Some(on) = muted {
                     rec.insert("muted".into(), json!(on));
                 }

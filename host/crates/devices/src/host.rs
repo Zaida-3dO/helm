@@ -13,7 +13,7 @@ use crate::serve::{ChatPort, ChatState, PageScope, PortResult, SentFile};
 use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
-    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MoveOp,
+    DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
     MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs,
     PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
     ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
@@ -995,8 +995,8 @@ impl ChatPort for HostPort {
                 .flatten()
             })
             .unwrap_or(0) as usize;
-        let waiting =
-            record.unread.completion_id.is_some() || interactions > 0 || consent_pending > 0;
+        // As on this PC: a reply nobody has read yet waits to be read, it does not need the person.
+        let waiting = interactions > 0 || consent_pending > 0;
         let mut chat = RemoteChat::from_record(
             &record,
             person,
@@ -1647,6 +1647,27 @@ impl ChatPort for HostPort {
         Box::pin(async move {
             self.here(&chat_id)?;
             self.op("unread_mark", json!({ "chatId": chat_id })).await?;
+            Ok(())
+        })
+    }
+
+    fn mark_read(&self, a: MarkReadArgs) -> BoxFut<'_, PortResult<()>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            if let Some(token) = a.token {
+                self.op(
+                    "unread_clear",
+                    json!({ "chatId": a.chat_id, "token": token }),
+                )
+                .await?;
+            }
+            if let Some(id) = a.completion_id {
+                self.op(
+                    "completion_ack",
+                    json!({ "chatId": a.chat_id, "completionId": id }),
+                )
+                .await?;
+            }
             Ok(())
         })
     }

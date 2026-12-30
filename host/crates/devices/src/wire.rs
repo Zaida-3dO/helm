@@ -695,6 +695,17 @@ pub struct MuteArgs {
     pub muted: bool,
 }
 
+/// What the reader saw of a chat: the unread mark's token, the finished reply's id, or both.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarkReadArgs {
+    pub chat_id: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub completion_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrganizeArgs {
@@ -1120,6 +1131,7 @@ pub enum Op {
     ExportMarkdown(ChatIdArgs),
     Organize(OrganizeArgs),
     MarkUnread(ChatIdArgs),
+    MarkRead(MarkReadArgs),
     Mute(MuteArgs),
     MoveProfile(MoveProfileArgs),
     /// The composer's permission pick, applied on the PC that runs the chat.
@@ -1294,6 +1306,7 @@ impl Op {
             "export_markdown" => Op::ExportMarkdown(args(a)?),
             "organize" => Op::Organize(args(a)?),
             "mark_unread" => Op::MarkUnread(args(a)?),
+            "mark_read" => Op::MarkRead(args(a)?),
             "mute" => Op::Mute(args(a)?),
             "move_profile" => Op::MoveProfile(args(a)?),
             "set_permission" => Op::SetPermission(args(a)?),
@@ -1416,6 +1429,7 @@ impl Op {
                 | Op::ExportMarkdown(_)
                 | Op::Organize(_)
                 | Op::MarkUnread(_)
+                | Op::MarkRead(_)
                 | Op::Mute(_)
                 | Op::MoveProfile(_)
                 | Op::SetPermission(_)

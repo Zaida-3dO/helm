@@ -36,6 +36,10 @@ export interface VirtualListProps {
   scrollSignal?: number;
   /** A height guess for a row not yet measured (virtual.ts `estimateHeight`). */
   estimate?: (key: string) => number;
+  /** Rows to open on, where they sat when the reader left this chat; read on the first render only. */
+  resume?: readonly Anchor[] | null;
+  /** The list is going away: the rows in view, or null when the reader was at the newest. */
+  onLeave?: (anchors: readonly Anchor[] | null) => void;
 }
 
 const BOTTOM_SLACK = 24;
@@ -56,7 +60,7 @@ interface Rows {
   refs: Map<string, RowRef>;
 }
 
-export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest, jumpTo, onFollowChange, scrollSignal, estimate }: VirtualListProps) {
+export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest, jumpTo, onFollowChange, scrollSignal, estimate, resume, onLeave }: VirtualListProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const geometry = useRef<Geometry | null>(null);
   geometry.current ??= new Geometry(sharedHeights);
@@ -64,10 +68,12 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
   g.estimate = estimate ?? defaultEstimate;
   const [, setTick] = useState(0);
   const [view, setView] = useState({ top: 0, height: 800 });
-  const following = useRef(true);
-  const [showJump, setShowJump] = useState(false);
+  // A place none of whose rows are here any more is let go: the list opens at the newest.
+  const [resumed] = useState(() => (resume?.some((a) => keys.includes(a.key)) ? [...resume] : null));
+  const following = useRef(resumed === null);
+  const [showJump, setShowJump] = useState(resumed !== null);
   /** Rows in view, preferring those whose top edge is visible; delta is the DOM distance from the scroller's top. */
-  const anchors = useRef<Anchor[]>([]);
+  const anchors = useRef<Anchor[]>(resumed ?? []);
   /** The row a jump landed on, kept where the jump put it while rows above it settle, until the
    *  reader scrolls. Marked on the scroller (`data-held`) for whoever asks where the reader is. */
   const held = useRef<Anchor | null>(null);
@@ -328,6 +334,18 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
       if (el) el.scrollTop = el.scrollHeight;
     });
   };
+
+  const leave = useRef(onLeave);
+  leave.current = onLeave;
+  useLayoutEffect(() => {
+    if (resumed) {
+      suppressPagingUntil.current = Date.now() + 500;
+      onFollowChange?.(false);
+    }
+    return () => leave.current?.(following.current ? null : anchors.current);
+    // The first render's place, and the last one on the way out.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const signalSeen = useRef(scrollSignal);
   useEffect(() => {

@@ -9,7 +9,7 @@ import { claudeHold, holdLine, waitReason, type Reader } from '../composer/inFli
 import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
 import { FoldRow, NudgeLine, ProgressLine, Row, type RowContext } from './Rows.tsx';
-import { VirtualList } from './VirtualList.tsx';
+import { VirtualList, type VirtualListProps } from './VirtualList.tsx';
 import { messageTimeFull, skillsByReply } from './rowMeta.ts';
 import { estimateItem, layout, opensTurn, revealKey, type Item } from './workBlocks.ts';
 import { AgentGroup } from './subagents/AgentGroup.tsx';
@@ -25,6 +25,9 @@ export interface TranscriptProps {
   jumpToRowId?: number | null;
   /** Changes when the transcript should jump to the newest message and follow it (the reader sent one). */
   scrollSignal?: number;
+  /** Where the reader was when they left this chat, and where they are as they leave (VirtualList). */
+  resume?: VirtualListProps['resume'];
+  onLeave?: VirtualListProps['onLeave'];
   /** Where the loaded rows meet a roll-over session boundary; each meeting draws a divider. */
   sessionMarks?: SessionMark[];
   /**
@@ -62,7 +65,7 @@ function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
   );
 }
 
-export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks }: TranscriptProps) {
+export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks, resume, onLeave }: TranscriptProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // Each older session of the stack carries the divider drawn where its rows end.
   const dividers = useMemo(
@@ -157,6 +160,8 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
       onFollowChange={onFollowChange}
       jumpTo={jumpKey}
       scrollSignal={scrollSignal}
+      resume={resume}
+      onLeave={onLeave}
       estimate={(k) => (k.startsWith('q:') ? QUEUED_ESTIMATE : estimateItem(byKey.get(k)))} // height guesses for unmeasured rows
       render={(k) => {
         if (k.startsWith('q:')) {

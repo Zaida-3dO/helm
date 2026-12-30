@@ -47,6 +47,8 @@ test('stale chat and thread revisions are dropped', () => {
   let v = applyChat(emptyView('c1'), chat({ revision: 3, title: 'a' }));
   assert.equal(applyChat(v, chat({ revision: 3, title: 'b' })).chat?.title, 'a');
   assert.equal(applyChat(v, chat({ revision: 4, title: 'b' })).chat?.title, 'b');
+  // A chat on another PC: a draft saved here arrives under the revision already held.
+  assert.equal(applyChat(v, chat({ revision: 3, draft: 'typed', draftRevision: 9 })).chat?.draft, 'typed');
   v = applyThread(v, thread({ revision: 2, permissionMode: 'plan' }));
   assert.equal(applyThread(v, thread({ revision: 1 })).thread?.permissionMode, 'plan');
   assert.equal(applyThread(v, thread({ revision: 3 })).thread?.permissionMode, null);

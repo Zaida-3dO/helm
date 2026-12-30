@@ -264,6 +264,19 @@ test('a place shows over the documents, one at a time, and a document opened fro
   m.open('file', 'e', {}, { intent: 'user' }, 'c1');
   m.back();
   assert.deepEqual([m.place, m.maximized], ['pages', true]);
+  // The Flagged list alone belongs to the chat it was opened over, and follows a roll over.
+  m.switchChat('c1', 'c2');
+  assert.equal(m.place, 'pages', 'the other places stay');
+  m.openPlace('flagged');
+  m.switchChat('c2', 'c3');
+  assert.equal(m.place, null);
+  m.carry('c2', 'c4');
+  m.switchChat('c3', 'c4');
+  assert.equal(m.place, 'flagged');
+  m.closePlace();
+  m.switchChat('c4', 'c3');
+  m.switchChat('c3', 'c4');
+  assert.equal(m.place, null, 'closed is closed');
 });
 
 test('closing a tab falls back to a more recently used slot', () => {

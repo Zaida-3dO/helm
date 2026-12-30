@@ -95,6 +95,21 @@
   display: block;
   flex: none;
   fill: var(--accent-2);
+  animation: ui-star-shimmer 2.4s ease-in-out infinite;
+}
+/* The unread star shimmers. Quiet effects and reduced motion keep it still. */
+@keyframes ui-star-shimmer {
+  50% {
+    opacity: 0.45;
+  }
+}
+:root[data-effects='quiet'] .ui-star {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-star {
+    animation: none;
+  }
 }
 
 /* ---- The wheel mark. ---- */

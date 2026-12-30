@@ -22,7 +22,7 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachPutArgs, AttachmentGetArgs, AttachmentRef, BlobReadArgs,
     BoardCancelArgs, BoardReadArgs, Caller, ChatIdArgs, CheckpointArgs, ConsentDecideArgs,
     CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs,
-    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs, Hello, MoveOp,
+    ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs, Hello, MarkReadArgs, MoveOp,
     MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs,
     PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs,
     ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
@@ -265,6 +265,8 @@ pub trait ChatPort: Send + Sync {
     /// Move, nest, pin or reorder the chat in this install's sidebar.
     fn organize(&self, a: OrganizeArgs) -> BoxFut<'_, PortResult<Value>>;
     fn mark_unread(&self, chat_id: String) -> BoxFut<'_, PortResult<()>>;
+    /// Another PC showed the chat to its person: clear the mark or the finished reply it saw.
+    fn mark_read(&self, a: MarkReadArgs) -> BoxFut<'_, PortResult<()>>;
     fn set_muted(&self, a: MuteArgs) -> BoxFut<'_, PortResult<()>>;
     /// Label the chat with one of this install's profiles.
     fn move_profile(&self, a: MoveProfileArgs) -> BoxFut<'_, PortResult<()>>;
@@ -1159,6 +1161,10 @@ impl Inner {
             Op::Organize(a) => done(self.port.organize(a).await?),
             Op::MarkUnread(a) => {
                 self.port.mark_unread(a.chat_id).await?;
+                done(json!({}))
+            }
+            Op::MarkRead(a) => {
+                self.port.mark_read(a).await?;
                 done(json!({}))
             }
             Op::Mute(a) => {

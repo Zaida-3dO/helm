@@ -125,6 +125,7 @@ class PanelStore {
 
   setCurrent(chatId: string | null): void {
     if (this.current === chatId) return;
+    this.model.switchChat(this.current, chatId);
     this.current = chatId;
     this.changed();
   }

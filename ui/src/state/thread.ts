@@ -164,7 +164,10 @@ export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace'
 
 export function applyChat(view: ThreadView, chat: ChatRecord): ThreadView {
   if (chat.id !== view.chatId) return view;
-  if (view.chat && view.chat.revision >= chat.revision) return view;
+  // A chat that runs on another PC keeps that PC's revision, and its draft is saved here: the
+  // same revision with a newer draft is news too.
+  const held = view.chat;
+  if (held && (held.revision > chat.revision || (held.revision === chat.revision && held.draftRevision >= chat.draftRevision))) return view;
   return { ...view, chat };
 }
 

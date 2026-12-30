@@ -239,6 +239,8 @@ async fn route(
         | "chat_export_markdown"
         | "chat_organize"
         | "unread_mark"
+        | "unread_clear"
+        | "completion_ack"
         | "chat_mute"
         // The composer's picks and the chat view's actions, applied where the chat runs.
         | "chat_set_permission_mode"

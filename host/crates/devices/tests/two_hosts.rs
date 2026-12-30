@@ -712,6 +712,11 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
             json!([{ "chatId": "c1", "groupProjectId": "proj-1", "position": 3, "pinned": true, "parentChatId": null }]),
         ),
         ("mark_unread", json!({"chatId": "c1"}), json!({})),
+        (
+            "mark_read",
+            json!({"chatId": "c1", "completionId": "k1"}),
+            json!({}),
+        ),
         ("mute", json!({"chatId": "c1", "muted": true}), json!({})),
         (
             "move_profile",
