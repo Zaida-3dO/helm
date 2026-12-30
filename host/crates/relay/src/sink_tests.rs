@@ -2424,6 +2424,37 @@ async fn a_telegram_message_through_the_real_send_path_never_counts_as_consent()
     assert!(r.is_ok(), "control: the same words typed do count: {r:?}");
 }
 
+/// One open board, `board-mobile`; every other id is no board.
+struct OneBoard;
+
+impl helm_chats::seams::ProjectGate for OneBoard {
+    fn project_archived(
+        &self,
+        _tx: &rusqlite::Transaction<'_>,
+        _id: &str,
+    ) -> rusqlite::Result<bool> {
+        Ok(false)
+    }
+    fn board(
+        &self,
+        _tx: &rusqlite::Transaction<'_>,
+        id: &str,
+    ) -> rusqlite::Result<Option<helm_chats::seams::BoardSummary>> {
+        Ok(
+            (id == "board-mobile").then(|| helm_chats::seams::BoardSummary {
+                id: id.to_owned(),
+                name: "Mobile".to_owned(),
+                repo: None,
+                folder_project_id: None,
+                folder_path: None,
+                archived: false,
+                closed: false,
+                stale: false,
+            }),
+        )
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     let e = env();
@@ -2436,6 +2467,9 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     services.insert(Arc::new(
         helm_core::profile::Profile::open(&e.dir.path().join("prof")).unwrap(),
     ));
+    services.insert(Arc::new(helm_chats::seams::ProjectGates(Arc::new(
+        OneBoard,
+    ))));
     let exec = AppExecutor::default();
     exec.wire(crate::exec::Wiring {
         services: Arc::new(services),
@@ -2503,6 +2537,26 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
         .map(|c| c.0.clone())
         .collect();
     assert!(!ops.contains(&"chat_mute".to_owned()), "{ops:?}");
+
+    // With no project named, the chat goes to the board that person's Telegram chats go to.
+    let paths = crate::people::telegram_paths(&e.dir.path().join("prof"), "p-sam");
+    std::fs::create_dir_all(paths.policy.parent().unwrap()).unwrap();
+    let file = crate::telegram::PolicyFile {
+        board_id: Some("board-mobile".to_owned()),
+        ..Default::default()
+    };
+    std::fs::write(&paths.policy, serde_json::to_vec(&file).unwrap()).unwrap();
+    exec.run("phone", person, start("k3")).await.unwrap();
+    let made = e
+        .ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|c| c.0 == "chat_create")
+        .map(|c| c.1.clone())
+        .unwrap();
+    assert_eq!(made["boardId"], "board-mobile", "{made}");
 
     // One long message whole, which a page of the chat cuts short.
     let long = "word ".repeat(2_000);

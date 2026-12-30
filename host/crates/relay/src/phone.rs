@@ -36,8 +36,8 @@ pub(crate) fn init(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     )
 }
 
-/// `app_create_chat` from the phone: a chat of that person's own, on the board they named or the
-/// default one, whose first message is their words in the page's frame. It notifies like any chat
+/// `app_create_chat` from the phone: a chat of that person's own, on the board they named, else
+/// their Telegram one, else the default, whose first message is their words in the page's frame. It notifies like any chat
 /// they start themselves, and hangs under no other.
 pub async fn create_chat(
     w: &Wiring,
@@ -100,11 +100,31 @@ pub async fn create_chat(
     }
 
     let boards = Boards::of(&w.services);
+    // With no project named, the board Telegram chats go to, so all of a person's chats from
+    // away from the desk sit together.
+    let telegram_board = w
+        .services
+        .get::<helm_core::profile::Profile>()
+        .and_then(|p| {
+            let paths = crate::people::telegram_paths(&p.dir, &profile.id);
+            let file = crate::telegram::load_file(&paths.policy);
+            crate::telegram::board_for(&p.dir, &profile.id, &file)
+        });
     let (board, folder) = db
         .snapshot(|tx| {
             let board = match s("projectId") {
                 Some(b) => Some(b.to_owned()),
-                None => boards.default_board(tx)?,
+                None => match telegram_board {
+                    // One that was closed or removed since must not stop the chat.
+                    Some(b)
+                        if boards
+                            .board(tx, &b)?
+                            .is_some_and(|x| !x.archived && !x.closed && !x.stale) =>
+                    {
+                        Some(b)
+                    }
+                    _ => boards.default_board(tx)?,
+                },
             };
             let folder = match &board {
                 Some(b) => boards.board(tx, b)?.and_then(|b| b.folder_path),
