@@ -235,6 +235,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     extensions.extend(helm_spanish::settings_extensions(services));
     extensions.push(helm_profiles::chat_fields::settings_extension());
     extensions.push(helm_chats::starter::settings_extension());
+    extensions.push(helm_chats::end_check::settings_extension());
     extensions.push(helm_projects::fields::settings_extension());
     extensions.push(helm_mcp::settings_key::settings_extension());
     if let Some(profile) = services.get::<helm_core::profile::Profile>() {

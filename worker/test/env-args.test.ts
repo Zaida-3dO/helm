@@ -358,6 +358,16 @@ test("the end-of-turn check sends a failing turn back once, then flags it", asyn
   assert.deepEqual(await decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit), {}, "the second failure ends the turn");
   assert.equal(notices.length, 1, "and flags it instead of blocking again");
   assert.ok(notices[0].includes("the marker line"), notices[0]);
+  // A program that outlives the limit, or the turn, is ended with everything it started: neither
+  // holds the turn open.
+  const slow = path.join(dir, "slow.mjs");
+  fs.writeFileSync(slow, "console.log('started');\nsetTimeout(() => {}, 30_000);\n");
+  const from = Date.now();
+  const late = (await decideEndCheck({}, `node ${slow}`, dir, emit, { limitMs: 1_500 })) as { reason?: string };
+  assert.ok(late.reason?.includes("longer than 2 seconds") && late.reason.includes("started"), late.reason);
+  const stopped = decideEndCheck({}, `node ${slow}`, dir, emit, { running: (stop) => setTimeout(stop, 200) });
+  assert.deepEqual(await stopped, {}, "a stopped turn is not sent back");
+  assert.ok(Date.now() - from < 10_000, `took ${Date.now() - from} ms`);
 });
 
 test("the appended prompt rides a file, not the command line; an older CLI stays inline up to a cap", () => {

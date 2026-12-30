@@ -99,6 +99,7 @@ impl Actor {
             .as_ref()
             .zip(self.sh.local.get())
             .and_then(|((server, model), seam)| seam.window(server, model));
+        self.launched_end_check = chat.end_check.clone();
         self.launched_as = local_of(&chat).map(|(server, model)| crate::local::id(&server, &model));
         self.pictures_warned = false;
         // The launch lists web search on this answer, and the actor remembers it: a send that
@@ -460,6 +461,17 @@ impl Actor {
         };
         seam.window(server, model)
             .is_some_and(|now| Some(now) != self.launched_window)
+    }
+
+    /// Whether the chat's end-of-turn check is another than the running worker was launched with.
+    /// As with the window, background work still running puts it off to the next idle turn start.
+    pub(super) fn end_check_moved(&self) -> bool {
+        !self.holds_work()
+            && self
+                .sh
+                .db
+                .snapshot(|tx| crate::end_check::get(tx, &self.chat_id))
+                .is_ok_and(|now| now != self.launched_end_check)
     }
 
     /// Close the idle worker so the next send starts one with the current settings.

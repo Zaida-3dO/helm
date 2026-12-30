@@ -886,7 +886,8 @@ async fn read_mirror_chat(
         for r in &rows[from..(from + limit as usize).min(rows.len())] {
             msgs.push(read_message_row(id, r, EXCERPT_BYTES));
         }
-        return Ok(read_result(chat, msgs, limit, true));
+        // More may lie on either side; a page past the end comes back empty.
+        return Ok(read_result(chat, msgs, true, true));
     }
     // Newest-first paging, from the newest or older than a cursor.
     let mut cursor = match start {
@@ -923,8 +924,9 @@ async fn read_mirror_chat(
         }
     }
     msgs.reverse();
-    let newer_possible = matches!(start, ReadStart::Before(_));
-    Ok(read_result(chat, msgs, limit, newer_possible))
+    let full = msgs.len() as i64 == limit;
+    let newer = full && matches!(start, ReadStart::Before(_));
+    Ok(read_result(chat, msgs, full, newer))
 }
 
 /// One transcript row as the tool shows it, with the link and the excerpt cut.
@@ -1019,20 +1021,26 @@ fn read_local_chat(ctx: &ToolCtx, a: Value) -> ToolResult {
     if let ReadStart::Query(q) = &start {
         return read_local_query(ctx, &id, &chat, limit, include_tools, q);
     }
-    let msgs: Vec<Value> = db(ctx)?
+    let full = |rows: &[Value], asked: i64| rows.len() as i64 == asked;
+    let (msgs, older, newer) = db(ctx)?
         .snapshot(|tx| {
-            let rows = match start {
+            let page = match start {
                 // Centred: two selects, `limit/2` either side of the target.
                 ReadStart::Around(c) => {
                     let half = limit / 2;
                     let mut older = page_rows(tx, &id, "id < ?2", c, include_tools, half)?;
                     let mut newer = page_rows(tx, &id, "id >= ?2", c, include_tools, limit - half)?;
+                    let more = (full(&older, half), full(&newer, limit - half));
                     older.reverse();
                     older.append(&mut newer);
-                    older
+                    (older, more.0, more.1)
                 }
                 // Forward from a cursor: the next `limit` messages, oldest first.
-                ReadStart::After(f) => page_rows(tx, &id, "id > ?2", f, include_tools, limit)?,
+                ReadStart::After(f) => {
+                    let rows = page_rows(tx, &id, "id > ?2", f, include_tools, limit)?;
+                    let more = full(&rows, limit);
+                    (rows, true, more)
+                }
                 // Newest page, or older than a cursor.
                 ReadStart::Before(_) | ReadStart::Latest => {
                     let cursor = match start {
@@ -1041,15 +1049,15 @@ fn read_local_chat(ctx: &ToolCtx, a: Value) -> ToolResult {
                     };
                     let mut rows = page_rows(tx, &id, "id < ?2", cursor, include_tools, limit)?;
                     rows.reverse();
-                    rows
+                    let more = full(&rows, limit);
+                    (rows, more, more && matches!(start, ReadStart::Before(_)))
                 }
                 ReadStart::Query(_) => unreachable!("handled above"),
             };
-            Ok::<_, rusqlite::Error>(rows)
+            Ok::<_, rusqlite::Error>(page)
         })
         .map_err(|e| ToolError::maybe(e.to_string()))?;
-    let newer_possible = !matches!(start, ReadStart::Latest);
-    Ok(read_result(chat, msgs, limit, newer_possible))
+    Ok(read_result(chat, msgs, older, newer))
 }
 
 /// A page of one chat's kept messages, oldest first: `where_id` and `order` compare against
@@ -1185,8 +1193,8 @@ fn read_local_query(
 }
 
 /// The answer to `app_read_chat`: the messages within budget, and the cursors for the next
-/// page in each direction. `newer_possible` says rows newer than this page could be read.
-fn read_result(chat: Value, mut msgs: Vec<Value>, limit: i64, newer_possible: bool) -> Value {
+/// page in each direction, where `older` or `newer` says there may be one.
+fn read_result(chat: Value, mut msgs: Vec<Value>, older: bool, newer: bool) -> Value {
     // Keep the whole answer within budget by halving excerpts.
     let mut clipped = false;
     let mut cap = EXCERPT_BYTES;
@@ -1211,13 +1219,10 @@ fn read_result(chat: Value, mut msgs: Vec<Value>, limit: i64, newer_possible: bo
     if clipped {
         out["clipped"] = json!(true);
     }
-    let full = out["messages"]
-        .as_array()
-        .is_some_and(|m| m.len() as i64 == limit);
-    if let Some(o) = oldest.filter(|_| full) {
+    if let Some(o) = oldest.filter(|_| older) {
         out["beforeMessageId"] = json!(o);
     }
-    if let Some(n) = newest.filter(|_| full && newer_possible) {
+    if let Some(n) = newest.filter(|_| newer) {
         out["afterMessageId"] = json!(n);
     }
     out
@@ -2090,7 +2095,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     };
     if end_check.is_some() && device.is_some() {
         return Err(refuse(
-            "endCheck is stored on the PC the chat runs on, and a chat started on another PC does not carry one yet. Start it here, or set endCheck with app_update_chat once it runs on that PC.",
+            "endCheck is stored on the PC the chat runs on, so this PC cannot set it for a chat over there. Start the chat without it, and ask it with app_send_message to set its own (app_chat, action update, endCheck).",
         ));
     }
     if let Some(device) = device {
@@ -2185,10 +2190,6 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     }
     let chat = ctx.op("chat_create", args).await?;
     let id = chat["id"].as_str().unwrap_or_default().to_owned();
-    if let Some(cmd) = end_check {
-        ctx.op("chat_set_end_check", json!({"chatId": id, "command": cmd}))
-            .await?;
-    }
     // The chat that makes a chat is the only one besides the user that may mute or unmute it.
     db.write(|tx| {
         crate::mute::set_created_by(tx, &id, &ctx.caller_chat_id)?;
@@ -2252,6 +2253,9 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     // A chat on a local model whose first message waits for the card: say so in the answer.
     if let Some(why) = &sent.held_reason {
         made["held"] = json!(why);
+    }
+    if let Some(cmd) = &end_check {
+        made["endCheckChange"] = crate::end_check::stage(&id, cmd);
     }
     if watch {
         made["watch"] = watch_new_chat(&ctx, &id, &made);
@@ -2558,8 +2562,9 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         ctx.op("chat_set_rollover", json!({"chatId": id, "tokens": tokens}))
             .await?;
     }
-    if let Some(cmd) = end_check {
-        ctx.op("chat_set_end_check", json!({"chatId": id, "command": cmd}))
+    // Clearing the check is a chat's own to do; a command is staged (below).
+    if end_check == Some(None) {
+        ctx.op("chat_set_end_check", json!({"chatId": id, "command": null}))
             .await?;
     }
     // Whose chat it is, and who else sees it: any person's, named by their profile id (see the
@@ -2586,6 +2591,11 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let mut out = meta(&ctx, &id)?;
     if rollover.is_some() {
         out["rollover"] = json!(crate::autoroll::size_of(&rt(&ctx)?.sh, &id));
+    }
+    if let Some(Some(cmd)) = &end_check {
+        if out["endCheck"] != json!(cmd) {
+            out["endCheckChange"] = crate::end_check::stage(&id, cmd);
+        }
     }
     if let (Some(before), Ok(after)) = (
         fields_before,
@@ -2905,7 +2915,7 @@ kind is required and says what the message is: steer (an instruction or correcti
                     "muted": {"type": "boolean", "description": MUTED_ARG},
                     "watch": {"type": "boolean", "description": "Default true: you are woken when its turn ends, even if it never reports (a wait of up to a day). false if you wait on it yourself."},
                     "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId is required; folder is refused, watch never declares."},
-                    "endCheck": {"type": "string", "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. Only for a chat that runs on this PC."}
+                    "endCheck": {"type": "string", "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. The user approves it: the answer names the call. Only for a chat that runs on this PC."}
                 }),
                 &["message"],
             ),
@@ -2958,7 +2968,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
                     "rolloverTokens": {"type": ["integer", "null"], "minimum": 0, "description": "0: never by itself. null: the usual size again. Held between what the chat started with + 20000 and what its model holds; the answer's rollover block says the result."},
-                    "endCheck": {"type": ["string", "null"], "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. null clears it."},
+                    "endCheck": {"type": ["string", "null"], "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. The user approves a new one: the answer names the call. null clears it."},
                     "device": {"type": "string", "description": "Move the chat to this PC: a paired PC's name or id, or this one's to bring it here."},
                     "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
                     "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
@@ -3762,6 +3772,28 @@ mod tests {
         assert_eq!(msgs[4]["messageId"], m250);
         assert_eq!(r["result"]["beforeMessageId"], msgs[0]["messageId"]);
         assert_eq!(r["result"]["afterMessageId"], msgs[8]["messageId"]);
+        // Around the newest message the page is short, and still says there is more before it.
+        let newest = call(
+            &h,
+            &t,
+            &a,
+            "app_read_chat",
+            json!({"chatId": b, "limit": 1}),
+        )
+        .await["result"]["messages"][0]["messageId"]
+            .clone();
+        let r = call(
+            &h,
+            &t,
+            &a,
+            "app_read_chat",
+            json!({"chatId": b, "aroundMessageId": newest, "limit": 9}),
+        )
+        .await;
+        let msgs = r["result"]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 5, "{r}");
+        assert_eq!(r["result"]["beforeMessageId"], msgs[0]["messageId"]);
+        assert!(r["result"].get("afterMessageId").is_none(), "{r}");
         // After: paging forward picks up at the next message.
         let r = call(
             &h,
@@ -4904,7 +4936,7 @@ mod tests {
             6,
             "the caller and the five new chats: no refusal made a chat"
         );
-        // The job's own end-of-turn check rides with the new chat; on another PC it is refused.
+        // The job's own end-of-turn check is staged for the new chat; on another PC it is refused.
         let r = create(
             &h,
             &t,
@@ -4913,12 +4945,11 @@ mod tests {
         )
         .await;
         assert_eq!(r["ok"], true, "{r}");
+        let new_id = r["result"]["chatId"].as_str().unwrap();
+        assert!(r["result"]["endCheck"].is_null(), "not saved yet: {r}");
         assert_eq!(
-            h.col(&format!(
-                "SELECT end_check FROM chats WHERE id = '{}'",
-                r["result"]["chatId"].as_str().unwrap()
-            )),
-            ["node check.mjs"],
+            r["result"]["endCheckChange"]["nextCall"]["changes"],
+            json!({"chatEndChecks": {new_id: "node check.mjs"}}),
             "{r}"
         );
         let r = create(
@@ -5270,10 +5301,41 @@ mod tests {
         }
         let args = json!({"chatId": a, "rolloverTokens": "big"});
         assert_eq!(call(&h, &t, &b, "app_update_chat", args).await["ok"], false);
-        // The job's own end-of-turn check: stored as asked, an empty command refused, null clears.
+        // The job's own end-of-turn check: a command waits for the user, an empty one is refused,
+        // null clears it.
         let args = json!({"chatId": a, "endCheck": "node check.mjs"});
         let res = call(&h, &t, &b, "app_update_chat", args).await;
+        assert!(res["result"]["endCheck"].is_null(), "not saved: {res}");
+        let next = &res["result"]["endCheckChange"]["nextCall"];
+        assert_eq!(next["tool"], "app_stage_settings", "{res}");
+        let key = crate::end_check::settings_extension();
+        let part = &key.staged_parts(crate::end_check::KEY)[0];
+        let wanted = &next["changes"][crate::end_check::KEY];
+        assert!(part.staged_by(&json!({}), wanted), "setting one is staged");
+        assert!(
+            !part.staged_by(wanted, &json!({})),
+            "clearing one is not staged"
+        );
+        h.db.write(|tx| {
+            let card = key.staged_card(tx, &b, crate::end_check::KEY, wanted);
+            assert_eq!(card.unwrap()[1], "node check.mjs", "the whole command");
+            key.apply(tx, crate::end_check::KEY, wanted)
+                .map_err(rusqlite::Error::InvalidParameterName)
+        })
+        .unwrap();
+        let res = call(
+            &h,
+            &t,
+            &b,
+            "app_update_chat",
+            json!({"chatId": a, "endCheck": "node check.mjs"}),
+        )
+        .await;
         assert_eq!(res["result"]["endCheck"], json!("node check.mjs"), "{res}");
+        assert!(
+            res["result"].get("endCheckChange").is_none(),
+            "nothing to do: {res}"
+        );
         let args = json!({"chatId": a, "endCheck": "  "});
         assert_eq!(
             call(&h, &t, &b, "app_update_chat", args).await["ok"],

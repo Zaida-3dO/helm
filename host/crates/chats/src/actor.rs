@@ -454,6 +454,9 @@ struct Actor {
     /// started with, so a server that has since been restarted with another window gets a new
     /// worker before the next turn opens (see `local_window_moved`).
     launched_window: Option<u64>,
+    /// The end-of-turn check the running worker was launched with, which it keeps: a chat whose
+    /// check has changed since gets a new worker before its next turn opens.
+    launched_end_check: Option<String>,
     /// That setting changed while a turn ran: relaunch at the next idle point.
     relaunch_on_idle: bool,
     /// The relaunch held for the idle point is a change of provider (Claude to a local model or
@@ -669,6 +672,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         refused_closing: None,
         launched_web_tools: None,
         launched_window: None,
+        launched_end_check: None,
         relaunch_on_idle: false,
         provider_switch_pending: false,
         evicted: Vec::new(),

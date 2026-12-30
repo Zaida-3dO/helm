@@ -55,24 +55,9 @@ pub(crate) fn chat_set_end_check(
     rt: &ChatRuntime,
     a: ChatSetEndCheckArgs,
 ) -> Result<ChatRecord, ApiError> {
-    let command = a
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(c) = command {
-        if c.chars().count() > 2000 {
-            return Err(ApiError::bad_args("endCheck is at most 2000 characters."));
-        }
-    }
+    let command = crate::end_check::clean(a.command.as_deref()).map_err(ApiError::bad_args)?;
     rt.db()
-        .write(|tx| {
-            tx.execute(
-                "UPDATE chats SET end_check = ?1 WHERE id = ?2",
-                rusqlite::params![command, a.chat_id],
-            )
-            .map(|_| ())
-        })
+        .write(|tx| crate::end_check::set(tx, &a.chat_id, command))
         .map_err(|e| ApiError::internal(e.to_string()))?;
     rt.sh.events.emit(
         ChatEvent::Refresh {

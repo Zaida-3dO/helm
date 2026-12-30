@@ -32,7 +32,7 @@ import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
 import { IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal } from "./imageread.ts";
 import { decideStop, STARTUP_STOP_HOOK_ID, startupWanted, stopHook } from "./startupstop.ts";
-import { decideEndCheck, endCheckHook, END_CHECK_ENV, END_CHECK_HOOK_ID } from "./endcheck.ts";
+import { decideEndCheck, endCheckHook, END_CHECK_ENV, END_CHECK_HOOK_ID, type EndCheckStop } from "./endcheck.ts";
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
@@ -263,6 +263,8 @@ export class ClaudeDriver implements Driver {
   private readonly stopChannel: RequestChannel | undefined;
   /** The end-of-turn check command the chat's job declares (endcheck.ts); empty when none. */
   private readonly endCheckCommand: string;
+  /** Ends the end-of-turn check that runs now, when one does. */
+  private stopEndCheck: EndCheckStop | undefined;
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -577,6 +579,7 @@ export class ClaudeDriver implements Driver {
   async shutdown(reason: string): Promise<void> {
     if (this.shuttingDown) return this.exited;
     this.shuttingDown = true;
+    this.stopEndCheck?.();
     this.mcp?.close();
     this.ruleNotes?.close();
     this.deps.diag(`claude driver shutting down: ${reason}`);
@@ -953,9 +956,11 @@ export class ClaudeDriver implements Driver {
       return;
     }
     if (req.callback_id === END_CHECK_HOOK_ID) {
-      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, (text) =>
-        this.ch.emit({ type: "notice", text }),
-      ).then((r) => this.controlReply(requestId, r));
+      const notice = (text: string) => this.ch.emit({ type: "notice", text });
+      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, notice, { running: (stop) => (this.stopEndCheck = stop) }).then((r) => {
+        this.stopEndCheck = undefined;
+        this.controlReply(requestId, r);
+      });
       return;
     }
     if (req.callback_id === DUPLICATE_MCP_HOOK_ID) {
@@ -1273,6 +1278,7 @@ export class ClaudeDriver implements Driver {
   private markStopping(): void {
     if (this.stopping) return;
     this.stopping = true;
+    this.stopEndCheck?.();
     if (!this.turnOpen) this.turnOpen = true; // still starting: the settle below must still be reported
     this.interactions.dismissAll();
     clearTimeout(this.stopTimer);

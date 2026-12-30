@@ -8,7 +8,9 @@
 
 import { spawn } from "node:child_process";
 
+import { treeKill } from "../../process/kill.ts";
 import type { Json } from "../../protocol/types.ts";
+import { buildClaudeEnv } from "./env.ts";
 
 export const END_CHECK_ENV = "HELM_END_CHECK";
 export const END_CHECK_HOOK_ID = "helm-end-check";
@@ -26,26 +28,53 @@ export function endCheckHook(): Json {
   return { hookCallbackIds: [END_CHECK_HOOK_ID] };
 }
 
-/** Run the check once: whether it passed, and the tail of what it printed. */
-function run(command: string, cwd: string): Promise<{ ok: boolean; tail: string }> {
+/** Ends the check that runs now, and lets its turn end. */
+export type EndCheckStop = () => void;
+
+/**
+ * Run the check once: whether it passed, and the tail of what it printed. At the limit, or when
+ * the turn is stopped, everything the command started is ended and the answer goes out at once: a
+ * program left behind would keep the output open, and the turn with it.
+ */
+function run(command: string, cwd: string, limitMs: number, running?: (stop: EndCheckStop) => void): Promise<{ ok: boolean; tail: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, {
       shell: true,
       cwd,
-      timeout: CHECK_TIMEOUT_MS,
+      env: buildClaudeEnv(process.env, {}),
+      // A group of its own on POSIX, so the whole group can be ended.
+      detached: process.platform !== "win32",
       windowsHide: true,
     });
     let out = "";
-    child.stdout?.on("data", (d: Buffer) => {
-      out += d.toString();
-    });
-    child.stderr?.on("data", (d: Buffer) => {
-      out += d.toString();
-    });
-    child.on("error", () => resolve({ ok: false, tail: "the check command could not start" }));
-    child.on("close", (code) => {
-      const tail = out.length > TAIL_CHARS ? out.slice(out.length - TAIL_CHARS) : out;
-      resolve({ ok: code === 0, tail: tail.trim() });
+    let over = false;
+    const end = (ok: boolean, tail: string) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      resolve({ ok, tail });
+    };
+    const kill = () => {
+      treeKill(child.pid);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const keep = (d: Buffer) => {
+      out = (out + d.toString()).slice(-TAIL_CHARS);
+    };
+    const timer = setTimeout(() => {
+      const said = out.trim();
+      end(false, `it took longer than ${Math.round(limitMs / 1000)} seconds and was stopped${said === "" ? "" : `, after printing: ${said}`}`);
+      kill();
+    }, limitMs);
+    child.stdout?.on("data", keep);
+    child.stderr?.on("data", keep);
+    child.on("error", () => end(false, "the check command could not start"));
+    child.on("close", (code) => end(code === 0, out.trim()));
+    running?.(() => {
+      if (over) return;
+      end(true, "");
+      kill();
     });
   });
 }
@@ -61,8 +90,9 @@ export async function decideEndCheck(
   command: string,
   cwd: string,
   emit: (text: string) => void,
+  { limitMs = CHECK_TIMEOUT_MS, running }: { limitMs?: number; running?: (stop: EndCheckStop) => void } = {},
 ): Promise<Json> {
-  const { ok, tail } = await run(command, cwd);
+  const { ok, tail } = await run(command, cwd, limitMs, running);
   if (ok) return {};
   const detail = tail === "" ? "(no output)" : tail;
   if (input.stop_hook_active === true) {

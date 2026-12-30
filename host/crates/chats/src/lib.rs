@@ -75,6 +75,7 @@ pub mod claimed;
 pub mod clock;
 pub mod delete;
 pub mod edit;
+pub mod end_check;
 pub mod exits;
 pub mod failure;
 pub mod finished;

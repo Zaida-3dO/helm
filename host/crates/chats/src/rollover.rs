@@ -822,7 +822,17 @@ fn start(
                 kind: Some(MessageKind::RollOver),
                 wait: None,
             },
-        )?;
+        )
+        .inspect_err(|_| {
+            // The notice above said it was happening.
+            if auto_tokens.is_some() {
+                rt.add_context_row(
+                    &chat.id,
+                    ContextKind::Notice,
+                    "The roll-over did not start: this chat could not be asked for its hand-off. Helm tries again when the next turn ends.",
+                );
+            }
+        })?;
         Some(Request {
             id: request_id,
             mark,

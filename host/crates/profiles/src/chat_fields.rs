@@ -1,5 +1,5 @@
 //! Undo for what a chat changes about another chat that the chat's own row does not record:
-//! whether it is muted, the roll-over size it has of its own, which profile it belongs to and which
+//! whether it is muted, the roll-over size and end-of-turn check it has of its own, which profile it belongs to and which
 //! profiles it is shared with.
 //!
 //! `app_update_chat` reads a snapshot of the chat before and after (the `chat_fields_snapshot`
@@ -20,7 +20,7 @@ pub const KEY: &str = "chatFields";
 const NONE: &[StagedPart] = &[];
 
 /// One chat as these edits see it: muted or not, its profile, the profiles it is shared with, and
-/// its own roll-over size when it has one.
+/// its own roll-over size and end-of-turn check when it has them.
 pub fn snapshot(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Value> {
     let (profile, rollover): (String, Option<i64>) = tx.query_row(
         "SELECT profile_id, rollover_tokens FROM chats WHERE id = ?1",
@@ -40,6 +40,9 @@ pub fn snapshot(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Value> {
     if let Some(tokens) = rollover {
         snap["rolloverTokens"] = json!(tokens);
     }
+    if let Some(command) = helm_chats::end_check::get(tx, chat)? {
+        snap["endCheck"] = json!(command);
+    }
     Ok(snap)
 }
 
@@ -55,6 +58,7 @@ fn put_back(tx: &Transaction<'_>, chat: &str, snap: &Value) -> Result<(), String
     )
     .map_err(sql)?;
     helm_chats::autoroll::set_own(tx, chat, snap["rolloverTokens"].as_u64()).map_err(sql)?;
+    helm_chats::end_check::set(tx, chat, snap["endCheck"].as_str()).map_err(sql)?;
     if let Some(p) = snap["profileId"].as_str().filter(|p| !p.is_empty()) {
         if store::get(tx, p).map_err(|e| e.to_string())?.is_some() {
             store::assign(tx, &ids, p).map_err(|e| e.message())?;
@@ -94,7 +98,7 @@ impl SettingsExtension for ChatFields {
 
     fn describe(&self, key: &str) -> Option<Value> {
         (key == KEY).then(|| {
-            json!({"type": "object", "about": "Carries Undo for a chat's mute, roll-over size, profile and sharing, which app_update_chat changes."})
+            json!({"type": "object", "about": "Carries Undo for a chat's mute, roll-over size, end-of-turn check, profile and sharing, which app_update_chat changes."})
         })
     }
 
@@ -162,6 +166,8 @@ mod tests {
                 Ok::<_, rusqlite::Error>((bea, cato))
             })
             .unwrap();
+        db.write(|tx| helm_chats::end_check::set(tx, "c", Some("npm test")))
+            .unwrap();
         let snap = |db: &Database| db.snapshot(|tx| snapshot(tx, "c")).unwrap();
         let before = snap(&db);
         assert_eq!(before["muted"], false);
@@ -170,6 +176,7 @@ mod tests {
             let ids = ["c".to_owned()];
             helm_chats::mute::set_muted(tx, "c", true, 5)?;
             helm_chats::autoroll::set_own(tx, "c", Some(600_000))?;
+            helm_chats::end_check::set(tx, "c", None)?;
             store::assign(tx, &ids, &bea)?;
             store::share(tx, &ids, &cato, true)?;
             Ok(())
@@ -178,6 +185,10 @@ mod tests {
         let after = snap(&db);
         assert_eq!(after["muted"], true);
         assert_eq!(after["rolloverTokens"], 600_000);
+        assert_eq!(
+            (&before["endCheck"], after.get("endCheck")),
+            (&json!("npm test"), None)
+        );
         assert_eq!(after["profileId"], json!(bea));
         assert_eq!(after["sharedWith"], json!([cato]));
         let was = json!({ "c": after.clone() });

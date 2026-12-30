@@ -189,6 +189,9 @@ impl Actor {
             );
             self.relaunch_worker();
         }
+        if !busy && self.link.is_some() && !self.link_closing && self.end_check_moved() {
+            self.relaunch_worker();
+        }
         if !busy {
             let mut t = crate::timeline::SendTimeline::new(sid, sub.created_at, now());
             t.warm = self.ready;

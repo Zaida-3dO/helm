@@ -38,7 +38,7 @@ impl LaunchContributor for ProjectLaunch {
                 project_line(tx, ctx.chat_id, ctx.cwd)?,
                 startup::owes_startup(tx, ctx.chat_id)?,
                 repos::root(tx)?,
-                end_check(tx, ctx.chat_id)?,
+                helm_chats::end_check::get(tx, ctx.chat_id)?,
             ))
         });
         let (line, owes, root, end_check) = match read {
@@ -63,19 +63,6 @@ impl LaunchContributor for ProjectLaunch {
         }
         e
     }
-}
-
-/// The check command the chat's job declares, if any: the worker runs it at the end of every
-/// turn and sends the turn back once when it fails.
-fn end_check(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option<String>> {
-    Ok(tx
-        .query_row(
-            "SELECT end_check FROM chats WHERE id = ?1",
-            [chat_id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// Where git worktrees go, for a chat's instructions.

@@ -229,12 +229,14 @@ fn earlier_sessions(tx: &Connection, chat_id: &str) -> rusqlite::Result<i64> {
     )
 }
 
-/// What a successor takes from the chat it carries on: its own roll-over size. When the work has
+/// What a successor takes from the chat it carries on: its own roll-over size and its end-of-turn
+/// check. When the work has
 /// now rolled over twice or more on the usual size, the successor's agent is also told once, with
 /// its first message, that the size can be raised.
 pub(crate) fn inherit(tx: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE chats SET rollover_tokens = (SELECT rollover_tokens FROM chats WHERE id = ?1)
+        "UPDATE chats SET (rollover_tokens, end_check) =
+             (SELECT rollover_tokens, end_check FROM chats WHERE id = ?1)
          WHERE id = ?2",
         params![from, to],
     )?;
@@ -421,7 +423,10 @@ mod tests {
                     .unwrap()
             };
             set_own(tx, "a", Some(700_000))?;
+            crate::end_check::set(tx, "a", Some("npm test"))?;
             inherit(tx, "a", "c")?;
+            let check = crate::end_check::get(tx, "c")?;
+            assert_eq!(check.as_deref(), Some("npm test"), "the job's check goes on");
             assert_eq!(of("c").own, Some(700_000));
             assert_eq!(told("c"), None);
             // The second one, on the usual size, says it can be raised.
