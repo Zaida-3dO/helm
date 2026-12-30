@@ -32,7 +32,7 @@ pub struct Page {
     pub fresh: Vec<Value>,
     /// Item ids the hub removed for good.
     pub purged: Vec<String>,
-    /// True on the first sync of an empty mirror: the history is not new arrivals.
+    /// True while an empty mirror takes its history in: that is not new arrivals.
     pub first_sync: bool,
 }
 
@@ -158,7 +158,7 @@ impl Library {
     /// Page through everything pending, one transaction per page.
     fn sync_pages(&self) -> Result<(), HubError> {
         let mut since = self.seq();
-        let first_sync = since == 0;
+        let first_sync = since == 0 || store::history_pending(&self.db);
         for _ in 0..MAX_PAGES {
             let feed = self.hub.changes(since, PAGE)?;
             let more = feed.get("more").and_then(Value::as_bool).unwrap_or(false);

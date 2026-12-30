@@ -93,6 +93,8 @@ const K_SEQ: &str = "synced_seq";
 const K_UNSEEN: &str = "unseen";
 const K_LAST_SEEN: &str = "last_seen_seq";
 const K_INBOX_DAYS: &str = "inbox_days";
+/// 1 while the pages of an empty mirror's history are still coming in.
+const K_HISTORY: &str = "history_pending";
 
 fn state_i(tx: &rusqlite::Transaction<'_>, key: &str) -> rusqlite::Result<i64> {
     let value: String = tx
@@ -117,6 +119,11 @@ fn set_state(tx: &rusqlite::Transaction<'_>, key: &str, value: i64) -> rusqlite:
 /// The seq the mirror is synced up to.
 pub fn seq(db: &Database) -> i64 {
     db.snapshot(|tx| state_i(tx, K_SEQ)).unwrap_or(0).max(0)
+}
+
+/// Whether the first sync of an empty mirror stopped before its last page.
+pub fn history_pending(db: &Database) -> bool {
+    db.snapshot(|tx| state_i(tx, K_HISTORY)).unwrap_or(0) != 0
 }
 
 /// Items that arrived since the Library was last opened.
@@ -154,13 +161,14 @@ pub struct Applied {
     pub fresh: Vec<Json>,
     /// Item ids the hub removed for good.
     pub purged: Vec<String>,
-    /// True when the mirror was empty before this run: the history is not new arrivals.
+    /// True while an empty mirror takes its history in: that is not new arrivals.
     pub first_sync: bool,
 }
 
 /// Apply one changes-feed page — items, albums and memberships — in this one transaction, then
 /// move the synced seq on and count the new arrivals. `count_fresh` is false on the first sync of
-/// an empty mirror: its history is not new arrivals.
+/// an empty mirror: its history is not new arrivals. That is remembered until its last page, so a
+/// sync that stops half way does not count the rest.
 pub fn apply_page(
     tx: &rusqlite::Transaction<'_>,
     feed: &Json,
@@ -270,6 +278,10 @@ pub fn apply_page(
     let feed_seq = seq_of(feed);
     let current = state_i(tx, K_SEQ)?;
     set_state(tx, K_SEQ, feed_seq.max(current))?;
+    if !count_fresh {
+        let more = feed.get("more").and_then(Json::as_bool).unwrap_or(false);
+        set_state(tx, K_HISTORY, i64::from(more))?;
+    }
     if count_fresh && !fresh.is_empty() {
         let seen = state_i(tx, K_UNSEEN)?;
         set_state(tx, K_UNSEEN, seen + fresh.len() as i64)?;

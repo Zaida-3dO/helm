@@ -103,7 +103,12 @@ impl LibraryHub for FakeHub {
                         "items": [], "albums": [], "memberships": [], "seq": 0, "more": false,
                     }));
                 }
-                Ok(pages.remove(0))
+                let page = pages.remove(0);
+                // A page marked `drop` is the line going between two pages.
+                if page.get("drop").is_some() {
+                    return Err(HubError::Unreachable);
+                }
+                Ok(page)
             }
             "/library/status" => self.status.lock().unwrap().clone(),
             _ => Err(HubError::Unreachable),
@@ -453,8 +458,18 @@ fn a_deleted_row_disappears() {
 fn the_unseen_count_starts_after_the_first_sync() {
     let h = harness();
     h.hub.push_page(json!({
-        "items": [item("a", 7, "me", 1, "2026-12-23T10:00:00.000Z"),
-                  item("b", 7, "me", 2, "2026-12-23T11:00:00.000Z")],
+        "items": [item("a", 7, "me", 1, "2026-12-23T10:00:00.000Z")],
+        "albums": [],
+        "memberships": [],
+        "seq": 1,
+        "more": true,
+    }));
+    h.hub.push_page(json!({ "drop": true }));
+    h.lib.mark_dirty();
+    assert!(h.lib.sync().is_err());
+    // The next sync carries on with the same history.
+    h.hub.push_page(json!({
+        "items": [item("b", 7, "me", 2, "2026-12-23T11:00:00.000Z")],
         "albums": [],
         "memberships": [],
         "seq": 2,
