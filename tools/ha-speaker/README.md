@@ -233,9 +233,9 @@ own turn: an announcement cancels the running pipeline, and a delayed one
 races the automation into double speech. Automation-side lines
 (`did_not_catch_that`, `speech_down`, `stuck_try`) are decided there, not
 here — one probe each for hearing (:18950) and voice (:18960) tells
-"hearing down", "voice down" and "machine down" apart; a turn that ended
-with no stored code and both probes healthy stays quiet (that is what a
-spoken "never mind" or "cancel" should do); and a satellite stuck in
+"hearing down", "voice down" and "machine down" apart; listening that ends with nothing heard and both probes healthy plays the
+short sign-off (`stopping`), and a spoken "never mind" or "cancel" gets the
+same words from a Home Assistant sentence trigger, so ending is never silent; and a satellite stuck in
 processing for a full minute gets its own line whose announcement cancels
 the hung run.
 
@@ -252,8 +252,7 @@ if the hub ever rewords it, that turn just speaks live words again. The log
 says so when http 401/403 refuses a turn (a wrong speaker token or scope is a
 setup mistake).
 
-Situations deliberately left with no line: wake word plus silence stays
-silent; tool refusals the model words around variable device names ("which
+Situations deliberately left with no line: tool refusals the model words around variable device names ("which
 one did you mean?") are normal answers, not failures; a truncated long answer
 and "the tool worked and the model said Done." are normal too.
 

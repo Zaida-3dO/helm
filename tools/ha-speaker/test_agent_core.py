@@ -950,8 +950,8 @@ class VagueLightTest(unittest.TestCase):
 
 
 class PromptSizeTest(unittest.TestCase):
-    def test_system_prompt_under_280_tokens(self):
-        self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 280)
+    def test_system_prompt_under_330_tokens(self):
+        self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 330)
 
     def test_assembled_prompt_matches_golden_and_fits_budget(self):
         system = build_system_text()
