@@ -24,7 +24,7 @@ import { canEditRow, slotContextFor } from './session.ts';
 import { Glyph } from './icons.tsx';
 import { SettingsText } from '../settings/SettingsText.tsx';
 import { SignInAgain } from './SignInAgain.tsx';
-import { isSignInError } from './signin.ts';
+import { isSignInError, signInRow } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
 import { GateReview } from '../gatekeeper/DecisionPanel.tsx';
 import { SpanishBody } from '../spanish/SpanishBody.tsx';
@@ -49,6 +49,9 @@ export interface RowContext {
   interactionOpen: boolean;
   /** Offer "Sign in again" under a sign-in failure. False for a chat on a local model; missing means offer. */
   canSignIn?: boolean;
+  /** The banner over the message box says Claude is signed out: the id of the person's last
+   * message, after which the rows do not say it again. */
+  signInBannerAfter?: number;
   /** The chat runs on a local model now: its text before tool calls folds with the work (see
    * `layout`). Missing means a Claude chat. */
   localModel?: boolean;
@@ -297,6 +300,8 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
   }
   if (row.role === 'context') {
     const kind = row.details?.contextKind ?? 'notice';
+    // Said by the banner already.
+    if (ctx.signInBannerAfter !== undefined && row.id > ctx.signInBannerAfter && (kind === 'signIn' || (kind === 'interruption' && row.text.includes('Claude is signed out')))) return null;
     if (kind === 'rollover') {
       return (
         <div className={`row row-context row-rollover${place}`} {...common} role={noticeLive ? 'status' : undefined}>
@@ -329,7 +334,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
             <SettingsText text={row.text} />
           </span>
         )}
-        {kind === 'signIn' && ctx.canSignIn !== false && <SignInAgain message="Claude Code could not refresh its sign-in for about half an hour. Sign in again; Helm carries on by itself once it works." />}
+        {kind === 'signIn' && ctx.canSignIn !== false && <SignInAgain device={ctx.remoteDevice} message="Claude Code could not refresh its sign-in for about half an hour. Sign in again; Helm carries on by itself once it works." />}
         {/* A decision taken for you can be reviewed and changed from its own card, or from
             Settings → Gatekeeper. */}
         {kind === 'gatekeeper' && (
@@ -345,6 +350,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       </div>
     );
   }
+  const signIn = signInRow(row, ctx);
   return (
     <div className={`row row-assistant status-${row.status}${place}`} {...common} data-final={final ? 'true' : undefined} onContextMenu={rowMenu.onContextMenu}>
       {rowMenu.menu}
@@ -355,7 +361,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         ctx={ctx}
         hideText={row.status === 'error' && !!row.text && row.text === row.details?.errorMessage}
       />
-      {error && (
+      {error && !signIn && (
         <ErrorLine {...error}>
           {ctx.onTryAgain && row.id === ctx.latestAssistantId && !ctx.running && !isSignInError(row.details?.errorMessage) && (
             <Button small onClick={ctx.onTryAgain} data-testid="error-try-again">
@@ -364,14 +370,14 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
           )}
         </ErrorLine>
       )}
-      {row.status === 'error' && ctx.canSignIn !== false && isSignInError(row.details?.errorMessage) && <SignInAgain />}
+      {signIn === 'offer' && <SignInAgain device={ctx.remoteDevice} />}
       {row.status === 'interrupted' && (
         <div className="interrupted-row muted" data-testid="interrupted-row">
           <Glyph name="pause" size={14} />
           <span>Interrupted</span>
         </div>
       )}
-      {retry && (
+      {retry && !signIn && (
         <div className={`retry-row retry-${retry.state}`} data-testid="retry-row" data-state={retry.state}>
           {RETRY_TEXT[retry.state]} {retry.attempt > 1 ? `(attempt ${retry.attempt})` : ''}
         </div>

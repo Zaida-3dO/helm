@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isSignInError } from './signin.ts';
+import { isSignInError, signInRow } from './signin.ts';
 
 test('only an expired or missing Claude sign-in offers to sign in again', () => {
   const rows: Array<[string, boolean]> = [
@@ -29,4 +29,14 @@ test('only an expired or missing Claude sign-in offers to sign in again', () => 
   for (const [text, want] of rows) assert.equal(isSignInError(text), want, text);
   assert.equal(isSignInError(null), false);
   assert.equal(isSignInError(undefined), false);
+});
+
+test('one sign-in notice: the latest failed row carries the card, and none does under the banner', () => {
+  const failed = (id: number) => ({ id, status: 'error', details: { errorMessage: 'Failed to authenticate: OAuth token revoked. Log in again.' } });
+  const ctx = { latestAssistantId: 9 };
+  assert.equal(signInRow(failed(9), ctx), 'offer');
+  assert.equal(signInRow(failed(5), ctx), null);
+  assert.equal(signInRow(failed(9), { ...ctx, signInBannerAfter: 7 }), 'banner');
+  assert.equal(signInRow(failed(5), { ...ctx, signInBannerAfter: 7 }), null);
+  assert.equal(signInRow(failed(9), { ...ctx, canSignIn: false }), null);
 });

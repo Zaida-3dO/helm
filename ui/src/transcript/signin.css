@@ -19,3 +19,13 @@
   font-weight: 600;
   line-height: 1.4;
 }
+
+/* Inside the banner over the message box the banner is the card. */
+.banner .signin-offer {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  gap: var(--space-2);
+}

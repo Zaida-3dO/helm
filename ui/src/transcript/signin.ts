@@ -13,6 +13,16 @@ const SIGN_IN_TEXTS = [
   'authentication_failed',
 ];
 
+/** What a failed row shows for a lapsed sign-in. The same failure reaches the chat as an error
+ * line, a retry line, an interruption mark and the banner over the message box: one notice is
+ * enough. `banner` = the banner is saying it, so the rows after the person's last message
+ * (`after`) say nothing; `offer` = the latest failure, which carries the one card. */
+export function signInRow(row: { id: number; status: string; details?: { errorMessage?: string | null } | null }, ctx: { canSignIn?: boolean; signInBannerAfter?: number; latestAssistantId: number | null }): 'banner' | 'offer' | null {
+  if (ctx.canSignIn === false || row.status !== 'error' || !isSignInError(row.details?.errorMessage)) return null;
+  if (ctx.signInBannerAfter !== undefined && row.id > ctx.signInBannerAfter) return 'banner';
+  return row.id === ctx.latestAssistantId ? 'offer' : null;
+}
+
 export function isSignInError(text: string | null | undefined): boolean {
   if (!text) return false;
   const t = text.toLowerCase();

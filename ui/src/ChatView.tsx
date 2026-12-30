@@ -401,11 +401,15 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const [folded, setFolded] = useState<ReadonlyMap<number, string>>(new Map());
   const { snap: devSnap } = useDevices(shell.api, shell.bus);
   const selfDevice = devSnap.list?.devices.find((d) => d.uid === devSnap.list?.self)?.name;
+  const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
+  const signedOut = chat?.status === 'interrupted' && !isLocalModelId(chat.model) && isSignInError(chat.error);
+  const signInBannerAfter = signedOut ? (lastUser?.id ?? 0) : undefined;
   const ctx: RowContext = useMemo(
     () => ({
       chatId,
       mentionRepo,
       canSignIn: !isLocalModelId(chat?.model),
+      signInBannerAfter,
       localModel: isLocalModelId(chat?.model),
       picture,
       latestAssistantId,
@@ -451,7 +455,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen, selfDevice],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen, selfDevice, signInBannerAfter],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at
@@ -561,7 +565,6 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
 
   if (!chat) return <div className="chat-loading muted">{notice ?? 'Loading the chat…'}</div>;
 
-  const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
   const turnStartedAt = busy && lastUser ? lastUser.timestamp : null;
 
   return (
@@ -643,7 +646,9 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       <div className="composer-dock-stack">
       {chat.status === 'interrupted' && (
         <div className="banner" data-testid="interrupted-banner">
-          {(() => {
+          {signedOut ? (
+            <SignInAgain device={remote?.state.deviceName} />
+          ) : (() => {
             // An error written as a headline, a blank line and the raw text keeps the raw text
             // behind a fold (the plan-limit notice does this).
             const text = chat.error ?? 'This chat was interrupted. Nothing saved was lost; check the chat before continuing.';
@@ -671,7 +676,6 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
               Roll over
             </button>
           )}
-          {isSignInError(chat.error) && <SignInAgain />}
           {isExecutableNotFound(chat.error) && (
             // The worker could not find Claude Code itself: the way out is the path in
             // Settings → Runtime, not another send.
