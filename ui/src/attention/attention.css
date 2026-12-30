@@ -20,6 +20,12 @@
   margin-top: var(--space-4);
 }
 
+/* What is answered on its row is read there in full, however long its line is. */
+.ui-item[data-answer='inline'] .ui-item-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* The decided row's extras: the gate's reason when it is opened, and the change form. */
 .att-decided-reason {
   margin: var(--space-3) 0 0;
