@@ -273,6 +273,54 @@ async fn a_chat_the_plan_stopped_goes_on_when_the_plan_opens() {
         crate::recovery::LIMIT_CONTINUATION_TEXT
     );
     assert!(drawn(&h, "Helm is carrying this chat on"));
+
+    // With a local model listed, the next chat the plan stops goes on there at once. A Claude
+    // entry is passed over: the plan would refuse it too.
+    struct Listed;
+    impl crate::seams::NextModel for Listed {
+        fn after(&self, _: &str, tried: &[String], _: crate::failure::Fault) -> Option<String> {
+            ["sonnet", "local/ollama/qwen3:8b"]
+                .into_iter()
+                .map(str::to_owned)
+                .find(|m| !tried.contains(m))
+        }
+    }
+    h.rt.set_next_model(Arc::new(Listed));
+    h.rt.set_local_models(Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
+        queue: Mutex::new(None),
+    }));
+    let (chat, sid, w) = running_turn(&mut h).await;
+    w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
+        .await;
+    h.until("delivered", |h| h.state(&sid) == "delivered").await;
+    plan.opens.store(
+        helm_core::now_ms() + 9 * 3_600_000,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    w.emit(json!({"type": "agent_settled", "outcome": "error", "error": said}))
+        .await;
+    h.until("interrupted", |h| h.status(&chat) == "interrupted")
+        .await;
+    watch.look_at(helm_core::now_ms()).await;
+    let mut local = h.worker().await;
+    local.ready().await;
+    assert_eq!(
+        local.expect("prompt").await["text"],
+        crate::recovery::LIMIT_LOCAL_CONTINUATION_TEXT
+    );
+    assert_eq!(
+        h.col(&format!("SELECT provider FROM chats WHERE id = '{chat}'")),
+        ["ollama"]
+    );
 }
 
 /// A chat owed a continuation gets one prompt, of harness origin, resuming the native session;

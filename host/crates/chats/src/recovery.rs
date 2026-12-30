@@ -13,8 +13,9 @@
 //! 3. **The person**: one line in the chat and one flag, saying what happened and what to do.
 //!
 //! A chat that was stopped on purpose or archived is never carried on, and one the person has started
-//! writing in since is left alone until they have sent that or cleared it. A used-up plan allowance waits for its
-//! [`crate::seams::LimitClock`], never for a timer. The rows stay behind, so a cause that keeps
+//! writing in since is left alone until they have sent that or cleared it. A chat a used-up plan allowance stopped
+//! moves at once to a local model, when the [`crate::seams::NextModel`] names one that takes the conversation;
+//! else it waits for its [`crate::seams::LimitClock`], never for a timer. The rows stay behind, so a cause that keeps
 //! coming back can be found and fixed.
 
 use crate::actor::Cmd;
@@ -67,6 +68,12 @@ pub const LIMIT_CONTINUATION_TEXT: &str = "Your last turn was cut short because 
 allowance ran out. It is open again. Before you carry on, check the current state (files, \
 branches, running processes and any command or helper you had started) and do not repeat an action that \
 may already have completed. Then continue the task.";
+
+/// The fixed prompt for a chat the plan's allowance stopped, once it has moved to a local model.
+pub const LIMIT_LOCAL_CONTINUATION_TEXT: &str = "Your last turn was cut short because the plan's \
+usage allowance ran out, and this chat now runs on a local model. Before you carry on, check the \
+current state (files, branches, running processes and any command or helper you had started) and \
+do not repeat an action that may already have completed. Then continue the task.";
 
 /// The fixed prompt for a chat whose turn ended with any other error.
 pub const ERROR_CONTINUATION_TEXT: &str = "Your last turn ended with an error before it was \
@@ -342,6 +349,8 @@ struct Open {
     tries: u32,
     next_at: Option<i64>,
     asked: bool,
+    /// The chat has been told it waits for the plan's allowance.
+    told: bool,
     models: Vec<String>,
     status: ChatStatus,
     archived: bool,
@@ -353,7 +362,7 @@ fn open_rows(tx: &Transaction<'_>, only: Option<&str>) -> rusqlite::Result<Vec<O
     let mut st = tx.prepare(
         "SELECT f.id, f.chat_id, f.kind, f.error, f.run_id, f.last_at, f.tries, f.next_at, f.asked,
                 f.models, c.status, c.archived,
-                trim(COALESCE(c.draft, '')) <> '' AND c.draft_revision > f.last_at
+                trim(COALESCE(c.draft, '')) <> '' AND c.draft_revision > f.last_at, f.told
          FROM chat_failures f JOIN chats c ON c.id = f.chat_id
          WHERE f.state = 'retrying' AND (?1 IS NULL OR f.chat_id = ?1)
            AND COALESCE(c.provider, '') <> 'image'
@@ -374,6 +383,7 @@ fn open_rows(tx: &Transaction<'_>, only: Option<&str>) -> rusqlite::Result<Vec<O
             status: ChatStatus::parse(&r.get::<_, String>(10)?),
             archived: r.get(11)?,
             writing: r.get(12)?,
+            told: r.get(13)?,
         })
     })?;
     rows.collect()
@@ -385,6 +395,8 @@ enum Step {
     /// The chat has moved on without Helm.
     Close,
     TryAgain,
+    /// The plan's allowance stopped it just now: a local model may carry it on before that opens.
+    MoveLocal,
     /// Trying the same again is used up (or would not help).
     NextModel,
     Leave,
@@ -410,6 +422,7 @@ fn decide(f: &Open, now: i64, online: bool, opens_at: Option<i64>) -> Step {
         return match opens_at {
             None => Step::Leave,
             Some(t) if t <= now && due => Step::TryAgain,
+            Some(t) if t > now && !f.told => Step::MoveLocal,
             Some(_) => Step::Wait,
         };
     }
@@ -455,6 +468,7 @@ pub(crate) fn pass(rt: &ChatRuntime, now: i64, online: bool) {
             },
             Step::Close => close(rt, &f, "the chat went on without Helm", now),
             Step::TryAgain => try_again(rt, &f, now),
+            Step::MoveLocal => move_local(rt, f.clone(), opens_at.unwrap_or(now), now),
             Step::NextModel => next_model(rt, f.clone(), now),
             Step::Leave => leave(rt, &f, now),
         };
@@ -524,7 +538,18 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         }) {
             return Ok::<_, rusqlite::Error>(None);
         }
-        let text = continuation_text(f.fault);
+        // Only a move off the plan puts a chat it stopped on a local model.
+        let moved = f.fault == Fault::Limit
+            && tx.query_row(
+                "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                [&f.chat_id],
+                |r| r.get(0),
+            )?;
+        let text = if moved {
+            LIMIT_LOCAL_CONTINUATION_TEXT
+        } else {
+            continuation_text(f.fault)
+        };
         let (waiting, noted): (bool, bool) = tx.query_row(
             "SELECT count(*) > 0, COALESCE(max(text = ?2), 0) FROM submissions
              WHERE chat_id = ?1 AND state = 'saved'",
@@ -563,7 +588,9 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
             .strip_suffix('.')
             .filter(|e| e.starts_with(failure::SERVER_KEPT_FAILING))
             .unwrap_or(f.fault.says());
-        let line = if f.fault == Fault::Limit {
+        let line = if moved {
+            "Claude's plan allowance is used up, so this chat goes on on a local model.".to_owned()
+        } else if f.fault == Fault::Limit {
             "Claude's plan allowance is open again, so Helm is carrying this chat on.".to_owned()
         } else if f.tries < max && max > 1 {
             format!("{says}. Helm is trying again ({} of {max}).", f.tries + 1)
@@ -596,37 +623,64 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
 /// Move the chat to the next model the list names and try there at once. With no list, or none
 /// left on it that takes this conversation, the chat is left to the person.
 fn next_model(rt: &ChatRuntime, mut f: Open, now: i64) -> rusqlite::Result<()> {
-    while let Some(model) = rt
-        .sh
+    while let Some(model) = listed(rt, &f) {
+        f.models.push(model.clone());
+        if moved_to(rt, &f, &model) {
+            return try_on(rt, f, now);
+        }
+    }
+    leave(rt, &f, now)
+}
+
+/// A chat the plan stopped goes on at once on a local model of its list, if one takes the
+/// conversation. Else it waits for the plan, and says until when.
+fn move_local(rt: &ChatRuntime, mut f: Open, opens_at: i64, now: i64) -> rusqlite::Result<()> {
+    let waits = f.clone();
+    while let Some(model) = listed(rt, &f) {
+        f.models.push(model.clone());
+        if model.starts_with(crate::local::PREFIX) && moved_to(rt, &f, &model) {
+            return try_on(rt, f, now);
+        }
+    }
+    say_when(rt, &waits, opens_at, now)
+}
+
+/// The next model of the chat's list that it has not been on.
+fn listed(rt: &ChatRuntime, f: &Open) -> Option<String> {
+    rt.sh
         .next_model
         .get()
         .and_then(|n| n.after(&f.chat_id, &f.models, f.fault))
         .filter(|m| !f.models.contains(m))
-    {
-        f.models.push(model.clone());
-        let moved = crate::submit::chat_set_model(
-            rt,
-            ChatSetModelArgs {
-                chat_id: f.chat_id.clone(),
-                model: Some(model.clone()),
-                effort: None,
-                reason: Some(format!("{}.", f.fault.says())),
-            },
-        );
-        if let Err(e) = moved {
-            log::info!("chat {}: not moved to {model}: {}", f.chat_id, e.message);
-            continue;
-        }
-        rt.db().write(|tx| {
-            tx.execute(
-                "UPDATE chat_failures SET models = ?2, tries = 0, next_at = ?3 WHERE id = ?1",
-                params![f.id, json!(f.models).to_string(), now],
-            )
-        })?;
-        f.tries = 0;
-        return try_again(rt, &f, now);
+}
+
+/// Whether the chat now has `model`: one too small for the conversation is refused.
+fn moved_to(rt: &ChatRuntime, f: &Open, model: &str) -> bool {
+    let moved = crate::submit::chat_set_model(
+        rt,
+        ChatSetModelArgs {
+            chat_id: f.chat_id.clone(),
+            model: Some(model.to_owned()),
+            effort: None,
+            reason: Some(format!("{}.", f.fault.says())),
+        },
+    );
+    if let Err(e) = &moved {
+        log::info!("chat {}: not moved to {model}: {}", f.chat_id, e.message);
     }
-    leave(rt, &f, now)
+    moved.is_ok()
+}
+
+/// The first try on the model the chat has just moved to.
+fn try_on(rt: &ChatRuntime, mut f: Open, now: i64) -> rusqlite::Result<()> {
+    rt.db().write(|tx| {
+        tx.execute(
+            "UPDATE chat_failures SET models = ?2, tries = 0, next_at = ?3 WHERE id = ?1",
+            params![f.id, json!(f.models).to_string(), now],
+        )
+    })?;
+    f.tries = 0;
+    try_again(rt, &f, now)
 }
 
 /// Helm has done what it can: say so in the chat, flag it as loudly as the fault deserves, and
@@ -815,7 +869,7 @@ mod tests {
         const MIN: i64 = 60_000;
         let f = |fault: Fault, next_in: Option<i64>| Open {
             id: 1, chat_id: "a".into(), fault, error: "x".into(), run: None, last_at: NOW - MIN,
-            tries: 0, next_at: next_in.map(|n| NOW + n), asked: false, models: vec![],
+            tries: 0, next_at: next_in.map(|n| NOW + n), asked: false, told: false, models: vec![],
             status: Interrupted, archived: false, writing: false,
         };
         let off = |change: fn(&mut Open)| { let mut o = f(Fault::Service, Some(0)); change(&mut o); o };
@@ -834,7 +888,8 @@ mod tests {
             (f(Fault::SignIn, None), true, None, Step::Leave),
             // The plan's allowance: only its own clock says when.
             (f(Fault::Limit, Some(0)), true, None, Step::Leave),
-            (f(Fault::Limit, Some(0)), true, Some(NOW + 1), Step::Wait),
+            (f(Fault::Limit, Some(0)), true, Some(NOW + 1), Step::MoveLocal),
+            (off(|o| { o.fault = Fault::Limit; o.told = true }), true, Some(NOW + 1), Step::Wait),
             (f(Fault::Limit, Some(0)), true, Some(NOW), Step::TryAgain),
             (f(Fault::Limit, Some(1)), true, Some(NOW), Step::Wait),
             // The person has the last word, and a chat that moved on is let go.

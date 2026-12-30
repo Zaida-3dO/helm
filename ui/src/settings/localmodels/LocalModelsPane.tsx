@@ -209,7 +209,7 @@ export function LocalModelsPane() {
         <h3>Models for new chats</h3>
         <p className="lm-help">
           A new chat opens on the first model of its list already loaded on the graphics card, else the first that is installed or that Helm can start, at the effort beside it; checking never starts a server or loads a model. Telegram, speakers, voice and schedules
-          use their list where their own settings name no model. Each lists up to {sourceMax}, tried in order; an empty list keeps the behaviour without one, said beside it.
+          use their list where their own settings name no model. Each lists up to {sourceMax}, tried in order; an empty list keeps the behaviour without one, said beside it. When the plan’s usage allowance stops a Telegram, speaker, voice or schedule chat, it moves to the first local model of its list that can hold the conversation; with none, it waits for the reset.
         </p>
         {SOURCES.map((src) => {
           const list = sources?.[src.key] ?? [];
