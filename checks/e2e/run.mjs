@@ -1,6 +1,7 @@
 // The end-to-end runner: every `*.e2e.ts` runs in its own `node --test` process, with a time limit,
-// a results record to resume from, and two tiers. Files on the POOL list may run side by side; all
-// others run one at a time once the pool has drained, so a new file is serial until listed.
+// a results record to resume from, and two tiers. Files on the POOL list run side by side, two at a
+// time unless --pool or HELM_E2E_POOL says otherwise; all others run one at a time once the pool has
+// drained, so a new file is serial until listed.
 //
 //   node e2e/run.mjs [--files a,b] [--pool N] [--serial-only] [--resume] [--budget <ms>] [--list]
 //
@@ -40,7 +41,7 @@ const { values: args } = parseArgs({
     list: { type: "boolean", default: false },
   },
 });
-const width = args["serial-only"] ? 1 : Math.max(1, Math.floor(Number(args.pool ?? process.env.HELM_E2E_POOL ?? 1)) || 1);
+const width = args["serial-only"] ? 1 : Math.max(1, Math.floor(Number(args.pool ?? process.env.HELM_E2E_POOL ?? 2)) || 1);
 const budget = Number(args.budget ?? process.env.HELM_E2E_BUDGET_MS ?? 0);
 
 const all = fs
