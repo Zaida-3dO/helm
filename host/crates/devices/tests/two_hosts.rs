@@ -19,7 +19,9 @@ use helm_devices::link::{DeviceLink, FrameCb, MemLink, MemRouter, Rpc};
 use helm_devices::mirror::{self, ChatView, Mirror, MirrorSlot, PeopleSync, WhoFilter};
 use helm_devices::moves::Moves;
 use helm_devices::testing::{fake_interaction, fake_record, fake_row, FakePort};
-use helm_devices::wire::{code, DeviceFrame, DevicePerson, Frame, Push, WireError};
+use helm_devices::wire::{
+    code, DeviceFrame, DeviceInfo, DevicePerson, Frame, MoveOp, MovePackArgs, Push, WireError,
+};
 use helm_devices::{ChatPort, EventTap, Service};
 use helm_ipc::{
     ApiError, AppEvent, Dispatcher, EventSink, OpClass, OpCtx, OpIntercept, OpRegistry,
@@ -4843,6 +4845,28 @@ impl EventSink for Events {
     }
 }
 
+/// The chats that belong to this PC: here, those with a word in their title.
+struct GroupsStay(Arc<Database>);
+
+impl helm_chats::moving::PcTies for GroupsStay {
+    fn stays(&self, chats: &[String]) -> Option<String> {
+        chats.iter().find_map(|c| self.keeps_folder(c))
+    }
+    fn keeps_folder(&self, chat: &str) -> Option<String> {
+        let title: String = self
+            .0
+            .snapshot(|tx| {
+                tx.query_row("SELECT title FROM chats WHERE id = ?1", [chat], |r| {
+                    r.get(0)
+                })
+            })
+            .unwrap();
+        title
+            .contains("Telegram")
+            .then(|| "This is a Telegram group's chat.".to_owned())
+    }
+}
+
 /// A whole PC: its own profile folder and database, the real chat, project and device ops, and its
 /// end of the hub. It runs on a runtime of its own, so it can be closed at any moment and opened
 /// again from what is on its disk.
@@ -4906,6 +4930,9 @@ impl Pc {
         helm_devices::register_services(&mut services, &none);
         helm_projects::register_services(&mut services, &none);
         services.insert(Arc::new(Moves::new(Some(dir.join("claude")))));
+        services.insert(Arc::new(helm_chats::moving::Ties(Arc::new(GroupsStay(
+            db.clone(),
+        )))));
         let events = services.get::<EventTap>().unwrap();
         let sink: Arc<dyn EventSink> = Arc::new(Events(events.clone()));
         services.insert(Arc::new(helm_chats::ChatRuntime::new(
@@ -5348,13 +5375,14 @@ fn a_chat_that_cannot_move_says_why() {
     let router = MemRouter::new();
     let (a, b) = two_pcs(dir.path(), &router);
     let w = whole_chat(&a);
-    // A PC with no folder at all, and one whose Helm knows nothing of moves.
+    // A PC with no folder at all, which is another person's first, and one whose Helm knows nothing
+    // of moves.
     let c = Pc::open(
         &router,
         &dir.path().join("c"),
         "dev-c",
         "Tablet",
-        &["person-c"],
+        &["person-c", "person-a"],
     );
     let old = {
         let _in = a.rt.enter();
@@ -5384,6 +5412,92 @@ fn a_chat_that_cannot_move_says_why() {
     assert_eq!(
         (land["same"].as_bool(), land["name"].as_str()),
         (Some(true), Some("Work"))
+    );
+    assert_eq!(land.get("leftBehind"), None);
+
+    // What a chat is tied to on the PC it is on, or lacks on the other one: (what is so, how it is
+    // undone, the words, whether a copy asked for all the same is refused too).
+    a.sql(
+        "CREATE TABLE agent_waits (chat_id TEXT, state TEXT, delivered INTEGER);
+         CREATE TABLE schedules (state TEXT, definition TEXT);
+         INSERT INTO profiles VALUES ('person-z', 'person-z', 'Zoe', 'red', '');",
+    );
+    let earlier = &w.earlier;
+    let cases = [
+        (
+            &a,
+            format!("UPDATE chats SET title = 'Telegram' WHERE id = '{earlier}'"),
+            format!("UPDATE chats SET title = 'Plan' WHERE id = '{earlier}'"),
+            "Telegram group's chat",
+            true,
+        ),
+        (
+            &a,
+            format!("INSERT INTO agent_waits VALUES ('{}', 'open', 0)", w.side),
+            "DELETE FROM agent_waits".to_owned(),
+            "waiting for something on this PC",
+            true,
+        ),
+        (
+            &b,
+            "DELETE FROM profiles WHERE id = 'person-a'".to_owned(),
+            "INSERT INTO profiles VALUES ('person-a', 'person-a', 'person-a', 'red', '')"
+                .to_owned(),
+            "person-a has no profile on Laptop. Add it there",
+            false,
+        ),
+        (
+            &a,
+            "UPDATE profiles SET hub_person_id = NULL WHERE id = 'person-a'".to_owned(),
+            "UPDATE profiles SET hub_person_id = 'person-a' WHERE id = 'person-a'".to_owned(),
+            "not linked to a person on the hub, so Laptop cannot tell whose it is",
+            false,
+        ),
+    ];
+    for (pc, make, undo, want, in_pack) in cases {
+        pc.sql(&make);
+        let e = check(&a, &w.chat, "dev-b").unwrap_err();
+        assert!(e.message.contains(want), "{want}: {}", e.message);
+        if in_pack {
+            let laptop = DeviceInfo {
+                uid: "dev-b".into(),
+                name: "Laptop".into(),
+            };
+            let ask = MoveOp::Pack(MovePackArgs {
+                move_id: uuid::Uuid::new_v4().to_string(),
+                chat_id: w.chat.clone(),
+            });
+            let step =
+                helm_devices::moves::step(a.api.ctx().clone(), laptop, "person-a".into(), ask);
+            let e = a.rt.block_on(step).unwrap_err();
+            assert!(e.message.contains(want), "{want}: {}", e.message);
+        }
+        pc.sql(&undo);
+    }
+    // What stays behind is said, and does not stop the chat.
+    let to_chat = |more: &str| {
+        format!(
+            "INSERT INTO schedules VALUES ('active', '{{\"chatId\":\"{}\"{more}}}');",
+            w.chat
+        )
+    };
+    a.sql(&to_chat(",\"kind\":\"reminder\""));
+    a.sql(&to_chat(""));
+    a.sql(&format!(
+        "INSERT INTO chat_shares VALUES ('{}', 'person-z')",
+        w.chat
+    ));
+    assert_eq!(
+        check(&a, &w.chat, "dev-b").unwrap()["leftBehind"],
+        json!([
+            "Zoe has no profile on Laptop and will not see this chat there.",
+            "1 schedule sends to this chat and stops when it moves."
+        ])
+    );
+    a.sql(&to_chat(",\"kind\":\"prompt\""));
+    assert_eq!(
+        check(&a, &w.chat, "dev-b").unwrap()["leftBehind"][1],
+        "2 schedules send to this chat and stop when it moves."
     );
 
     wait("the tablet has the list", || c.sees(&w.chat, "dev-a"));

@@ -19,7 +19,7 @@
 //! `blob_read` calls, each from the offset the last one ended at, at most [`MAX_BLOB_BYTES`] in all.
 //! A chat that moves to another PC comes the same way, as `move_read` calls ([`MoveOp`]).
 
-use helm_chats::moving::{Mark, Place};
+use helm_chats::moving::{Mark, Person, Place};
 use helm_chats::types::ChatRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -983,6 +983,9 @@ pub struct ForwardCloseArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MoveLandArgs {
     pub place: Place,
+    /// Whose the chat is, with its side chats, and who else sees it.
+    pub owners: Vec<Person>,
+    pub shared_with: Vec<Person>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1733,8 +1736,14 @@ mod tests {
             ("move_look", json!({"chatId": "c1"}), Some(false)),
             (
                 "move_land",
-                json!({"place": {"board": null, "boardName": null, "folderName": "Work"}}),
+                json!({"place": {"board": null, "boardName": null, "folderName": "Work"},
+                       "owners": [{"id": "person-a", "name": "Alex"}], "sharedWith": []}),
                 Some(false),
+            ),
+            (
+                "move_land",
+                json!({"place": {"board": null, "boardName": null, "folderName": "Work"}}),
+                None,
             ),
             ("move_progress", json!({"moveId": "m1"}), Some(false)),
             (

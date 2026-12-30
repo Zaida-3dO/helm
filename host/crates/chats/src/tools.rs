@@ -2373,6 +2373,9 @@ async fn move_chat(ctx: ToolCtx, id: String, a: &Value) -> ToolResult {
             m["land"]["was"].as_str().unwrap_or_default()
         ));
     }
+    if m["land"]["leftBehind"].is_array() {
+        out["leftBehind"] = m["land"]["leftBehind"].clone();
+    }
     if done {
         out["undo"] = json!("The user was shown a notice with Move back.");
     } else {
@@ -5154,7 +5157,8 @@ mod tests {
                     .push((op.to_owned(), args));
             }
             let m = json!({"moveId": "m1", "phase": phase, "done": 1, "total": 2, "problem": null,
-                "land": {"folder": "/w/notes", "name": "notes", "was": "shop", "same": false}});
+                "land": {"folder": "/w/notes", "name": "notes", "was": "shop", "same": false,
+                    "leftBehind": ["1 schedule sends to this chat and stops when it moves."]}});
             Box::pin(async move {
                 Ok(if phase == "done" {
                     json!({ "moves": [m] })
@@ -5437,6 +5441,10 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("no folder called shop"));
+            assert!(res["result"]["leftBehind"][0]
+                .as_str()
+                .unwrap()
+                .contains("1 schedule"));
             assert!(res["result"]["undo"]
                 .as_str()
                 .unwrap()

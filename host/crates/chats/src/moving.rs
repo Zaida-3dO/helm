@@ -19,7 +19,10 @@
 //! without it the next prompt carries the conversation as text.
 //!
 //! What stays behind: approvals given on the old PC, its open panel tabs and its pinned pages,
-//! which are all about that PC.
+//! which are all about that PC, and the schedules that send to the chat, which [`Look`] counts.
+//!
+//! What does not go at all: a chat that belongs to this PC ([`PcTies`]), one whose owner the new
+//! PC does not know ([`owner_here`]), and for now one that works or waits for something.
 //!
 //! The devices crate carries the parcel between the PCs and keeps the taking side's record of how
 //! far it got. [`look`] says beforehand whether the chat is at rest and where it works, [`went`]
@@ -38,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The parcel's own version: a PC refuses one it does not know.
 pub const FORMAT: u32 = 1;
@@ -106,13 +110,36 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     )
 }
 
-/// How far a chat's history went when it was packed.
+/// The columns of a chat's row that say how it is shown or what it is doing: a change to one of
+/// them alone does not make a copy out of date.
+const PASSING: &[&str] = &[
+    "status",
+    "error",
+    "updated_at",
+    "draft_revision",
+    "position",
+    "scroll_anchor",
+    "sidebar_state",
+];
+
+/// How a chat was when it was packed: how far its history went, and what else was written down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mark {
     pub chat_id: String,
     pub entries: usize,
     pub last_entry: Option<String>,
+    /// A digest of its row, without [`PASSING`], and of who it is shown to.
+    pub row: String,
+}
+
+/// Someone a chat belongs to or is shown to: the profile's name, and the hub person it is
+/// linked to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Person {
+    pub id: Option<String>,
+    pub name: String,
 }
 
 /// One chat of a parcel.
@@ -125,10 +152,10 @@ pub struct Carried {
     pub tables: BTreeMap<String, Vec<Map<String, Value>>>,
     /// The parent it is nested under, on whichever PC that runs.
     pub parent: Option<String>,
-    /// The hub person it belongs to and those it is shown to.
-    pub person: Option<String>,
-    pub shared_with: Vec<String>,
-    /// Message row ids on the old PC, with the key each row has on every PC.
+    pub owner: Person,
+    pub shared_with: Vec<Person>,
+    /// Message row ids on the old PC and those from before it came there, with the key each row
+    /// has on every PC.
     pub message_ids: Vec<(i64, String)>,
     pub binding: Option<ClaudeBinding>,
 }
@@ -277,14 +304,55 @@ fn insert_row(
 }
 
 /// The profiles table belongs to the profiles crate; a database without it links nobody.
-fn person_of(tx: &Transaction<'_>, profile: &str) -> Option<String> {
+fn person_of(tx: &Transaction<'_>, profile: &str) -> Person {
     tx.query_row(
-        "SELECT hub_person_id FROM profiles WHERE id = ?1",
+        "SELECT hub_person_id, name FROM profiles WHERE id = ?1",
         [profile],
-        |r| r.get(0),
+        |r| {
+            Ok(Person {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        },
     )
-    .ok()
-    .flatten()
+    .unwrap_or_default()
+}
+
+fn owner_of(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Person> {
+    let profile: String = tx.query_row(
+        "SELECT profile_id FROM chats WHERE id = ?1",
+        [chat_id],
+        |r| r.get(0),
+    )?;
+    Ok(person_of(tx, &profile))
+}
+
+fn shared_with(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<Person>> {
+    let mut q =
+        tx.prepare("SELECT profile_id FROM chat_shares WHERE chat_id = ?1 ORDER BY profile_id")?;
+    let rows = q.query_map([chat_id], |r| r.get::<_, String>(0))?;
+    rows.map(|p| Ok(person_of(tx, &p?))).collect()
+}
+
+/// The profile on this PC, called `here`, that a chat of `owner` belongs to. A chat never lands
+/// under another person's: refused when there is none.
+pub fn owner_here(tx: &Transaction<'_>, owner: &Person, here: &str) -> Result<String, Refusal> {
+    let Some(id) = &owner.id else {
+        return Err(refuse(format!(
+            "This chat's profile is not linked to a person on the hub, so {here} cannot tell whose it is."
+        )));
+    };
+    profile_of(tx, id).ok_or_else(|| {
+        refuse(format!(
+            "{} has no profile on {here}. Add it there, then try again.",
+            owner.name
+        ))
+    })
+}
+
+/// Whether someone the chat is shown to can see it on this PC too.
+pub fn is_here(tx: &Transaction<'_>, who: &Person) -> bool {
+    who.id.as_ref().is_some_and(|p| profile_of(tx, p).is_some())
 }
 
 fn profile_of(tx: &Transaction<'_>, person: &str) -> Option<String> {
@@ -319,7 +387,8 @@ fn members(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<String>>
 }
 
 /// Why the chat cannot go this minute, for the caller to try again: `busy`.
-fn at_rest(tx: &Transaction<'_>, chats: &[String]) -> rusqlite::Result<bool> {
+fn not_now(tx: &Transaction<'_>, chats: &[String]) -> rusqlite::Result<Option<Refusal>> {
+    let waits = crate::triage::has_waits(tx)?;
     for id in chats {
         let (status, waiting): (String, bool) = tx.query_row(
             "SELECT status, EXISTS(SELECT 1 FROM submissions s WHERE s.chat_id = c.id
@@ -330,10 +399,24 @@ fn at_rest(tx: &Transaction<'_>, chats: &[String]) -> rusqlite::Result<bool> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if waiting || ChatStatus::parse(&status).is_busy() {
-            return Ok(false);
+            return Ok(Some(busy()));
+        }
+        // A wait is about this PC and goes with the row: the chat would never be woken.
+        let owed = waits
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_waits WHERE chat_id = ?1
+                     AND (state = 'open' OR (state = 'fired' AND delivered = 0)))",
+                [id],
+                |r| r.get(0),
+            )?;
+        if owed {
+            return Ok(Some(Refusal::new(
+                "busy",
+                "This chat is waiting for something on this PC. Move it when that has come, or cancel the wait.",
+            )));
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 /// The chat is working, or a message is on its way to it.
@@ -352,16 +435,53 @@ pub fn holds_work(ctx: &OpCtx, chats: &[String]) -> bool {
         .is_some_and(|rt| chats.iter().any(|id| rt.holds_live_work(id)))
 }
 
-/// What a PC says of a chat that is about to move.
+/// What keeps a chat on this PC, for the crate that knows: the hub sends a channel's messages here,
+/// and what such a chat may do hangs on where it runs. Asked outside any transaction.
+pub trait PcTies: Send + Sync {
+    /// Why these chats, which go together, stay on this PC.
+    fn stays(&self, chats: &[String]) -> Option<String>;
+
+    /// Why this chat works in its own folder and no other.
+    fn keeps_folder(&self, chat_id: &str) -> Option<String>;
+}
+
+/// The service wrapper for [`PcTies`]. Without one every chat may go.
+pub struct Ties(pub Arc<dyn PcTies>);
+
+/// What a PC says of a chat that can move.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Look {
     pub title: String,
     pub place: Place,
-    /// It cannot go this minute (see [`busy`]).
-    pub working: bool,
+    /// Whose the chats are that go, and who else they are shown to.
+    pub owners: Vec<Person>,
+    pub shared_with: Vec<Person>,
+    /// How many schedules send to it: they stay, and stop.
+    pub schedules: i64,
 }
 
+/// The schedules that send to one of `chats`. Their table belongs to another crate; a database
+/// without it has none.
+fn schedules(tx: &Transaction<'_>, chats: &[String]) -> rusqlite::Result<i64> {
+    if columns(tx, "schedules")?.is_empty() {
+        return Ok(0);
+    }
+    let mut q = tx.prepare(
+        "SELECT COUNT(*) FROM schedules
+         WHERE state = 'active' AND definition ->> '$.chatId' = ?1
+           AND COALESCE(definition ->> '$.destination', 'chat') = 'chat'
+           AND (COALESCE(definition ->> '$.kind', 'prompt') = 'prompt'
+                OR (definition ->> '$.kind' = 'script' AND trim(definition ->> '$.message') <> ''))",
+    )?;
+    let mut n = 0;
+    for id in chats {
+        n += q.query_row([id], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(n)
+}
+
+/// What the other PC needs to know before the chat goes, or why it cannot.
 pub fn look(ctx: &OpCtx, db: &Database, chat_id: &str) -> Result<Look, Refusal> {
     let seen = db
         .snapshot(|tx| {
@@ -380,19 +500,37 @@ pub fn look(ctx: &OpCtx, db: &Database, chat_id: &str) -> Result<Look, Refusal> 
                     "This is a side chat of “{source}” and moves with it. Move that chat instead."
                 )))));
             }
-            Ok::<_, rusqlite::Error>(Some(Ok((
-                Look {
-                    title,
-                    place: place(tx, chat_id)?,
-                    working: !at_rest(tx, &ids)?,
-                },
-                ids,
-            ))))
+            let (mut owners, mut shared) = (Vec::new(), Vec::new());
+            for id in &ids {
+                owners.push(owner_of(tx, id)?);
+                shared.extend(shared_with(tx, id)?);
+            }
+            for people in [&mut owners, &mut shared] {
+                let mut seen = HashSet::new();
+                people.retain(|p| seen.insert((p.id.clone(), p.name.clone())));
+            }
+            let look = Look {
+                title,
+                place: place(tx, chat_id)?,
+                owners,
+                shared_with: shared,
+                schedules: schedules(tx, &ids)?,
+            };
+            let wait = not_now(tx, &ids)?;
+            Ok::<_, rusqlite::Error>(Some(Ok((look, ids, wait))))
         })
         .map_err(internal)?;
-    let (mut look, ids) =
+    let (look, ids, wait) =
         seen.unwrap_or_else(|| Err(Refusal::new("not_found", "That chat does not exist.")))?;
-    look.working |= holds_work(ctx, &ids);
+    if let Some(why) = ctx.services.get::<Ties>().and_then(|t| t.0.stays(&ids)) {
+        return Err(refuse(why));
+    }
+    if let Some(r) = wait {
+        return Err(r);
+    }
+    if holds_work(ctx, &ids) {
+        return Err(busy());
+    }
     Ok(look)
 }
 
@@ -406,6 +544,7 @@ pub fn claude_projects() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".claude").join("projects"))
 }
 
+/// How far the chat's log goes. Its row is [`digest`]'s.
 fn mark(sessions: &Path, chat_id: &str) -> Result<Mark, Refusal> {
     let path = session_log::log_path(sessions, chat_id);
     let entries = if path.exists() {
@@ -420,11 +559,28 @@ fn mark(sessions: &Path, chat_id: &str) -> Result<Mark, Refusal> {
             .last()
             .and_then(|e| e.get("id").and_then(Value::as_str))
             .map(str::to_owned),
+        row: String::new(),
     })
 }
 
+fn digest(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<String> {
+    let mut row = read_rows(tx, "chats", "id = ?1", chat_id)?;
+    for r in &mut row {
+        r.retain(|k, _| !PASSING.contains(&k.as_str()));
+    }
+    let shares = read_rows(
+        tx,
+        "chat_shares",
+        "chat_id = ?1 ORDER BY profile_id",
+        chat_id,
+    )?;
+    Ok(helm_core::sha256_hex(
+        json!([row, shares]).to_string().as_bytes(),
+    ))
+}
+
 /// The chat ready to go, with the path of each file in the parcel's order. `claude` is Claude
-/// Code's `projects` folder.
+/// Code's `projects` folder. Whether it may go at all is [`look`]'s to say, first.
 pub fn pack(
     db: &Database,
     root: &Path,
@@ -444,14 +600,15 @@ pub fn pack(
         .collect::<Result<Vec<_>, _>>()?;
     let read = db
         .snapshot(|tx| {
-            if !at_rest(tx, &ids)? {
-                return Ok(None);
+            if let Some(r) = not_now(tx, &ids)? {
+                return Ok(Err(r));
             }
             let mut chats = Vec::new();
-            for (id, mark) in ids.iter().zip(marks) {
+            for (id, mut mark) in ids.iter().zip(marks) {
                 let Some(row) = read_rows(tx, "chats", "id = ?1", id)?.pop() else {
-                    return Ok(None);
+                    return Ok(Err(busy()));
                 };
+                mark.row = digest(tx, id)?;
                 let mut tables = BTreeMap::new();
                 for (table, which) in TABLES {
                     let have = columns(tx, table)?;
@@ -480,12 +637,13 @@ pub fn pack(
                         |r| r.get(0),
                     )
                     .optional()?;
-                let shares: Vec<String> = tx
-                    .prepare("SELECT profile_id FROM chat_shares WHERE chat_id = ?1")?
-                    .query_map([id], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
+                // Its own rows last: where an old id is also one of theirs, theirs counts.
                 let message_ids = tx
-                    .prepare("SELECT id, source_key FROM messages WHERE chat_id = ?1 ORDER BY id")?
+                    .prepare(
+                        "SELECT row_id, source_key, 0 AS own FROM chat_moved_rows WHERE chat_id = ?1
+                         UNION ALL SELECT id, source_key, 1 FROM messages WHERE chat_id = ?1
+                         ORDER BY own, 1",
+                    )?
                     .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<rusqlite::Result<_>>()?;
                 chats.push(Carried {
@@ -494,23 +652,18 @@ pub fn pack(
                         .as_str()
                         .map(str::to_owned)
                         .or(elsewhere),
-                    person: row
-                        .get("profile_id")
-                        .and_then(Value::as_str)
-                        .and_then(|p| person_of(tx, p)),
-                    shared_with: shares.iter().filter_map(|p| person_of(tx, p)).collect(),
+                    owner: owner_of(tx, id)?,
+                    shared_with: shared_with(tx, id)?,
                     message_ids,
                     binding: ClaudeBinding::load(&sessions, id),
                     row,
                     tables,
                 });
             }
-            Ok::<_, rusqlite::Error>(Some((chats, place(tx, chat_id)?)))
+            Ok::<_, rusqlite::Error>(Ok((chats, place(tx, chat_id)?)))
         })
         .map_err(internal)?;
-    let Some((chats, place)) = read else {
-        return Err(busy());
-    };
+    let (chats, place) = read?;
 
     let mut files = Vec::new();
     let mut paths = Vec::new();
@@ -665,15 +818,16 @@ pub fn check(parcel: &Parcel, dir: &Path) -> Result<(), Refusal> {
         }
     }
     for c in &parcel.chats {
-        if mark(&dir.join("sessions"), &c.mark.chat_id)? != c.mark {
+        let came = mark(&dir.join("sessions"), &c.mark.chat_id)?;
+        if (came.entries, &came.last_entry) != (c.mark.entries, &c.mark.last_entry) {
             return Err(internal("its history did not arrive whole"));
         }
     }
     Ok(())
 }
 
-/// The old PC's last step. Refused as `busy` while the chat works and as `changed` when its
-/// history went on after the parcel was made. Returns the chats that left; empty for a repeat.
+/// The old PC's last step. Refused as `busy` while the chat works or waits, and as `changed` when
+/// it is no longer as it was when the parcel was made. Returns the chats that left; empty for a repeat.
 pub fn let_go(
     db: &Database,
     root: &Path,
@@ -698,14 +852,17 @@ pub fn let_go(
             if ids.is_empty() {
                 return Ok(Err(Refusal::new("not_found", "That chat does not exist.")));
             }
-            if !at_rest(tx, &ids)? {
-                return Ok(Err(busy()));
+            if let Some(r) = not_now(tx, &ids)? {
+                return Ok(Err(r));
             }
             // Under the write lock nothing can start a turn, so the logs stand still.
             let mut now_at = Vec::new();
             for id in &ids {
                 match mark(&sessions, id) {
-                    Ok(m) => now_at.push(m),
+                    Ok(m) => now_at.push(Mark {
+                        row: digest(tx, id)?,
+                        ..m
+                    }),
                     Err(e) => return Ok(Err(e)),
                 }
             }
@@ -847,8 +1004,9 @@ pub struct Landing {
     pub cwd: String,
     /// The board here to show it under, when it was on one.
     pub board: Option<String>,
-    /// This PC's device id, and the name of the PC it comes from.
+    /// This PC's device id and name, and the name of the PC it comes from.
     pub device: String,
+    pub name: String,
     pub from_name: String,
 }
 
@@ -875,18 +1033,25 @@ pub fn unpack(
         .iter()
         .map(|c| c.mark.chat_id.clone())
         .collect();
-    let here: bool = db
+    let (here, owners) = db
         .snapshot(|tx| {
-            tx.query_row(
+            let here: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
                 [&parcel.chat_id],
                 |r| r.get(0),
-            )
+            )?;
+            let owners: Result<Vec<_>, _> = parcel
+                .chats
+                .iter()
+                .map(|c| owner_here(tx, &c.owner, &to.name))
+                .collect();
+            Ok::<_, rusqlite::Error>((here, owners))
         })
         .map_err(internal)?;
     if here {
         return Ok(ids);
     }
+    let owners = owners?;
     let mut resumes = HashSet::new();
     for f in &parcel.files {
         let from = dir.join(&f.rel);
@@ -929,7 +1094,7 @@ pub fn unpack(
     db.write(|tx| {
         let folder = store::upsert_folder_project(tx, &to.cwd, helm_core::now_ms())?;
         let have = columns(tx, "chats")?;
-        for c in &parcel.chats {
+        for (c, owner) in parcel.chats.iter().zip(&owners) {
             forget(tx, &c.mark.chat_id)?;
             let mut row = c.row.clone();
             row.insert("project_id".into(), json!(folder));
@@ -941,13 +1106,11 @@ pub fn unpack(
             row.remove("host_device_id");
             // `chats.id` is text, so it is kept.
             insert_row(tx, "chats", &have, &row)?;
-            let profile = c.person.as_deref().and_then(|p| profile_of(tx, p));
             tx.execute(
-                "UPDATE chats SET host_device_id = ?2, profile_id = COALESCE(?3, profile_id)
-                 WHERE id = ?1",
-                params![c.mark.chat_id, to.device, profile],
+                "UPDATE chats SET host_device_id = ?2, profile_id = ?3 WHERE id = ?1",
+                params![c.mark.chat_id, to.device, owner],
             )?;
-            for person in &c.shared_with {
+            for person in c.shared_with.iter().filter_map(|p| p.id.as_deref()) {
                 if let Some(p) = profile_of(tx, person) {
                     tx.execute(
                         "INSERT OR IGNORE INTO chat_shares(chat_id, profile_id) VALUES (?1, ?2)",
@@ -978,7 +1141,6 @@ pub fn unpack(
             for (row, key) in &c.message_ids {
                 q.execute(params![c.mark.chat_id, row, key])?;
             }
-            // An earlier move's old ids still lead somewhere.
             tx.execute(
                 "INSERT OR REPLACE INTO fork_carry(chat_id, text) VALUES (?1, ?2)",
                 [
@@ -1110,11 +1272,12 @@ mod tests {
                 chat_id: chat_id.to_owned(),
                 entries: 0,
                 last_entry: None,
+                row: String::new(),
             },
             row: Map::new(),
             tables: BTreeMap::new(),
             parent: None,
-            person: None,
+            owner: Person::default(),
             shared_with: Vec::new(),
             message_ids: Vec::new(),
             binding: None,
@@ -1251,11 +1414,27 @@ mod tests {
         let new_root = tempfile::tempdir().unwrap();
         let chat_id = uuid::Uuid::new_v4().to_string();
 
+        // The profiles are another crate's: just enough of them. The owner is on both PCs under
+        // different profiles.
+        for (db, sam) in [(&old, "sam-old"), (&new, "sam-new")] {
+            db.write(|tx| {
+                tx.execute_batch(&format!(
+                    "CREATE TABLE profiles (id TEXT PRIMARY KEY, hub_person_id TEXT, name TEXT);
+                     INSERT INTO profiles VALUES ('{sam}', 'person-sam', 'Sam');"
+                ))
+            })
+            .unwrap();
+        }
         old.write(|tx| {
             tx.execute_batch("INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 0)")?;
             tx.execute(
-                "INSERT INTO chats(id, project_id, title, status, created_at, updated_at)
-                 VALUES (?1, 'p', 'Old chat', 'idle', 5, 5)",
+                "INSERT INTO chats(id, project_id, title, status, profile_id, created_at, updated_at)
+                 VALUES (?1, 'p', 'Old chat', 'idle', 'sam-old', 5, 5)",
+                params![chat_id],
+            )?;
+            // It has moved before: this one is from the PC it came from.
+            tx.execute(
+                "INSERT INTO chat_moved_rows(chat_id, row_id, source_key) VALUES (?1, 3, 'k1')",
                 params![chat_id],
             )?;
             tx.execute(
@@ -1274,6 +1453,49 @@ mod tests {
             0,
             "no files: no session log, no attachments"
         );
+
+        // What was written down since the copy was made is not lost: the old PC keeps the chat, and
+        // it is copied again. What only passes (its place in the list, its status) does not count.
+        let try_let_go = |parcel: &Parcel| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let marks = parcel.marks();
+            let_go(&old, old_root.path(), &id, &chat_id, &marks, "device-b")
+        };
+        let sql = |sql: &str| old.write(|tx| tx.execute_batch(sql)).unwrap();
+        for change in [
+            "UPDATE chats SET draft = 'half a thought'",
+            "UPDATE chats SET title = 'New name'",
+            "INSERT INTO chat_shares SELECT id, 'kim' FROM chats",
+            "DELETE FROM chat_shares",
+        ] {
+            let (before, _) = pack(&old, old_root.path(), None, &chat_id).unwrap();
+            sql(change);
+            assert_eq!(try_let_go(&before).unwrap_err().code, "changed", "{change}");
+        }
+        sql("UPDATE chats SET title = 'Old chat'");
+        // A wait goes with the row, so the chat stays until it has been told.
+        sql("CREATE TABLE agent_waits (chat_id TEXT, state TEXT, delivered INTEGER);");
+        for (state, delivered, goes) in [
+            ("open", 0, false),
+            ("fired", 0, false),
+            ("fired", 1, true),
+            ("cancelled", 0, true),
+        ] {
+            sql(&format!(
+                "DELETE FROM agent_waits;
+                 INSERT INTO agent_waits VALUES ('{chat_id}', '{state}', {delivered});"
+            ));
+            let packed = pack(&old, old_root.path(), None, &chat_id);
+            assert_eq!(packed.is_ok(), goes, "{state} {delivered}");
+            if !goes {
+                for e in [packed.unwrap_err(), try_let_go(&parcel).unwrap_err()] {
+                    assert_eq!(e.code, "busy");
+                    assert!(e.message.contains("waiting for something"), "{}", e.message);
+                }
+            }
+        }
+        let (parcel, _paths) = pack(&old, old_root.path(), None, &chat_id).unwrap();
+        sql("UPDATE chats SET position = 4, scroll_anchor = 'x', updated_at = 9");
 
         // The new PC copies the parcel into a folder of its own and checks it.
         let copy_dir = tempfile::tempdir().unwrap();
@@ -1319,30 +1541,46 @@ mod tests {
             cwd: r"C:\somewhere\else".to_owned(),
             board: None,
             device: "device-b".to_owned(),
+            name: "the new PC".to_owned(),
             from_name: "the old PC".to_owned(),
         };
         let boards = store::Boards::from_gates(None);
-        let ids = unpack(
-            &new,
-            new_root.path(),
-            None,
-            &parcel,
-            copy_dir.path(),
-            &to,
-            &boards,
-            0,
-            &|_tx, _id| Ok(()),
-        )
-        .unwrap();
-        assert_eq!(ids, vec![chat_id.clone()]);
+        let arrive = |parcel: &Parcel| {
+            unpack(
+                &new,
+                new_root.path(),
+                None,
+                parcel,
+                copy_dir.path(),
+                &to,
+                &boards,
+                0,
+                &|_tx, _id| Ok(()),
+            )
+        };
+        // Never under whoever's profile happens to be shown there.
+        for (id, want) in [
+            (Some("person-kim"), "Kim has no profile on the new PC"),
+            (None, "not linked to a person on the hub, so the new PC"),
+        ] {
+            let mut foreign = parcel.clone();
+            foreign.chats[0].owner = Person {
+                id: id.map(str::to_owned),
+                name: "Kim".to_owned(),
+            };
+            let e = arrive(&foreign).unwrap_err();
+            assert!(e.message.contains(want), "{}", e.message);
+        }
+        assert_eq!(arrive(&parcel).unwrap(), vec![chat_id.clone()]);
 
         // A write, because the block below puts a message row of its own in to check against.
         new.write(|tx| {
-            let (title, device): (String, String) = tx.query_row(
-                "SELECT title, host_device_id FROM chats WHERE id = ?1",
+            let (title, device, owner): (String, String, String) = tx.query_row(
+                "SELECT title, host_device_id, profile_id FROM chats WHERE id = ?1",
                 params![chat_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
+            assert_eq!(owner, "sam-new");
             assert_eq!(title, "Old chat");
             assert_eq!(device, "device-b", "the chat runs here now");
             let carry: String = tx.query_row(
@@ -1362,6 +1600,7 @@ mod tests {
                 params![chat_id],
             )?;
             assert_eq!(row_here(tx, &chat_id, 7)?, 99);
+            assert_eq!(row_here(tx, &chat_id, 3)?, 99, "from before the first move");
             assert_eq!(row_here(tx, &chat_id, 123)?, 123);
             Ok::<_, rusqlite::Error>(())
         })

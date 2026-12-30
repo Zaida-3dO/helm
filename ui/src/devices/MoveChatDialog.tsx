@@ -140,6 +140,12 @@ function PickPc({ store, chat, list, onClose }: { store: MovesStore; chat: Movin
           {problem ?? (land ? landingText(land, nameOf(picked)) : `Asking ${nameOf(picked)}…`)}
         </p>
       )}
+      {!problem &&
+        land?.leftBehind?.map((line) => (
+          <p key={line} className="move-chat-note" data-testid="move-chat-left">
+            {line}
+          </p>
+        ))}
       {land && !problem && <p className="move-chat-note">Its history, side chats and attachments go with it. The files in its folder stay on {nameOf(chat.from)}.</p>}
     </Dialog>
   );

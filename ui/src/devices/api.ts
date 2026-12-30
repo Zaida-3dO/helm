@@ -126,6 +126,8 @@ export interface MoveLanding {
   was: string;
   /** Whether that PC has a folder of the same name. */
   same: boolean;
+  /** What does not go along, a sentence each: schedules, and people without a profile there. */
+  leftBehind?: string[];
 }
 
 /** A chat on its way from one PC to another. */
