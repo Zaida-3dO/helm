@@ -222,6 +222,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   // The PC that runs a chat says when a flag or a wait of its own changed.
   const [farNews, setFarNews] = useState(0);
   useEffect(() => bus.on('devices_attention', () => setFarNews((n) => n + 1)), [bus]);
+  const [farLinks, setFarLinks] = useState(0);
+  useEffect(() => bus.on('devices_item_links', () => setFarLinks((n) => n + 1)), [bus]);
   const [remoteAttn, setRemoteAttn] = useState<{ needsYou: { chatId: string; kind: AttentionKind; reason: string }[]; flagged: { chatId: string; kind: AttentionKind; reason: string }[]; asks: AskRow[] }>({ needsYou: [], flagged: [], asks: [] });
   useEffect(() => {
     if (!remoteIds.length) {
@@ -237,7 +239,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devOps, remoteKey]);
+  }, [devOps, remoteKey, farLinks]);
   useEffect(() => {
     if (!remoteIds.length) {
       setRemoteAttn({ needsYou: [], flagged: [], asks: [] });

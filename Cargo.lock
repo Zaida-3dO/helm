@@ -1982,6 +1982,7 @@ dependencies = [
  "helm-projects",
  "hex",
  "log",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

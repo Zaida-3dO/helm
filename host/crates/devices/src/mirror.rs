@@ -1174,6 +1174,7 @@ impl Inner {
                         }
                     }
                     "attention" => self.emit(AppEvent::new("devices_attention")),
+                    "item_links" => self.emit(AppEvent::new("devices_item_links")),
                     "hello" => {
                         let i = self.clone();
                         let device = device.to_owned();
@@ -1555,7 +1556,7 @@ impl Inner {
                 }
                 for key in keys {
                     if let Some(v) = ev.get(key) {
-                        out = out.with(*key, v.clone());
+                        out = out.with(key, v.clone());
                     }
                 }
                 self.emit(out);

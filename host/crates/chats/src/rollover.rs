@@ -1889,6 +1889,7 @@ fn take_place(
     crate::mute::inherit(tx, old, new, now)?;
     carry_switches(tx, old, new)?;
     move_item_links(tx, old, new)?;
+    move_owed(tx, old, new)?;
     let mut changed = vec![new.to_owned(), old.to_owned()];
     changed.extend(children);
     Ok(changed)
@@ -1905,8 +1906,8 @@ fn has_table(tx: &rusqlite::Transaction<'_>, table: &str) -> rusqlite::Result<bo
 }
 
 /// The switches set on the old chat hold in the successor: fast mode, the roll-over size, the
-/// end-of-turn check, reply length, Gather only, the Spanish setting and the side panel's context
-/// eye. What the successor already has of its own stays.
+/// end-of-turn check, reply length, Gather only, the Spanish setting, the side panel's context
+/// eye and the number of pictures a round makes. What the successor already has of its own stays.
 fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE chats SET
@@ -1925,6 +1926,7 @@ fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusql
         ),
         ("es_chat", "mode"),
         ("panel_context", "enabled"),
+        ("picture_counts", "count, updated_at"),
     ] {
         if has_table(tx, table)? {
             tx.execute(
@@ -1932,6 +1934,26 @@ fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusql
                     "INSERT OR IGNORE INTO {table}(chat_id, {columns})
                      SELECT ?2, {columns} FROM {table} WHERE chat_id = ?1"
                 ),
+                [old, new],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// What the old session was still owed goes to the successor: the waits that would wake it (its
+/// archive would cancel them), a question it put to the user, the model it goes back to once a
+/// Claude limit opens, and comments on the changes not sent yet.
+fn move_owed(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
+    for (table, only) in [
+        ("agent_waits", " AND delivered = 0 AND state <> 'cancelled'"),
+        ("chat_flags", ""),
+        ("chat_limit_moves", ""),
+        ("review_comments", ""),
+    ] {
+        if has_table(tx, table)? {
+            tx.execute(
+                &format!("UPDATE OR IGNORE {table} SET chat_id = ?2 WHERE chat_id = ?1{only}"),
                 [old, new],
             )?;
         }
@@ -3426,7 +3448,14 @@ mod tests {
                  INSERT INTO chat_gather_modes VALUES ('{old}', 1, 'user', NULL, 1, 1);
                  INSERT INTO es_chat VALUES ('{old}', 'off');
                  INSERT INTO item_chat_links VALUES ('item-a', '{old}', 1), ('item-b', '{old}', 1),
-                     ('item-b', '{new}', 0);"
+                     ('item-b', '{new}', 0);
+                 CREATE TABLE agent_waits (chat_id TEXT, state TEXT, delivered INTEGER);
+                 INSERT INTO agent_waits VALUES ('{old}', 'open', 0), ('{old}', 'fired', 1);
+                 CREATE TABLE review_comments (id TEXT, chat_id TEXT);
+                 INSERT INTO review_comments VALUES ('r', '{old}');
+                 INSERT INTO chat_flags VALUES ('{old}', 'Ship it?', 'Blocked', 'normal', 1);
+                 INSERT INTO chat_limit_moves VALUES ('{old}', 'opus', 'high', 'local:a/b', 5);
+                 INSERT INTO picture_counts(chat_id, count, updated_at) VALUES ('{old}', 4, 1);"
             ))?;
             Ok::<_, rusqlite::Error>(())
         })
@@ -3471,6 +3500,20 @@ mod tests {
             (2, 2),
             "both items follow the work, as its main chat"
         );
+        let owed: (i64, i64, i64, i64, i64) = db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT (SELECT COUNT(*) FROM agent_waits WHERE chat_id = ?1),
+                            (SELECT COUNT(*) FROM review_comments WHERE chat_id = ?1),
+                            (SELECT COUNT(*) FROM chat_flags WHERE chat_id = ?1),
+                            (SELECT COUNT(*) FROM chat_limit_moves WHERE chat_id = ?1),
+                            (SELECT count FROM picture_counts WHERE chat_id = ?1)",
+                    [&new],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(owed, (1, 1, 1, 1, 4), "a delivered wait stays as history");
         assert_eq!(changed, [new.clone(), old.clone(), kid.clone()]);
         let row = |id: &str| -> (Option<String>, Option<i64>, bool, bool, Option<String>) {
             db.snapshot(|tx| {

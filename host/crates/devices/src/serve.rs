@@ -658,7 +658,6 @@ impl Service {
             | "sidebar"
             | "gather_mode"
             | "attention"
-            | "panel_open"
             | "item_links"
             | "shell_open_chat"
             | "chat_roll_over_failed"
@@ -849,8 +848,9 @@ impl Inner {
             "chat_removed" => lock(&self.subs).chat_removed(&chat_id),
             // A flag, a wait or a card changed here, or the profiles did: a PC showing these
             // chats reads them again.
-            // A board item's chats too: the other PC reads the links with the flags.
-            "attention" | "item_links" => lock(&self.subs).list_news("attention"),
+            "attention" => lock(&self.subs).list_news("attention"),
+            // A board item's chats changed: a PC showing them reads the links again.
+            "item_links" => lock(&self.subs).list_news("item_links"),
             "profiles_changed" => lock(&self.subs).list_news("hello"),
             // A roll over (or a chat opening another) moves whoever is looking at the old one.
             // Without the chat it came from, it is this PC's own notification and stays here.

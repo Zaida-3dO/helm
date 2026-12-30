@@ -93,6 +93,8 @@ const TABLES: &[(&str, &str)] = &[
     ("item_chat_links", BY_CHAT),
     ("review_comments", BY_CHAT),
     ("es_chat", BY_CHAT),
+    ("panel_context", BY_CHAT),
+    ("chat_turn_usage", BY_CHAT),
 ];
 
 pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {

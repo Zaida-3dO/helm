@@ -60,8 +60,8 @@ function useLinkedChats(itemId: string): ChatRecord[] | null {
     };
     void read();
     const off = bus.on('item_links', () => void read());
-    // Another PC says its flags and links changed with one notice.
-    const offFar = bus.on('devices_attention', () => void read());
+    // A link changed on another PC.
+    const offFar = bus.on('devices_item_links', () => void read());
     return () => {
       live = false;
       off();
