@@ -279,16 +279,11 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: UpdateArgs = parse(args)?;
     let svc = ctx.services.need::<SchedulesService>()?;
     let board_id = a.board_id.map(board_arg);
-    let board = match &board_id {
-        Some(b) => b.clone(),
-        None => svc.db.snapshot(|tx| store::board_of(tx, &a.schedule_id))?,
-    };
-    refuse_closed_project(
-        &svc,
-        a.project_id.as_deref(),
-        board.as_deref(),
-        board_id.is_some(),
-    )?;
+    let stored = svc.db.snapshot(|tx| store::board_of(tx, &a.schedule_id))?;
+    // The editor sends the project along with every change: only another one is a choice.
+    let chosen = board_id.as_ref().is_some_and(|b| *b != stored);
+    let board = board_id.clone().unwrap_or(stored);
+    refuse_closed_project(&svc, a.project_id.as_deref(), board.as_deref(), chosen)?;
     let now = helm_core::now_ms();
     let s = svc.db.write(|tx| {
         store::update(
