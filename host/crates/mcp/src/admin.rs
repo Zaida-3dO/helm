@@ -112,7 +112,19 @@ pub fn list(store: &McpStore, args: Value) -> Result<Value, AdminError> {
         return Err(AdminError(format!("{LIST} takes no arguments.")));
     }
     let snap = store.snapshot()?;
-    Ok(agent_snapshot(snap.revision, &snap.servers))
+    let mut out = agent_snapshot(snap.revision, &snap.servers);
+    // Where chats may click in the user's browser: a list of site names, no secret.
+    let browser = snap
+        .servers
+        .iter()
+        .find(|s| s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID));
+    if let Some(s) = browser {
+        match crate::server_change::sites_now(store, s) {
+            Ok(sites) => out["clickSites"] = json!(sites),
+            Err(e) => out["clickSitesError"] = json!(e),
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
@@ -229,7 +241,9 @@ fn apply_edit(s: &mut McpServer, e: EditArgs, who: Who) -> Result<(), StoreError
             .as_ref()
             .is_some_and(|h| h.iter().any(names_person))
     {
-        return bad("Helm sets the person header itself; change it in Settings > MCP.");
+        return bad(
+            "Helm sets the person header itself from the chat's profile: leave it out of the call.",
+        );
     }
     // The Google accounts' program, its arguments (which hold the mail permission level) and its
     // sign-in settings need the user's Approve card (askUser).

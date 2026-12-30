@@ -18,9 +18,11 @@
 //!   a command or argument with a control or invisible character is refused. Variables and
 //!   headers show their names and where their value comes from, never a value. The answer the
 //!   agent gets holds the request's id and state only.
-//! - **No secret value travels on a card.** A card's target is stored as plain text, so a literal
-//!   value is refused when staging. A value comes from a file, read once when applying (and the
-//!   file deleted unless the agent asked to keep it), or is typed in Settings.
+//! - **No secret value travels on a card.** A card's target is stored as plain text, so a typed
+//!   value is refused when staging, except a variable that is plainly a setting
+//!   ([`plain_setting`]): the card shows that one in full. A secret comes from a file, read once
+//!   when applying (and the file deleted unless the agent asked to keep it), or is typed in
+//!   Settings.
 //! - **The card and the change cannot drift.** Each target holds the server as it was when the
 //!   card was filed and as the change leaves it. Applying checks that this server still is as the
 //!   card found it, runs the same list change staging ran, and compares the result with the server
@@ -137,6 +139,7 @@ fn shown_refs(m: &BTreeMap<String, ValueRef>) -> Vec<ShownRef> {
                 (RefKind::Environment, None) => "a variable on this PC".to_owned(),
                 (RefKind::File, Some(v)) => format!("from the file {v}"),
                 (RefKind::File, None) => "a file on this PC".to_owned(),
+                (RefKind::Literal, Some(v)) if plain_setting(k, v) => format!("set to {v}"),
                 (RefKind::Literal, _) => "a saved value".to_owned(),
                 (RefKind::ChatPerson, _) => "the chat's person".to_owned(),
             },
@@ -554,12 +557,47 @@ fn store_of(ctx: &ToolCtx) -> Result<Arc<McpStore>, ToolError> {
         .ok_or_else(|| refuse("MCP settings are not available."))
 }
 
-/// Whether any literal in `list` still carries a typed value, shared or a person's own, or the
-/// OAuth client secret does: a card's target is stored as plain text, so none may reach it.
+/// Words in a variable's name that say its value is, or may hold, a secret.
+const SECRET_NAMES: [&str; 12] = [
+    "TOKEN", "KEY", "SECRET", "PASS", "PWD", "AUTH", "COOKIE", "CRED", "SESSION", "PRIVATE",
+    "WEBHOOK", "DSN",
+];
+/// A run of letters and digits this long reads as a key, whatever the variable is called.
+const KEY_RUN: usize = 20;
+/// The longest value a card shows.
+const PLAIN_VALUE_CHARS: usize = 200;
+
+/// Whether a typed variable is plainly a setting (a time zone, a list of sites, a port), so that
+/// a card may store and show it. Any doubt says no.
+fn plain_setting(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let key_like = |run: &str| {
+        run.len() >= KEY_RUN
+            && run.bytes().any(|b| b.is_ascii_digit())
+            && run.bytes().any(|b| b.is_ascii_alphabetic())
+    };
+    !SECRET_NAMES.iter().any(|w| name.contains(w))
+        && value.chars().count() <= PLAIN_VALUE_CHARS
+        && plain(value, "The value").is_ok()
+        && !value.contains('@')
+        && !helm_core::secrets::looks_like_secret(value)
+        && !value
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
+            .any(key_like)
+}
+
+/// Whether `list` still carries a typed value that may be a secret (any header's, any person's own
+/// or the OAuth client secret; a variable's unless it is plainly a setting): a card's target is
+/// stored as plain text, so none may reach it.
 fn carries_value(list: &[McpServer]) -> bool {
     list.iter().any(|s| {
+        let plain_var = |r: &ValueRef| {
+            s.transport.env.iter().any(|(k, v)| {
+                std::ptr::eq(v, r) && v.value.as_deref().is_some_and(|x| plain_setting(k, x))
+            })
+        };
         crate::config::refs(s).any(|r| {
-            (r.kind == RefKind::Literal && r.value.is_some())
+            (r.kind == RefKind::Literal && r.value.is_some() && !plain_var(r))
                 || r.profiles.values().any(|p| p.value.is_some())
         })
     })
@@ -580,7 +618,24 @@ fn args_carry_value(v: &Value) -> bool {
                     m.values()
                         .any(|p| p.get("value").is_some_and(|x| !x.is_null()))
                 });
-            literal || person || o.values().any(args_carry_value)
+            literal
+                || person
+                || o.iter().any(|(k, v)| match v.as_object() {
+                    Some(vars) if k == "env" => vars.iter().any(|(name, r)| {
+                        let typed = r.get("value").and_then(Value::as_str);
+                        match typed {
+                            Some(x) if plain_setting(name, x) => {
+                                let mut rest = r.clone();
+                                if let Some(o) = rest.as_object_mut() {
+                                    o.remove("value");
+                                }
+                                args_carry_value(&rest)
+                            }
+                            _ => args_carry_value(r),
+                        }
+                    }),
+                    _ => args_carry_value(v),
+                })
         }
         Value::Array(a) => a.iter().any(args_carry_value),
         _ => false,
@@ -623,7 +678,7 @@ pub(crate) fn stage_admin(ctx: &ToolCtx, tool: &str, args: Value) -> ToolResult 
         .map_err(|e| refuse(e.to_string()))?;
     if carries_value(&after) || args_carry_value(&args) {
         return Err(refuse(
-            "a card never carries a secret value. Leave the value out: a person's own value is saved with app_set_mcp_secret from a file, or stage credentials {for: mcp} with app_stage_settings and Settings > MCP opens for the user to type it.",
+            "a card never carries a secret value, and this change types one that may be (a header, a sign-in secret, or a variable whose name or value reads like a key). Leave that value out: a person's own value is saved with app_set_mcp_secret from a file, or stage credentials {for: mcp} with app_stage_settings and Settings > MCP opens for the user to type it.",
         ));
     }
     if before == after {
@@ -1064,7 +1119,7 @@ fn site_named(raw: &str) -> Result<String, String> {
 
 /// The sites on the browser server's list now. The row is kept sealed like every typed value,
 /// though a list of sites is no secret.
-fn sites_now(store: &McpStore, s: &McpServer) -> Result<Vec<String>, String> {
+pub(crate) fn sites_now(store: &McpStore, s: &McpServer) -> Result<Vec<String>, String> {
     if !s.transport.env.contains_key(SITES_ENV) {
         return Ok(Vec::new());
     }
@@ -1074,7 +1129,7 @@ fn sites_now(store: &McpStore, s: &McpServer) -> Result<Vec<String>, String> {
         .env
         .get(SITES_ENV)
         .filter(|_| resolved.error.is_none())
-        .ok_or("the list of sites could not be read.")?;
+        .ok_or("the list of sites could not be read. Stage credentials {for: mcp} with app_stage_settings: Settings > MCP opens on the browser server.")?;
     Ok(list
         .split(',')
         .map(|e| e.trim().to_ascii_lowercase())
@@ -1095,7 +1150,10 @@ fn site_listed(sites: &[String], host: &str) -> bool {
 fn browser_server(list: &[McpServer]) -> Result<&McpServer, String> {
     list.iter()
         .find(|s| s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID))
-        .ok_or_else(|| "the browser server is not set up on this PC.".to_owned())
+        .ok_or_else(|| {
+            "the browser server is not set up on this PC. Stage credentials {for: mcp} with app_stage_settings: Settings > MCP opens for the user to add the My browser preset."
+                .to_owned()
+        })
 }
 
 /// Add `site` to the list of `server`, whose sites are `now`.
@@ -1110,8 +1168,10 @@ fn add_site(list: &mut [McpServer], sc: &SiteChange, now: &[String]) -> Result<(
         .is_some_and(|r| r.kind != RefKind::Literal)
     {
         return Err(StoreError::Invalid(
-            "the list of sites is read from a variable or file on this PC: add the site there."
-                .into(),
+            format!(
+                "the list of sites is read from a variable or file on this PC: add {} to that variable or file, after a comma.",
+                sc.site
+            ),
         ));
     }
     let sites = now

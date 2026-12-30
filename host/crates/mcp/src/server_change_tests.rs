@@ -297,6 +297,35 @@ fn a_change_the_user_approves_is_saved_as_the_card_showed_it() {
     assert!(e.decide(&id, Decision::Allow).starts_with("Applied."));
     assert!(e.store.load().unwrap().iter().all(|s| s.id != "later"));
 
+    // A variable that is plainly a setting is on the card in full; one whose name or value reads
+    // like a secret keeps the card from being filed.
+    for (name, value, filed) in [
+        ("TZ", "Europe/London", true),
+        ("LOG_DIR", "C:\\tools\\logs", true),
+        ("API_KEY", "abc", false),
+        ("REGION", "a1b2c3d4e5f6a7b8c9d0e1f2", false),
+        ("SERVICE_URL", "https://user:hunter22@host.example", false),
+    ] {
+        let args = json!({"revision": e.revision(), "askUser": true, "reason": "x",
+            "server": {"id": "setting", "name": "S", "enabled": true,
+                "transport": {"type": "stdio", "command": "node.exe",
+                    "env": {name: {"kind": "literal", "value": value}}}}});
+        match e.call(admin::ADD, args) {
+            Ok(answer) => {
+                assert!(filed, "{name}");
+                let summary = e.column(&e.card(Ok(answer)), "summary");
+                assert!(
+                    summary.contains(&format!("{name} (set to {value})")),
+                    "{summary}"
+                );
+            }
+            Err(err) => {
+                assert!(!filed, "{name}: {err}");
+                assert!(err.contains("never carries a secret value"), "{err}");
+            }
+        }
+    }
+
     // A card that could not show the whole change is not filed: a typed secret, a long argument,
     // a hidden character, an edit that changes nothing.
     let rev = e.revision();
@@ -545,13 +574,14 @@ fn a_site_joins_the_click_list_with_one_card() {
         let outcome = e.decide(id, Decision::Allow);
         assert!(outcome.starts_with("Applied."), "{outcome}");
     }
-    assert_eq!(
-        sites_now(&e.store, &e.server("bb")).unwrap(),
-        [
-            "old.example",
-            "*.wide.example",
-            "www.tax.example",
-            "wide.example"
-        ]
-    );
+    let sites = [
+        "old.example",
+        "*.wide.example",
+        "www.tax.example",
+        "wide.example",
+    ];
+    assert_eq!(sites_now(&e.store, &e.server("bb")).unwrap(), sites);
+    // And the servers' list says so.
+    let listed = admin::list(&e.store, json!({})).unwrap();
+    assert_eq!(listed["clickSites"], json!(sites));
 }
