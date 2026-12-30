@@ -291,7 +291,8 @@ export function layout(
       const meta = dividers.get(lastChatId);
       items.push({
         kind: 'divider',
-        key: `div:${lastChatId}`,
+        // By the row under it: an earlier session written to again later meets the next one twice.
+        key: `div:${r.id}`,
         sessionId: lastChatId,
         rolledOverAt: meta?.rolledOverAt ?? 0,
       });

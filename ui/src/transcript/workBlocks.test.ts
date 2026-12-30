@@ -562,6 +562,12 @@ test('a page read across a roll-over stack gets one divider where the sessions m
   // One session, or a boundary nobody told us about: still a divider or none at all.
   assert.equal(layout(turn(), false).some((i) => i.kind === 'divider'), false);
   assert.equal(layout(stack, false).some((i) => i.kind === 'divider'), true, 'a session change alone draws it');
+  // An earlier session written to after the roll over meets the newer one again: the list places its
+  // items by key, so no two may share one.
+  const again = [...stack, ...stack.map((r) => ({ ...r, id: r.id + 1_000, sourceKey: `${r.sourceKey}-again` }))];
+  const keys = layout(again, false).flatMap((i) => (i.kind === 'divider' ? [i.key] : []));
+  assert.equal(keys.length, 3);
+  assert.equal(new Set(keys).size, 3);
 });
 
 test('turns without a typed opener, helm notes, replaced progress lines and settled progress lines', () => {
