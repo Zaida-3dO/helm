@@ -89,6 +89,11 @@ pub fn register_ops(reg: &mut OpRegistry) {
                 .map_err(|e| ApiError::internal(e.0))?;
             to_value(&g.seen())
         })
+        .blocking(
+            crate::far_browser::RUN_OP,
+            OpClass::Blocking,
+            crate::far_browser::run,
+        )
         .blocking("mcp_copy_export", OpClass::Blocking, |ctx, args| {
             if !(args.is_null() || args.as_object().is_some_and(|o| o.is_empty())) {
                 return Err(ApiError::bad_args("mcp_copy_export takes no arguments."));

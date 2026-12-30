@@ -991,6 +991,15 @@ pub struct ComputerArgs {
     pub args: Value,
 }
 
+/// One call of the far PC's browser server, for a chat of the asking PC: `{tool, arguments}`,
+/// or `{wait}` for one still running.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserArgs {
+    pub chat_id: String,
+    pub args: Value,
+}
+
 /// End a forward the asking PC holds from this one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1236,6 +1245,7 @@ pub enum Op {
     /// (see [`crate::tunnel`]).
     ForwardOpen(ForwardOpenArgs),
     Computer(ComputerArgs),
+    Browser(BrowserArgs),
     /// End one of the asking PC's forwards. Needs no switch: stopping is always allowed.
     ForwardClose(ForwardCloseArgs),
     /// The MCP tool servers set up on this PC, for Settings → MCP's "Copy from another PC".
@@ -1378,6 +1388,7 @@ impl Op {
             }
             "forward_open" => Op::ForwardOpen(args(a)?),
             "computer" => Op::Computer(args(a)?),
+            "browser" => Op::Browser(args(a)?),
             "forward_close" => Op::ForwardClose(args(a)?),
             "mcp_list_get" => {
                 args::<NoArgs>(a)?;
@@ -1465,6 +1476,7 @@ impl Op {
                 | Op::OptionBoardAnswer(_)
                 | Op::ForwardOpen(_)
                 | Op::Computer(_)
+                | Op::Browser(_)
         )
     }
 }
@@ -1726,6 +1738,8 @@ mod tests {
                 Some(true),
             ),
             ("computer", json!({"action": "windows"}), None),
+            ("browser", json!({"chatId": "c1", "args": {}}), Some(true)),
+            ("browser", json!({"args": {}}), None),
             ("forward_close", json!({"forwardId": "f1"}), Some(false)),
             ("forwards_report", json!({}), Some(false)),
             ("forwards_report", json!({"port": 1}), None),

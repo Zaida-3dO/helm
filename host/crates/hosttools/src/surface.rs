@@ -107,6 +107,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_google_sign_in",
             "app_import_mcp_servers",
             "app_mcp_oauth_header",
+            "app_browser_far",
             "app_browser_signed_in",
             "app_browser_step",
             "app_browser_step_result",

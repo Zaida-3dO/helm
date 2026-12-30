@@ -614,10 +614,70 @@ test("a click refused for its site shows the card, and tabs nobody waits on go b
   const act = await call("browser_act", { lease_key: "L1", action: "click", target: "e1" });
   assert.ok(act.isError);
   assert.match(String(act.content.at(-1)!.text), /card asking to let chats click on shop\.example/);
-  assert.deepEqual(h.asks.map((a) => [a.operation, a.args.site]), [["app_allow_click_site", "shop.example"]]);
+  assert.deepEqual(h.asks.filter((a) => a.operation !== "app_browser_far").map((a) => [a.operation, a.args.site]), [["app_allow_click_site", "shop.example"]]);
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(fs.readFileSync(released, "utf8"), "", "nothing goes back while the turn runs");
   h.bridge.turn(false);
   assert.ok(await until(() => fs.readFileSync(released, "utf8") === "L1\n"), "the idle tab goes back");
   h.bridge.close();
+});
+
+// ── The browser on the PC the user is at ────────────────────────────────────────────────────
+// The host decides which PC a call belongs on; the bridge routes it and keeps a tab where it was
+// claimed. Each row is what the host answers for the claim.
+
+const granted = (key: string) => ({ content: [{ type: "text", text: JSON.stringify({ outcome: "accepted", value: { key } }) }] });
+const LAPTOP = { uid: "d2", name: "Laptop" };
+
+test("a tab follows the PC it was claimed on, and a PC that cannot take it falls back only when nothing ran", async () => {
+  const key = `lk_${"a".repeat(32)}`;
+  const rows: { case: string; claim: Json; pc?: string; says: RegExp; error?: boolean; local: boolean }[] = [
+    { case: "the user is at another PC", claim: { pc: LAPTOP, result: granted(key) }, says: /in the browser on Laptop, where the user last typed from/, local: false },
+    { case: "the user is at this PC", claim: { local: true }, says: /granted/, local: true },
+    { case: "the other PC cannot take it", claim: { pc: LAPTOP, unavailable: "It is off." }, says: /Laptop.*could not be used \(It is off\.\)/s, local: true },
+    { case: "a named PC has no stand-in", claim: { pc: LAPTOP, unavailable: "It is off." }, pc: "Laptop", says: /could not be used: It is off/, error: true, local: false },
+    { case: "a call that may have run is not repeated here", claim: { pc: LAPTOP, failed: "No answer." }, says: /may have run/, error: true, local: false },
+  ];
+  for (const row of rows) {
+    const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-far-"));
+    const statuses = path.join(dir, "statuses.txt");
+    fs.writeFileSync(statuses, "");
+    const asks: Ask[] = [];
+    const bridge = createMcpBridge(() => {}, {
+      cwd: dir,
+      browser: { renewMs: 60_000 },
+      hostRequest: async (operation, args) => {
+        asks.push({ operation, args });
+        if (operation !== "app_browser_far") return { ok: true };
+        if (args.tool === "browser_claim") return { ok: true, result: row.claim };
+        if (args.tool === "browser_act") return { ok: true, result: { pc: LAPTOP, result: { content: [{ type: "text", text: "refused (attached.needs_owner): theirs" }], isError: true } } };
+        return { ok: true, result: { pc: LAPTOP, result: { content: [{ type: "text", text: "done there" }] } } };
+      },
+    });
+    bridge.configure({ revision: "r1", servers: [broker({ leaseKey: key, statuses })] });
+    const listed = await bridge.tools({ server: "browser" });
+    assert.match(JSON.stringify(listed), /or \\+"here\\+" for the PC this chat runs on/, "a claim can name the PC");
+    const claim = await bridge.call(generatedName("browser", "browser_claim"), { purpose: "look", ...(row.pc ? { pc: row.pc } : {}) });
+    const text = JSON.stringify(claim.content);
+    assert.match(text, row.says, row.case);
+    assert.equal(claim.isError === true, row.error === true, row.case);
+    assert.equal(text.includes(key), !row.error, `${row.case}: a lease only when it worked`);
+    if (row.local) assert.ok(!text.includes("in the browser on Laptop,"), row.case);
+
+    if (row.case === "the user is at another PC") {
+      const before = asks.length;
+      const nav = await bridge.call(generatedName("browser", "browser_navigate"), { lease_key: key, url: "https://shop.example/" });
+      assert.match(JSON.stringify(nav.content), /done there/);
+      const act = await bridge.call(generatedName("browser", "browser_act"), { lease_key: key, action: "click", target: "e1" });
+      assert.ok(act.isError);
+      const after = asks.slice(before);
+      assert.deepEqual(after.filter((a) => a.operation === "app_browser_far").map((a) => a.args.device), ["d2", "d2"]);
+      assert.ok(!after.some((a) => a.operation === "app_browser_step"), "no card for a tab on another PC");
+      await bridge.call(generatedName("browser", "browser_release"), { lease_key: key });
+      const released = asks.length;
+      await bridge.call(generatedName("browser", "browser_navigate"), { lease_key: key, url: "https://shop.example/" });
+      assert.equal(asks.length, released, "a released tab is no longer followed");
+    }
+    bridge.close();
+  }
 });

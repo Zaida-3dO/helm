@@ -2461,6 +2461,20 @@ impl ChatPort for HostPort {
         })
     }
 
+    fn browser(&self, key: String, person: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            let mut ask = json!({ "key": key, "person": person });
+            if let (Some(to), Some(from)) = (ask.as_object_mut(), args.as_object()) {
+                for k in ["tool", "arguments", "wait"] {
+                    if let Some(v) = from.get(k) {
+                        to.insert(k.to_owned(), v.clone());
+                    }
+                }
+            }
+            self.op("mcp_browser_run", ask).await
+        })
+    }
+
     fn mcp_list(&self) -> BoxFut<'_, PortResult<Value>> {
         // The MCP crate's own export: it blanks every secret on the way out, so what crosses
         // is the shape of this PC's servers with the secrets left out.

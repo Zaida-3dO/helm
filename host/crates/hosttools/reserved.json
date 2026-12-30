@@ -8,6 +8,7 @@
     "app_answer_waiting",
     "app_attention",
     "app_background_result",
+    "app_browser_far",
     "app_browser_signed_in",
     "app_browser_step",
     "app_browser_step_result",

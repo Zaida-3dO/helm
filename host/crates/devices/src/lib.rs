@@ -45,6 +45,7 @@
 //! | `devices_forward_offer` | async | `{chatId, port, title?}` → `{port, title, typedOn: {deviceUid, name} \| null, samePc}`: an agent of a chat here offers a port of this PC; refused in words when the port may not be forwarded, nothing answers on it, or (for a person on another PC) the switch is off |
 //! | `devices_forward_open` | async | `{chatId, port, title?}` → `Forward`: the port of the PC that runs a copied chat, opened on this PC's `127.0.0.1` (the same port when free); event `devices_forwards_changed` |
 //! | `devices_computer` | async | `{device?, name?, args}` → as `desktop_act` on that PC; `null` when it is this PC. Needs that PC's switch |
+//! | `devices_browser` | async | `{chatId, person?, device?, name?, args}` → `{pc: {uid, name}, answer}`: one call of that PC's browser server (as `mcp_browser_run` there) for a chat that runs here; `null` when it is this PC. Needs that PC's switch |
 //! | `devices_forwards` | blocking | `{}` → `{forwards: [Forward]}`, the ports of another PC opened here, oldest first |
 //! | `devices_forward_close` | blocking | `{forwardId}` → `{}`: stop one; the other PC is told |
 //! | `devices_forwards_hosted` | blocking | `{}` → `{forwards: [Forward]}`, oldest first: the ports of this PC that seats on other PCs have open now (`deviceUid` names the seat PC) |
@@ -84,6 +85,8 @@
 //! leave the chat's project folder. A `send` tells the agent the PC it was typed on, in a first
 //! line `[Typed on <PC>]` (a household member's header names it too); `stop` with `noResend`
 //! leaves unread words unsent; `answer` with `goto` moves a question of several steps.
+//! `computer` looks at or uses a program here, and `browser` makes one call of this PC's browser
+//! server, both run with the switch.
 //! Pinned pages come across the same way: a device may list the pages its person pinned on this PC
 //! (and those pinned before profiles) and read a pinned page's document and the files beside it
 //! that the document names (`pages_list`, `pages_files`, `pages_read`, all run with the switch),

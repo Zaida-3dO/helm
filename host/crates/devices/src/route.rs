@@ -959,6 +959,43 @@ impl Mirror {
         .await
     }
 
+    /// One call of the browser server of `device` for the chat `chat_id` here, acting as
+    /// `person_id`. A failure is part of the answer: `unavailable` when nothing ran there, else
+    /// `failed`, because it may have.
+    pub async fn browser(
+        &self,
+        device: &str,
+        person_id: String,
+        chat_id: &str,
+        args: Value,
+    ) -> Value {
+        if let Err(e) = self.check_live(device) {
+            return json!({ "unavailable": e.message });
+        }
+        let ask = json!({ "chatId": chat_id, "args": args });
+        match self
+            .inner
+            .rpc
+            .call_as(device, "browser", ask, &[person_id])
+            .await
+        {
+            Ok(answer) => answer,
+            // Refused before it ran: the switch, the pairing, or a Helm that does not know it.
+            Err(e)
+                if [
+                    code::NOT_ALLOWED,
+                    code::SCOPE,
+                    code::BAD_ARGS,
+                    code::UNKNOWN_PERSON,
+                ]
+                .contains(&e.code.as_str()) =>
+            {
+                json!({ "unavailable": e.message })
+            }
+            Err(e) => json!({ "failed": e.message }),
+        }
+    }
+
     /// Tell `device` a forward it agreed to will not be used after all. Best effort: the
     /// forward ends there by itself when idle.
     pub async fn forward_close(&self, device: &str, forward_id: &str) {

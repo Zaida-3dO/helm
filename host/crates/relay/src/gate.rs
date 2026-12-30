@@ -51,6 +51,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_answer_waiting", Class::Allowed),
     ("app_attention", Class::Denied(LOCAL)),
     ("app_background_result", Class::Denied(LOCAL)),
+    ("app_browser_far", Class::Denied(LOCAL)),
     ("app_browser_signed_in", Class::Denied(LOCAL)),
     ("app_browser_step", Class::Denied(LOCAL)),
     ("app_browser_step_result", Class::Denied(LOCAL)),

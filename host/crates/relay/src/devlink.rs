@@ -473,6 +473,9 @@ impl ChatPort for ChannelPort {
     fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
         self.port.computer(from, args)
     }
+    fn browser(&self, key: String, person: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        self.port.browser(key, person, args)
+    }
     fn move_step(
         &self,
         from: DeviceInfo,

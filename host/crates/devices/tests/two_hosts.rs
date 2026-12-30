@@ -400,6 +400,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("archive", json!({"chatId": "c1", "archived": true})),
         ("project_create", json!({"title": "Ideas"})),
         ("computer", json!({"args": {"action": "windows"}})),
+        ("browser", json!({"chatId": "c1", "args": {}})),
         (
             "project_set",
             json!({"projectId": "proj-1", "pinned": true}),

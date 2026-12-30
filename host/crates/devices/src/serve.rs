@@ -413,6 +413,9 @@ pub trait ChatPort: Send + Sync {
     fn shown(&self, local_op: &'static str, args: Value) -> BoxFut<'_, PortResult<Value>>;
     /// Look at or use a program open on this PC (`desktop_act`), for a chat of device `from`.
     fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>>;
+    /// One call of this PC's browser server for the chat `key` (the asking PC and its chat), as
+    /// the chats of `person` here would have it.
+    fn browser(&self, key: String, person: String, args: Value) -> BoxFut<'_, PortResult<Value>>;
     /// One chunk of something big of a chat here: `{offset, total, mime, name, data}`. A file
     /// stays inside the chat's project folder, an output is that chat's own, and the whole is at
     /// most [`crate::wire::MAX_BLOB_BYTES`].
@@ -1322,6 +1325,11 @@ impl Inner {
             }
             Op::ForwardOpen(a) => done(self.forward_open(from, asker, a).await?),
             Op::Computer(a) => done(self.port.computer(uid.to_owned(), a.args).await?),
+            Op::Browser(a) => {
+                let person = from.person_id.clone().unwrap_or_default();
+                let key = format!("{uid}/{}", a.chat_id);
+                done(self.port.browser(key, person, a.args).await?)
+            }
             Op::ForwardClose(ForwardCloseArgs { forward_id }) => {
                 self.tunnels.host_close(uid, &forward_id);
                 done(json!({}))

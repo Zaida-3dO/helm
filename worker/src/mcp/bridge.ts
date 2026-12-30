@@ -64,6 +64,32 @@ const OAUTH_HEADER_OP = "app_mcp_oauth_header";
 /** The host-side tools behind an Approve card for one browser step: file the card, and hand back
  * what the browser answered to the approved step. Neither is ever listed to the agent. */
 const STEP_OP = "app_browser_step";
+/** The host-side tool that runs a browser call on the PC the user is at (see `farCall`). */
+const FAR_OP = "app_browser_far";
+/** The calls that may start a tab somewhere: everything else follows the tab it names. */
+const STARTS = new Set(["browser_claim", "browser_doctor", "browser_status"]);
+const PC_ARGUMENT = {
+  type: "string",
+  description: 'Which PC\'s browser: a PC\'s name, or "here" for the PC this chat runs on. Default: the PC the user last typed to this chat from.',
+};
+
+/** Another PC a tab is on; `own` lists its server's own-browser names. */
+interface Far {
+  uid: string;
+  name: string;
+  own?: string;
+}
+
+/** What the host answers for a call meant for another PC. */
+interface FarAnswer {
+  local?: boolean;
+  pc?: { uid: string; name: string };
+  result?: Json;
+  notes?: string[];
+  ownBrowsers?: string;
+  unavailable?: string;
+  failed?: string;
+}
 const STEP_RESULT_OP = "app_browser_step_result";
 
 /** The host-side tools that show the card adding one site to the click list, and that wake this
@@ -107,7 +133,7 @@ export interface BridgeOptions {
   now?: () => number;
   /** Ask the host an op through the chat's request channel (the header ask above, and the
    * browser hold reports). */
-  hostRequest?: (operation: string, args: Json, opts: { timeoutMs: number; mutating?: boolean }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+  hostRequest?: (operation: string, args: Json, opts: { timeoutMs: number; mutating?: boolean; limitBytes?: number }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
   /** Override for the browser lease hold (tests use short timings). */
   browser?: { renewMs?: number; capMs?: number; watchMs?: number; idleMs?: number };
 }
@@ -233,6 +259,36 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     for (const k of [...holds.keys()]) if (k.startsWith(`${serverId}\u0000`)) stopHold(k);
   };
 
+  // ── The browser on the PC the user is at ────────────────────────────────────────────
+  /** Leases whose tab is on another PC: every call for one goes there. */
+  const farLeases = new Map<string, { entry: Entry; leaseKey: string; far: Far }>();
+  const farCall = async (tool: string, args: Json, where: { pc?: string; device?: string }): Promise<FarAnswer> => {
+    if (!opts.hostRequest) return { local: true };
+    const r = await opts
+      .hostRequest(FAR_OP, { tool, arguments: args, ...where }, { timeoutMs: 135_000, mutating: true, limitBytes: 32 * 1024 })
+      .catch((err: Error) => ({ ok: false, error: err.message, result: undefined }));
+    return r.ok ? ((r.result as FarAnswer | undefined) ?? { local: true }) : { failed: r.error ?? "Helm could not send the call." };
+  };
+  /** A call of Helm's own on a lease, wherever its tab is; undefined when there is no way to it. */
+  const onLease = (e: Entry, leaseKey: string, tool: string): Promise<Json> | undefined => {
+    const f = farLeases.get(holdKey(e.server.id, leaseKey));
+    if (f)
+      return farCall(tool, { lease_key: leaseKey }, { device: f.far.uid }).then((r) => {
+        if (!r.result) throw new Error("the other PC did not answer");
+        return r.result;
+      });
+    const s = e.session;
+    return s && !s.closed ? s.callTool(tool, { lease_key: leaseKey }) : undefined;
+  };
+  /** A server is going: give back the tabs it holds on other PCs, which nothing else would. */
+  const dropFar = (entry?: Entry) => {
+    for (const [k, f] of farLeases) {
+      if (entry && f.entry !== entry) continue;
+      void onLease(f.entry, f.leaseKey, "browser_release")?.catch(() => {});
+      farLeases.delete(k);
+    }
+  };
+
   const startHold = (e: Entry, ev: HoldEvent) => {
     const key = holdKey(ev.serverId, ev.leaseKey);
     stopHold(key);
@@ -245,13 +301,10 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         stopHold(key);
         return;
       }
-      const s = e.session;
-      if (!s || s.closed) return;
       // `browser_status` with the lease key is the broker's renew verb, and says where the tab is.
       // A failed renewal is left to the next tick: a dead lease stops needing one on its own.
-      void s
-        .callTool("browser_status", { lease_key: ev.leaseKey })
-        .then((raw) => {
+      void onLease(e, ev.leaseKey, "browser_status")
+        ?.then((raw) => {
           if (through || holds.get(key) !== t) return;
           const url = acceptedValue(textOf(formatResult(raw, e.red, limits)))?.url;
           if (typeof url !== "string") return;
@@ -290,8 +343,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       for (const [key, l] of leases) {
         if (holds.has(key) || now() - l.at < idleMs) continue;
         leases.delete(key);
-        const s = l.entry.session;
-        if (s && !s.closed) void s.callTool("browser_release", { lease_key: l.leaseKey }).catch(() => {});
+        void onLease(l.entry, l.leaseKey, "browser_release")?.catch(() => {});
+        farLeases.delete(key);
       }
       tidyLater();
     }, idleMs);
@@ -593,6 +646,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
   const retire = (e: Entry) => {
     stopHoldsFor(e.server.id);
     for (const [k, l] of leases) if (l.entry === e) leases.delete(k);
+    dropFar(e);
     e.session?.close("configuration changed");
     e.session = undefined;
     e.connecting = undefined;
@@ -775,6 +829,10 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             ),
             inputSchema: e.red.value(tool.inputSchema),
           };
+          if (isBrokerServer(e.server) && (tool.name === "browser_claim" || tool.name === "browser_doctor")) {
+            const schema = view.inputSchema as { properties?: Json };
+            view.inputSchema = { ...schema, properties: { ...schema.properties, pc: PC_ARGUMENT } } as typeof view.inputSchema;
+          }
           loaded.set(name, { serverId: e.server.id, key: e.key, tool: tool.name, view });
           out.push(view);
         }
@@ -801,7 +859,11 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       const browser = isBrokerServer(e.server);
       const source = { kind: "mcp" as const, server: e.red.text(e.server.name), tool: e.red.text(l.tool) };
       // Only Helm's own retry may carry an owner grant: whatever an agent sends is dropped.
-      const sent = (browser ? withoutGrant(args ?? {}) : (args ?? {})) as Json;
+      const given = (browser ? withoutGrant(args ?? {}) : (args ?? {})) as Json;
+      // `pc` is Helm's own argument: the broker never sees it.
+      const { pc: named, ...rest } = given;
+      const sent = (browser ? rest : given) as Json;
+      const pc = browser && typeof named === "string" && named.trim() ? named.trim() : undefined;
       if (browser && l.tool === "browser_act") {
         // A step already refused for good, or already waiting on a card, never reaches the
         // browser again from the agent.
@@ -833,19 +895,49 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
           };
       }
       return slots.run(async () => {
-        let raw: Json;
-        try {
-          const session = await connect(e);
-          raw = await session.callTool(l.tool, sent, signal);
-        } catch (err) {
-          const pe = publicError(e, err);
-          noteSignin(e, pe);
-          throw pe;
+        let raw: Json | undefined;
+        // Where the call runs: a tab stays on the PC it was claimed on; a new one goes to the PC
+        // the user is at (the host knows which).
+        let far: Far | undefined;
+        const notes: string[] = [];
+        const onTab = browser && typeof sent.lease_key === "string" ? farLeases.get(holdKey(e.server.id, sent.lease_key)) : undefined;
+        if (onTab || (browser && typeof sent.lease_key !== "string" && STARTS.has(l.tool))) {
+          const a = await farCall(l.tool, sent, onTab ? { device: onTab.far.uid } : pc ? { pc } : {});
+          const where = a.pc?.name ?? "the other PC";
+          const failed = (text: string) => ({ content: [{ type: "text", text: `[Helm] ${e.red.text(text)}` }], isError: true, source });
+          if (a.pc && a.result) {
+            raw = a.result;
+            far = onTab?.far ?? { uid: a.pc.uid, name: a.pc.name, own: a.ownBrowsers };
+            notes.push(...(a.notes ?? []));
+          } else if (a.unavailable) {
+            // Nothing ran there. A tab already there, or a PC asked for by name, has no stand-in.
+            if (onTab || pc) return failed(`The browser on ${where} could not be used: ${a.unavailable}`);
+            notes.push(`The browser on ${where}, where the user last typed from, could not be used (${a.unavailable}), so this used this PC's.`);
+          } else if (a.failed) {
+            return failed(`The browser on ${where} did not answer: ${a.failed} The call may have run there, so look before you repeat it.`);
+          }
+        }
+        if (raw === undefined) {
+          try {
+            const session = await connect(e);
+            raw = await session.callTool(l.tool, sent, signal);
+          } catch (err) {
+            const pe = publicError(e, err);
+            noteSignin(e, pe);
+            throw pe;
+          }
         }
         // The broker hands out its lease key on purpose: only that server's own accepted keys,
         // in the broker's minting shape, skip the shape rules (see `leaseKeysOf` and `Redactor.text`).
         let r: { content: Json[]; isError?: boolean } = formatResult(raw, e.red, limits, browser ? leaseKeysOf(raw) : []);
         if (browser) {
+          if (l.tool === "browser_claim" && !r.isError && far) {
+            const got = acceptedValue(textOf(r));
+            if (typeof got?.key === "string") {
+              farLeases.set(holdKey(e.server.id, got.key), { entry: e, leaseKey: got.key, far });
+              notes.push(`This tab is in the browser on ${far.name}${pc ? "" : ", where the user last typed from"}. Files it saves are copied here. To use this chat's own PC instead, claim with pc "here".`);
+            }
+          }
           if (l.tool === "browser_claim" && !r.isError && typeof sent.purpose === "string") {
             const got = acceptedValue(textOf(r));
             if (typeof got?.key === "string") {
@@ -856,7 +948,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             }
           }
           const lease = typeof sent.lease_key === "string" ? holdKey(e.server.id, sent.lease_key) : "";
-          if (l.tool === "browser_sign_in" && ownBrowserSignIn(sent, r.isError, leases.get(lease)?.browser, e.server.env?.BROKER_ATTACHED_BROWSERS)) {
+          const away = farLeases.get(lease)?.far;
+          if (l.tool === "browser_sign_in" && ownBrowserSignIn(sent, r.isError, leases.get(lease)?.browser, away ? away.own : e.server.env?.BROKER_ATTACHED_BROWSERS)) {
             const what = typeof sent.what === "string" && sent.what.trim() ? sent.what.trim().slice(0, 200) : "the site";
             r = { content: [{ type: "text", text: `[Helm] ${OWN_SIGN_IN_ASKED}` }] };
             ownSignIns.add(lease);
@@ -868,18 +961,24 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             return { content: r.content, source };
           }
           const site = r.isError ? siteToAsk(textOf(r), hostOf(l.tool === "browser_download" && textOf(r).includes("file is on a site") ? sent.url : leaseUrls.get(lease))) : undefined;
-          if (site) {
+          if (site && away) {
+            r = { content: [...r.content, { type: "text", text: `[Helm] This tab is in the browser on ${away.name}, and the sites chats may click on there are that PC's own. To go on, claim with pc "here" and work in this PC's browser, where app_mcp_servers allow_site can add ${site}.` }], isError: true };
+          } else if (site) {
             const asked = await opts.hostRequest?.(SITE_OP, { site, reason: leasePurposes.get(lease) ?? "" }, { timeoutMs: 30_000, mutating: true }).catch(() => undefined);
             if (asked?.ok) r = { content: [...r.content, { type: "text", text: `[Helm] The user now sees a card asking to let chats click on ${site}. End your turn unless you can go on without it: their answer reaches you as a note. Do not ask them to change a setting.` }], isError: true };
           }
           const ev = holdEvent(e.server.id, l.tool, sent, r.isError, textOf(r));
+          // No card for a tab on another PC: its key and its list are that PC's, and the user
+          // is at that browser.
           const carded =
-            ev?.kind === "needs_owner" || ev?.kind === "needs_approval"
+            !away && (ev?.kind === "needs_owner" || ev?.kind === "needs_approval")
               ? await askForCard(e, l.tool, sent, r)
               : undefined;
           if (carded) r = carded;
           else noteBrowserCall(e, l.tool, sent, r);
+          if (l.tool === "browser_release" && !r.isError) farLeases.delete(lease);
         }
+        if (notes.length > 0) r = { ...r, content: [...r.content, ...notes.map((n) => ({ type: "text", text: `[Helm] ${e.red.text(n)}` }))] };
         return { content: r.content, isError: r.isError || undefined, source };
       });
     },

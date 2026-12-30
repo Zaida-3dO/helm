@@ -1235,6 +1235,10 @@ impl ChatPort for FakePort {
         ready(Ok(json!({ "from": from, "args": args })))
     }
 
+    fn browser(&self, key: String, person: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        ready(Ok(json!({ "key": key, "person": person, "args": args })))
+    }
+
     /// One gallery (`g1`, two pictures) and one board (`b1`, options A and B) on every chat.
     fn shown(&self, local_op: &'static str, args: Value) -> BoxFut<'_, PortResult<Value>> {
         let mut st = self.st();

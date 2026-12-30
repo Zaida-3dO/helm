@@ -320,7 +320,7 @@ export class ClaudeDriver implements Driver {
         cwd: launch.cwd,
         // The bridge's asks answered by the host: the current Authorization header for a
         // signed-in server, and the browser hold reports (flag + Telegram ask) for the broker.
-        hostRequest: (operation, args, o) => channel.call(operation, args, { limitBytes: 8 * 1024, timeoutMs: o.timeoutMs, mutating: o.mutating === true, caller: { child: false } }),
+        hostRequest: (operation, args, o) => channel.call(operation, args, { limitBytes: o.limitBytes ?? 8 * 1024, timeoutMs: o.timeoutMs, mutating: o.mutating === true, caller: { child: false } }),
       });
       if (startupWanted(deps.env)) this.stopChannel = channel;
       this.hostTools = new HostToolServer({

@@ -50,6 +50,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("devices_forward_offer", devices_forward_offer)
         .async_op("devices_forward_open", devices_forward_open)
         .async_op("devices_computer", devices_computer)
+        .async_op("devices_browser", devices_browser)
         .blocking("devices_forwards", OpClass::Blocking, devices_forwards)
         .blocking(
             "devices_forward_close",
@@ -1301,6 +1302,48 @@ async fn devices_computer(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     }
     let person = acting_person_here(&ctx)?;
     mirror.computer(&device, person, a.args).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserOpArgs {
+    chat_id: String,
+    /// The chat's person on the hub; none when its profile is linked to no one.
+    #[serde(default)]
+    person: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    args: Value,
+}
+
+/// `devices_browser`: one call of another PC's browser server for a chat that runs here, acting
+/// as that chat's person: `{pc: {uid, name}, answer}`, `null` when the PC named is this one.
+async fn devices_browser(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: BrowserOpArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
+    let device = match a.device {
+        Some(uid) => uid,
+        None => mirror
+            .device_named(a.name.as_deref().unwrap_or_default())
+            .map_err(|names| {
+                ApiError::new(
+                    "not_found",
+                    format!("No PC has that name. The PCs are: {}.", names.join(", ")),
+                )
+            })?,
+    };
+    if device == mirror.inner.self_uid {
+        return Ok(Value::Null);
+    }
+    let name = mirror.device_name(&device);
+    let answer = match a.person {
+        Some(person) => mirror.browser(&device, person, &a.chat_id, a.args).await,
+        None => json!({ "unavailable": "This chat's profile is linked to no one on the hub." }),
+    };
+    Ok(json!({ "pc": { "uid": device, "name": name }, "answer": answer }))
 }
 
 /// `devices_forwards`: every port forwarded to this PC now, oldest first: `{forwards}`.

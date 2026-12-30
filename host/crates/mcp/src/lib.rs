@@ -12,6 +12,7 @@
 //! | [`probe`] | Settings → MCP's Test connection: one handshake and a tool count |
 //! | [`presets`] | Agent Standup, Home Assistant, hub, Google accounts and built-in browser presets |
 //! | [`doctor`] | the browser server's own checks, shown as its status row in Settings → MCP |
+//! | [`far_browser`] | a browser call run on the PC the user is at, over the device link |
 //! | [`fresh_path`] | finding a program installed after Helm started, on the system's PATH as it is now |
 //! | [`google`] | several Google accounts through `workspace-mcp`: the account list, sign-in and the permission level |
 //! | [`google_sign_in`] | the Approve card an agent files to start a Google sign-in in the user's browser |
@@ -33,6 +34,7 @@ pub mod bindings;
 pub mod chat_problems;
 pub mod config;
 pub mod doctor;
+pub mod far_browser;
 pub mod fresh_path;
 pub mod gmail;
 pub mod google;
@@ -85,6 +87,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // chats acting as this PC's own person.
     let _ = store.add_person_headers();
     services.insert(Arc::new(owner_step::StepAnswers::default()));
+    services.insert(Arc::new(far_browser::FarBrowsers::default()));
     let status = Arc::new(McpStatusStore::default());
     let ev = events.clone();
     let st = status.clone();
