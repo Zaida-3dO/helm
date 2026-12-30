@@ -85,3 +85,18 @@ export function nextIndex(current: number, step: 1 | -1, disabled: boolean[]): n
   }
   return -1;
 }
+
+/**
+ * A menu's items as the runs it draws. A heading opens a group of the items under it, up to the next
+ * heading, and is not an item itself; what comes before any heading is a plain run. `i` is the
+ * item's place in the whole list, which the arrow keys go by.
+ */
+export function menuRuns<T extends { heading?: string }>(items: readonly T[]): { head?: T; items: { it: T; i: number }[] }[] {
+  const runs: { head?: T; items: { it: T; i: number }[] }[] = [];
+  items.forEach((it, i) => {
+    if (it.heading !== undefined) runs.push({ head: it, items: [] });
+    else if (runs.length === 0) runs.push({ items: [{ it, i }] });
+    else runs[runs.length - 1]!.items.push({ it, i });
+  });
+  return runs;
+}

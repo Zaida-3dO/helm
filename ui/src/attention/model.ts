@@ -5,7 +5,35 @@
 // group for the finished notices, and is not listed here. Mark addressed and Snooze take a chat
 // out until new activity.
 
-import type { AttentionRow, AttentionSummary, MutedKind, MutedRow, TriageRow } from '../api/types.ts';
+import type { ConsentRequest } from '../api/consent.ts';
+import type { AttentionRow, AttentionSummary, Interaction, MutedKind, MutedRow, TriageRow } from '../api/types.ts';
+import { summaryParts } from '../ask/inert.ts';
+
+const linesOf = (text: string | undefined) => (text ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+
+/** The one line of a chat's own card that its row shows. */
+export function askLine(i: Pick<Interaction, 'title' | 'message'>): string {
+  return linesOf(i.title)[0] ?? linesOf(i.message)[0] ?? '';
+}
+
+/**
+ * Whether a row can answer what its chat waits on: a short question or a plain yes or no, and only
+ * when the row's one line says it all. Whatever else the card holds (what changes, the command, the
+ * reason, a picture, how long it is granted for) has to be seen before it is answered, so that one
+ * opens the chat; so does a secret, a plan, and a card Helm is still checking.
+ */
+export function answersInRow(ask: { interaction?: Interaction; consent?: ConsentRequest }): boolean {
+  const i = ask.interaction;
+  if (i) {
+    const options = i.options?.length ?? 0;
+    const short = i.attention === 'question' ? options > 0 && options <= 3 : i.attention !== 'plan' && options === 0;
+    const shown = askLine(i);
+    const more = !!i.context?.length || [...linesOf(i.title), ...linesOf(i.message)].some((l) => l !== shown);
+    return short && !i.secret && i.gate?.state !== 'checking' && !more;
+  }
+  const c = ask.consent;
+  return !!c && c.appliesOnAllow && summaryParts(c).changes.length === 0 && !c.reason.trim() && !c.evidence.trim() && !c.picture;
+}
 
 export type InboxGroup = 'needsYou' | 'flagged' | 'stalled' | 'unread';
 

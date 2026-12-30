@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { LayerStack } from './layers.ts';
 import { KeyRegistry, chordOf, normaliseChord } from './keys.ts';
 import { ToastSlot } from './toasts.ts';
-import { firstFocusTarget, nextIndex, placeAtPoint, placeBelow } from './place.ts';
+import { firstFocusTarget, menuRuns, nextIndex, placeAtPoint, placeBelow } from './place.ts';
 import { folderLabel, startsDrag } from '../topbar/label.ts';
 
 const key = (k: string, mods: { ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean } = {}, target?: unknown) => ({
@@ -193,12 +193,17 @@ test('dialog focus lands on the autofocus element, else the first field, else th
   assert.equal(firstFocusTarget(null, any), null, 'no panel yet');
 });
 
-test('arrow navigation skips disabled entries and wraps', () => {
+test('arrow navigation skips disabled entries and wraps; a menu heading names the run under it and is no item', () => {
   assert.equal(nextIndex(-1, 1, [false, true, false]), 0);
   assert.equal(nextIndex(0, 1, [false, true, false]), 2);
   assert.equal(nextIndex(2, 1, [false, true, false]), 0);
   assert.equal(nextIndex(0, -1, [false, true, false]), 2);
   assert.equal(nextIndex(0, 1, [true, true]), -1);
+  const runs = menuRuns([{ id: 'a' }, { id: 'h', heading: 'Open' }, { id: 'b' }, { id: 'c' }, { id: 'h2', heading: 'Share' }]);
+  assert.deepEqual(
+    runs.map((r) => [r.head?.id, r.items.map(({ it, i }) => `${it.id}${i}`).join(' ')]),
+    [[undefined, 'a0'], ['h', 'b2 c3'], ['h2', '']],
+  );
 });
 
 test('the breadcrumb takes the last folder segment on Windows and POSIX paths', () => {

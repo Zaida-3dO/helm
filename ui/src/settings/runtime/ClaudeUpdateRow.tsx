@@ -64,11 +64,13 @@ export function ClaudeUpdateRow({ onUpdated }: { onUpdated: () => void }) {
       >
         {row.button}
       </Button>
-      <Switch checked={status?.enabled ?? true}
- disabled={blocked}
- onChange={(on) => run('claude_update_set', { enabled: on })}
- aria-label="Keep Claude Code up to date"
- label="Keep Claude Code up to date" testId="claude-update-auto" />
+      <Switch
+        checked={status?.enabled ?? true}
+        disabled={blocked}
+        onChange={(on) => run('claude_update_set', { enabled: on })}
+        label="Keep Claude Code up to date"
+        testId="claude-update-auto"
+      />
     </SettingRow>
   );
 }

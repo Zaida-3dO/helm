@@ -169,32 +169,36 @@ function ChatPane() {
         description="Sending jumps the chat to the bottom. Off: the chat stays where you are reading, and the Latest button brings you back."
         testId="setting-scroll-on-send"
       >
-        <Switch checked={scrollOnSend}
- aria-label="Scroll to the latest message when I send"
- onChange={(on) => {
- shell.bus.dispatch({ kind: 'preferences', changed: { scrollOnSend: on } });
- void shell.api('preference', { key: 'scrollOnSend', value: on }).catch((err: unknown) => {
- shell.bus.dispatch({ kind: 'preferences', changed: { scrollOnSend: !on } });
- saveError(err);
- });
- }}
- label="Scroll to the latest message when I send" testId="settings-scroll-on-send" />
+        <Switch
+          checked={scrollOnSend}
+          onChange={(on) => {
+            shell.bus.dispatch({ kind: 'preferences', changed: { scrollOnSend: on } });
+            void shell.api('preference', { key: 'scrollOnSend', value: on }).catch((err: unknown) => {
+              shell.bus.dispatch({ kind: 'preferences', changed: { scrollOnSend: !on } });
+              saveError(err);
+            });
+          }}
+          label="Scroll to the latest message when I send"
+          testId="settings-scroll-on-send"
+        />
       </SettingRow>
       <SettingRow
         title="Tap Shift twice to go to a file"
         description="Opens Go to file from anywhere in the window, as Ctrl+P does. Typing a capital letter never counts."
         testId="setting-double-shift"
       >
-        <Switch checked={doubleShift}
- aria-label="Tap Shift twice to go to a file"
- onChange={(on) => {
- shell.bus.dispatch({ kind: 'preferences', changed: { doubleShift: on } });
- void shell.api('preference', { key: 'doubleShift', value: on }).catch((err: unknown) => {
- shell.bus.dispatch({ kind: 'preferences', changed: { doubleShift: !on } });
- saveError(err);
- });
- }}
- label="Tap Shift twice to go to a file" testId="settings-double-shift" />
+        <Switch
+          checked={doubleShift}
+          onChange={(on) => {
+            shell.bus.dispatch({ kind: 'preferences', changed: { doubleShift: on } });
+            void shell.api('preference', { key: 'doubleShift', value: on }).catch((err: unknown) => {
+              shell.bus.dispatch({ kind: 'preferences', changed: { doubleShift: !on } });
+              saveError(err);
+            });
+          }}
+          label="Tap Shift twice to go to a file"
+          testId="settings-double-shift"
+        />
       </SettingRow>
       <SettingRow
         title="Wait limit"
@@ -214,33 +218,37 @@ function ChatPane() {
         <Switch checked={sb.toolStop} onChange={(toolStop) => setSendBehavior({ toolStop })} label="Stop one tool" />
       </SettingRow>
       <SettingRow title={<>Autocomplete <Tooltip text="Uses Claude's small model, or a loaded local model while Claude's limit is reached and for chats on a local model."><IconInfo size={13} /></Tooltip></>} description="Suggest the rest of the word you are typing; Tab accepts.">
-        <Switch checked={ac}
- onChange={(on) => {
- setAc(on);
- shell.bus.dispatch({ kind: 'preferences', changed: { autocomplete: { enabled: on } } });
- void shell.api('preference', { key: 'autocomplete', value: { enabled: on } }).catch((err: unknown) => {
- setAc(!on);
- shell.bus.dispatch({ kind: 'preferences', changed: { autocomplete: { enabled: !on } } });
- toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
- });
- }}
- label="Autocomplete" />
+        <Switch
+          checked={ac}
+          onChange={(on) => {
+            setAc(on);
+            shell.bus.dispatch({ kind: 'preferences', changed: { autocomplete: { enabled: on } } });
+            void shell.api('preference', { key: 'autocomplete', value: { enabled: on } }).catch((err: unknown) => {
+              setAc(!on);
+              shell.bus.dispatch({ kind: 'preferences', changed: { autocomplete: { enabled: !on } } });
+              toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
+            });
+          }}
+          label="Autocomplete"
+        />
       </SettingRow>
       <SettingRow
         title="Agents can read your editor selection"
         description="Lets agents ask for the file open in VS Code and the text selected in it. This needs Helm's small VS Code extension to be installed. Off until you turn it on."
         testId="setting-ide-context"
       >
-        <Switch checked={ide}
- aria-label="Agents can read your editor selection"
- onChange={(on) => {
- setIde(on);
- void shell.api('preference', { key: 'ideContext', value: on }).catch((err: unknown) => {
- setIde(!on);
- saveError(err);
- });
- }}
- label="Agents can read your editor selection" testId="settings-ide-context" />
+        <Switch
+          checked={ide}
+          onChange={(on) => {
+            setIde(on);
+            void shell.api('preference', { key: 'ideContext', value: on }).catch((err: unknown) => {
+              setIde(!on);
+              saveError(err);
+            });
+          }}
+          label="Agents can read your editor selection"
+          testId="settings-ide-context"
+        />
       </SettingRow>
       <SettingRow
         title="Roll a chat over by itself"
@@ -262,32 +270,36 @@ function ChatPane() {
         description="A chat that has sent its completed report to the chat that started it, and has then been quiet for ten minutes, is archived, with a note in the chat."
         testId="setting-archive-finished"
       >
-        <Switch checked={archiveFinished}
- aria-label="Archive finished chats"
- onChange={(on) => {
- setArchiveFinished(on);
- void shell.api('preference', { key: 'archiveFinishedChats', value: on }).catch((err: unknown) => {
- setArchiveFinished(!on);
- saveError(err);
- });
- }}
- label="Archive finished chats" testId="settings-archive-finished" />
+        <Switch
+          checked={archiveFinished}
+          onChange={(on) => {
+            setArchiveFinished(on);
+            void shell.api('preference', { key: 'archiveFinishedChats', value: on }).catch((err: unknown) => {
+              setArchiveFinished(!on);
+              saveError(err);
+            });
+          }}
+          label="Archive finished chats"
+          testId="settings-archive-finished"
+        />
       </SettingRow>
       {ELEMENTS.map((e) => (
         <SettingRow key={e.id} title={e.title} description={e.description}>
-          <Switch checked={isShown(els, e.id)}
- onChange={(on) => {
- const before = els;
- const next: ChatElements = { ...els, [e.id]: on ? 'shown' : 'hidden' };
- setEls(next);
- shell.bus.dispatch({ kind: 'preferences', changed: { chatElements: next } });
- void shell.api('preference', { key: 'chatElements', value: next }).catch((err: unknown) => {
- setEls(before);
- shell.bus.dispatch({ kind: 'preferences', changed: { chatElements: before } });
- toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
- });
- }}
- label={e.title} />
+          <Switch
+            checked={isShown(els, e.id)}
+            onChange={(on) => {
+              const before = els;
+              const next: ChatElements = { ...els, [e.id]: on ? 'shown' : 'hidden' };
+              setEls(next);
+              shell.bus.dispatch({ kind: 'preferences', changed: { chatElements: next } });
+              void shell.api('preference', { key: 'chatElements', value: next }).catch((err: unknown) => {
+                setEls(before);
+                shell.bus.dispatch({ kind: 'preferences', changed: { chatElements: before } });
+                toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
+              });
+            }}
+            label={e.title}
+          />
         </SettingRow>
       ))}
       <SettingRow title="Hidden skills" description="Skills to leave out of the / menu, one name per line, without the slash." testId="setting-hidden-skills">

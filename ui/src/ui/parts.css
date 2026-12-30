@@ -408,6 +408,14 @@ button.ui-card:hover:not(:disabled) {
   left: calc(16 * var(--ui-unit));
   background: var(--on-accent-fill);
 }
+/* A switch with its words beside it. */
+.ui-switch-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: calc(12 * var(--ui-unit));
+  cursor: var(--cursor-pointer);
+}
 
 /* Progress. */
 .ui-progress {

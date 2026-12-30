@@ -278,10 +278,13 @@ export function RuntimePane() {
           title="Use Claude Code's worktree tools"
           description="Lets Claude Code enter and leave its own worktrees. Off by default, and it stays off while any repository below has worktrees switched off."
         >
-          <Switch checked={s?.worktreeTools ?? false}
- disabled={!s}
- onChange={(on) => save({ worktreeTools: on })}
- label="Use Claude Code's worktree tools" testId="runtime-worktree-tools" />
+          <Switch
+            checked={s?.worktreeTools ?? false}
+            disabled={!s}
+            onChange={(on) => save({ worktreeTools: on })}
+            label="Use Claude Code's worktree tools"
+            testId="runtime-worktree-tools"
+          />
         </SettingRow>
         <SettingRow title="Sub-agent limits" description="A sub-agent that has used its tool calls, or about 300k tokens of context, is told to write a short hand-off and stop. Your chat's own agent is never limited.">
           <Picker
@@ -325,10 +328,13 @@ export function RuntimePane() {
           title={<>Offer Claude Code's schedule tools <Tooltip text="They never run: Helm turns each call down and points the chat at Helm's schedules, where you can see, pause and cancel them. Off by default."><IconInfo size={13} /></Tooltip></>}
           description="Claude Code's own cron, wake-up and remote-trigger tools."
         >
-          <Switch checked={s?.scheduleTools ?? false}
- disabled={!s}
- onChange={(on) => save({ scheduleTools: on })}
- label="Offer Claude Code's schedule tools" testId="runtime-schedule-tools" />
+          <Switch
+            checked={s?.scheduleTools ?? false}
+            disabled={!s}
+            onChange={(on) => save({ scheduleTools: on })}
+            label="Offer Claude Code's schedule tools"
+            testId="runtime-schedule-tools"
+          />
         </SettingRow>
       </section>
 
@@ -341,14 +347,20 @@ export function RuntimePane() {
           {repos.map((r) => (
             <SettingRow key={r.repoId} title={r.repoId} description={<RepoLines repo={r} />}>
               <div className="rt-repo-switches">
-                <Switch checked={r.worktreesAllowed}
- onChange={(on) => setWorktrees(r, on)}
- aria-label={`Agents may create worktrees in ${r.repoId}`}
- label="Worktrees" testId={`runtime-repo-worktrees-${r.repoId}`} />
-                <Switch checked={r.pushGuard ?? false}
- onChange={(on) => setPushGuard(r, on)}
- aria-label={`Keep agents from pushing to the main branch of ${r.repoId}`}
- label="Guard main branch" testId={`runtime-repo-guard-${r.repoId}`} />
+                <Switch
+                  checked={r.worktreesAllowed}
+                  onChange={(on) => setWorktrees(r, on)}
+                  text="Worktrees"
+                  label={`Agents may create worktrees in ${r.repoId}`}
+                  testId={`runtime-repo-worktrees-${r.repoId}`}
+                />
+                <Switch
+                  checked={r.pushGuard ?? false}
+                  onChange={(on) => setPushGuard(r, on)}
+                  text="Guard main branch"
+                  label={`Guard main branch of ${r.repoId}: agents cannot push to it`}
+                  testId={`runtime-repo-guard-${r.repoId}`}
+                />
               </div>
             </SettingRow>
           ))}

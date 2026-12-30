@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { AttentionRow, AttentionSummary } from '../api/types.ts';
-import { countText, failedChecks, flagFor, inboxCount, inboxRows, mutedKindLabel, mutedRows, nextAttention, parseDelayMinutes, priorityFor, scopeAttention, snoozeChoices, triageKindFor, whenText } from './model.ts';
+import type { ConsentRequest } from '../api/consent.ts';
+import type { AttentionRow, AttentionSummary, Interaction } from '../api/types.ts';
+import { answersInRow, askLine, countText, failedChecks, flagFor, inboxCount, inboxRows, mutedKindLabel, mutedRows, nextAttention, parseDelayMinutes, priorityFor, scopeAttention, snoozeChoices, triageKindFor, whenText } from './model.ts';
 
 const row = (chatId: string, kind: AttentionRow['kind'] = 'question'): AttentionRow => ({ chatId, title: chatId, project: 'p', kind, reason: 'r', profileId: '' });
 const summary = (over: Partial<AttentionSummary> = {}): AttentionSummary => ({
@@ -40,6 +41,39 @@ test('the inbox lists waiting-on-you, then quiet-but-flagged, then stuck, then u
     'with the idle check off, its rows are left out at once',
   );
   assert.deepEqual(inboxRows(null), []);
+});
+
+test('a row answers a request only when its one line is all there is to it; anything more opens the chat', () => {
+  const card = (over: Partial<Interaction>): Interaction => ({ chatId: 'c', id: 'i', method: 'confirm', attention: 'approval', title: 'Go on?', ...over });
+  const cards: [string, Partial<Interaction>, boolean][] = [
+    ['a plain yes or no', {}, true],
+    ['its line said twice', { message: 'Go on?\n' }, true],
+    ['only a message', { title: '', message: 'Go on?' }, true],
+    ['a message under the title', { message: 'It deletes the folder.' }, false],
+    ['a second line in the title', { title: 'Go on?\nIt deletes the folder.' }, false],
+    ['a command to read', { context: [{ label: 'Command', text: 'npm run build' }] }, false],
+    ['a choice of answers', { options: ['Allow once', 'Deny'] }, false],
+    ['a plan', { attention: 'plan' }, false],
+    ['a short question', { attention: 'question', options: ['Red', 'Blue'], optionDescriptions: ['Warm', 'Calm'], allowOther: true }, true],
+    ['a question with four answers', { attention: 'question', options: ['1', '2', '3', '4'] }, false],
+    ['a secret', { attention: 'question', options: ['1'], secret: true }, false],
+    ['still being checked', { attention: 'question', options: ['1'], gate: { state: 'checking' } }, false],
+  ];
+  for (const [what, over, here] of cards) assert.equal(answersInRow({ interaction: card(over) }), here, what);
+  assert.equal(askLine(card({ title: '\n', message: '\n Go on? \nMore' })), 'Go on?');
+
+  const request = (over: Partial<ConsentRequest>) => ({ summary: 'Change 1 setting', reason: '', evidence: '', picture: null, appliesOnAllow: true, ...over }) as ConsentRequest;
+  const requests: [string, Partial<ConsentRequest>, boolean][] = [
+    ['one line and nothing else', {}, true],
+    ['the lines that say what changes', { summary: 'Change 1 setting\nCommand: npx server' }, false],
+    ['a reason', { reason: 'You asked.' }, false],
+    ['evidence', { evidence: 'The log says so.' }, false],
+    ['a picture', { picture: 'g1' }, false],
+    ['a grant that lasts a while', { appliesOnAllow: false }, false],
+  ];
+  for (const [what, over, here] of requests) assert.equal(answersInRow({ consent: request(over) }), here, what);
+  assert.equal(answersInRow({ interaction: card({ attention: 'plan' }), consent: request({}) }), false, 'the card on the row decides, not the request behind it');
+  assert.equal(answersInRow({}), false);
 });
 
 test('the count is the badge, never fewer than the rows, with "+" when the host holds more', () => {

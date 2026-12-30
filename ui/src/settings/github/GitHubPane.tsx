@@ -72,11 +72,13 @@ export function GitHubPane() {
         title={<>Pull requests in Helm <Tooltip text="Helm uses the GitHub command-line tool (gh) with your own sign-in and writes to GitHub only when you click. While this is off, Helm never contacts GitHub for it."><IconInfo size={13} /></Tooltip></>}
         description="Open GitHub pull requests in the side panel: read the conversation, files and checks, and comment or review."
       >
-        <Switch checked={on}
- disabled={busy || !settings}
- aria-label="Pull requests in Helm"
- onChange={(v) => void toggle(v)}
- label="Pull requests in Helm" testId="github-pr-view-box" />
+        <Switch
+          checked={on}
+          disabled={busy || !settings}
+          onChange={(v) => void toggle(v)}
+          label="Pull requests in Helm"
+          testId="github-pr-view-box"
+        />
       </SettingRow>
       <SettingRow
         testId="github-check"

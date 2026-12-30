@@ -130,7 +130,7 @@ export function projectsFakeOps(opts: { seedBoard?: boolean } = { seedBoard: tru
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || (a.position ?? 1e9) - (b.position ?? 1e9) || b.createdAt - a.createdAt);
   const observe = (c: ChatRecord) => {
     const prev = chats.get(c.id);
-    chats.set(c.id, { chat: c, group: prev?.group ?? null, parent: prev?.parent ?? null, pinned: prev?.pinned ?? false, archived: prev?.archived ?? false, position: prev?.position ?? null });
+    chats.set(c.id, { chat: c, group: prev?.group ?? null, parent: prev?.parent ?? null, pinned: prev?.pinned ?? false, archived: prev && prev.chat.archived === c.archived ? prev.archived : c.archived, position: prev?.position ?? null });
     if (!projects.has(c.projectId)) {
       projects.set(c.projectId, node(c.projectId, c.cwd.split(/[\\/]/).filter(Boolean).pop() ?? c.cwd, { path: c.cwd }));
     }
@@ -144,7 +144,7 @@ export function projectsFakeOps(opts: { seedBoard?: boolean } = { seedBoard: tru
 
   const handler: FakeOpHandler = (op, args, ctx: FakeOpContext) => {
     const emit: Emit = ctx.emit;
-    for (const c of (ctx.call('chat_list', {}) as ChatRecord[] | undefined) ?? []) observe(c);
+    for (const c of (ctx.call('chat_list', { archived: true }) as ChatRecord[] | undefined) ?? []) observe(c);
     switch (op) {
       case 'project_list':
         return list().filter((p) => (args.includeArchived || !p.archived) && (args.includeClosed || !p.closed));

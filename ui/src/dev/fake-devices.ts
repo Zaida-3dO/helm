@@ -96,6 +96,7 @@ function fixedChats(device: string): RemoteChatRecord[] {
         remoteChat('rc-2', 'lp-shop', 'Order spreadsheet', 90, {}),
         remoteChat('rc-3', 'lp-notes', 'Birthday card ideas', 26 * 60, { sharedWith: ['p-self'] }),
         remoteChat('rc-4', 'lp-notes', 'Garden plan', 3 * 24 * 60, { archived: true }),
+        remoteChat('rc-7', 'lp-shop', 'Old price list', 5 * 24 * 60, { archived: true, personId: 'p-self' }),
         remoteChat('rc-5', 'lp-shop', 'Your quote for the van', 40, { personId: 'p-self' }),
       ]
     : device === STUDIO

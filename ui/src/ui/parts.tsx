@@ -266,12 +266,24 @@ export function LoadFailed({ what, why, onRetry }: { what: string; why?: ReactNo
   );
 }
 
-/** On or off, applied at once. Tick boxes are for picking several things out of a list. */
-export function Switch({ checked, onChange, label, disabled, testId }: { checked: boolean; onChange: (on: boolean) => void; label: string; disabled?: boolean; testId?: string }) {
-  return (
+/**
+ * On or off, applied at once. Tick boxes are for picking several things out of a list. `label` is
+ * never drawn: it is the screen reader's name and the tooltip. The words on screen are the
+ * SettingRow's title, or `text` for a switch that shares its line with other controls.
+ */
+export function Switch({ checked, onChange, label, text, disabled, testId }: { checked: boolean; onChange: (on: boolean) => void; label: string; text?: string; disabled?: boolean; testId?: string }) {
+  const button = (
     <button type="button" role="switch" className="ui-switch" aria-checked={checked} aria-label={label} title={label} disabled={disabled} data-testid={testId} onClick={() => onChange(!checked)}>
       <span />
     </button>
+  );
+  return text === undefined ? (
+    button
+  ) : (
+    <label className="ui-switch-line">
+      {button}
+      {text}
+    </label>
   );
 }
 

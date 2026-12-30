@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom';
 import { Icon } from './controls.tsx';
 import { useLayer } from './hooks.ts';
 import { keys } from './keys.ts';
-import { layoutSize, nextIndex, placeAtPoint } from './place.ts';
+import { layoutSize, menuRuns, nextIndex, placeAtPoint } from './place.ts';
 
 export interface MenuItem {
   id: string;
@@ -93,15 +93,7 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
   };
   const disabled = items.map((i) => !!(i.disabled || i.heading !== undefined));
   const hint = (it: MenuItem) => (it.command !== undefined ? keys.chordFor(it.command) : it.shortcut);
-  // A heading opens a group: the heading and the run under it sit in one `role="group"`, named by
-  // the heading, so a screen reader carries the group's name with its items. Entries before any
-  // heading form a plain run.
-  const runs: { head?: MenuItem; items: { it: MenuItem; i: number }[] }[] = [];
-  items.forEach((it, i) => {
-    if (it.heading !== undefined) runs.push({ head: it, items: [{ it, i }] });
-    else if (runs.length === 0) runs.push({ items: [{ it, i }] });
-    else runs[runs.length - 1]!.items.push({ it, i });
-  });
+  const runs = menuRuns(items);
   const slot = (it: MenuItem, i: number) => (
     <div key={it.id} className="ui-menu-slot">
       {it.separator && <div className="ui-menu-sep" role="separator" />}

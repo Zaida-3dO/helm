@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, PillTabs, TextArea, TextInput, Switch} from '../../ui/index.ts';
+import { Button, PillTabs, SettingRow, Switch, TextArea, TextInput } from '../../ui/index.ts';
 import { gateOps } from '../../gatekeeper/api.ts';
 import { agoText, barNote, channelLabel, detailRows, reviewParts, verdictLabel } from '../../gatekeeper/model.ts';
 import type { GateAsk, GateHistoryFilter, GateSettingsEdit, GateSettingsView } from '../../gatekeeper/types.ts';
@@ -154,7 +154,9 @@ function GatekeeperPane() {
       </section>
       {saved !== null && (
         <div className="gk-fields" data-testid="gate-fields">
-          <Switch label="Answer safe questions for me" checked={enabled} onChange={setEnabled} testId="gate-enabled" />
+          <SettingRow title="Answer safe questions for me">
+            <Switch label="Answer safe questions for me" checked={enabled} onChange={setEnabled} testId="gate-enabled" />
+          </SettingRow>
           {saved.paused && (
             <p className="gk-paused" data-testid="gate-paused">
               Helm paused its answers after repeated failures{' '}

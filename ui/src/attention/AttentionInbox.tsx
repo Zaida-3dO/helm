@@ -1,8 +1,9 @@
 // The Needs attention place: the chats that need the person, grouped by what they wait for —
 // asking, may be stuck, finished but not opened, marked unread — and the answers the gate has
-// already made for them. A short question or a plain approval is answered on its row; the rest open
-// the chat, where the card holds it. What a row can be answered with is read from the chat itself
-// when the list is drawn, so the host's summary stays what it is: the badge and the groups.
+// already made for them. A short question or a plain approval is answered on its row when the row
+// shows all of it; the rest open the chat, where the card does. What a row can be answered with is
+// read from the chat itself when the list is drawn, so the host's summary stays what it is: the
+// badge and the groups.
 // Approve uses the same settle guard as the ask card.
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -53,6 +54,8 @@ import { agentKind, expiresIn, optionAnswer } from '../ask/model.ts';
 import { inertLines, summaryParts } from '../ask/inert.ts';
 import { useSettle } from '../ask/useSettle.ts';
 import {
+  answersInRow,
+  askLine,
   failedChecks,
   finishedRows,
   inboxRows,
@@ -103,8 +106,6 @@ export interface AttentionInboxProps {
 }
 
 type InboxTab = 'needs' | 'decided';
-
-const firstLine = (text: string) => text.split('\n').find((l) => l.trim())?.trim() ?? '';
 
 /** What a row's chat holds that can be answered from here: its own pending question or approval,
  *  or an Allow request the host holds for it. `failed` says both reads failed, so the row falls
@@ -161,7 +162,7 @@ function useLiveAsks(chatIds: readonly string[], revision: number) {
 }
 
 /** One "Asking you" row: the chat's title until its ask is read, then the question or the approval
- *  itself, with the answer's buttons under it when the card is short enough to answer here. */
+ *  itself, with the answer's buttons under it when this row shows all of it, else the way to the card. */
 function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live: LiveAsk | undefined; busy: boolean; onOpen: (chatId: string) => void; act: (chatId: string, f: () => Promise<unknown>) => Promise<void>; reload: () => void }) {
   const { api } = useShell();
   const i = live?.interaction;
@@ -169,15 +170,11 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
   const checking = i?.gate?.state === 'checking';
   const options = i?.options ?? [];
   const kind = i ? agentKind(i) : null;
-  // A short question or a plain approval is answered here. Anything longer, secret, still being
-  // checked, or a plan opens the chat, where the card holds it.
-  const answerHere =
-    (!!i && !i.secret && !checking && ((kind === 'question' && options.length > 0 && options.length <= 3) || (kind === 'approve' && options.length === 0))) ||
-    (!i && !!c);
+  const answerHere = answersInRow({ interaction: i, consent: c });
   const settle = useSettle(`${row.chatId}:${i?.id ?? c?.id ?? ''}`);
 
   const title = i
-    ? firstLine(i.title ?? '') || firstLine(i.message ?? '') || row.title
+    ? askLine(i) || row.title
     : c
       ? inertLines(summaryParts(c).title).join(' ') || row.title
       : row.title;
@@ -264,6 +261,13 @@ function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live:
       </Button>,
       <Button key="deny" small variant="secondary" ref={settle.slot('deny')} data-testid="attention-deny" disabled={busy} onClick={(e) => settle.counts(e, 'deny') && decide(false)}>
         Deny
+      </Button>,
+    );
+  }
+  if (!answerHere && (i || c) && !checking) {
+    buttons.push(
+      <Button key="open" small variant="secondary" data-testid="attention-review" onClick={() => onOpen(row.chatId)}>
+        {kind === 'question' ? 'Answer in the chat' : 'Review in the chat'}
       </Button>,
     );
   }

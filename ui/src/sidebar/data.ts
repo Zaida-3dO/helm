@@ -237,6 +237,13 @@ export class SidebarData {
     this.emit();
   }
 
+  /** More of a view, counted from its top again. A cursor is a place in the list, so after a row has
+   *  left the list the next page from it would skip one; the pages already held are read past. */
+  moreFromTop(view: SidebarView): Promise<void> {
+    this.paging[view] = { ...this.paging[view], cursor: null };
+    return this.page(view);
+  }
+
   /** Changes that move chats in paging order send unfinished views back to the start. */
   invalidatePaging(): void {
     for (const v of ['projects', 'activity', 'archived'] as SidebarView[]) {
