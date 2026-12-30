@@ -51,6 +51,9 @@ pub const AT_LIMIT: Reason = "at_limit";
 pub enum QueueClass {
     /// A person is waiting on the other end: Telegram, voice. Never queued; answered at once.
     Interactive,
+    /// A person at the app, writing to a chat on a local model: ahead like a phone message, but
+    /// parked like any other turn when the queue is paused.
+    Person,
     /// The queue's default: typed sends, button and notification sends, other chats' messages.
     Normal,
     /// Schedules and app notes: they move only when no normal or interactive start waits.
@@ -61,14 +64,14 @@ impl QueueClass {
     /// Smaller goes first when two starts wait on the same place.
     pub fn rank(self) -> u8 {
         match self {
-            QueueClass::Interactive => 0,
+            QueueClass::Interactive | QueueClass::Person => 0,
             QueueClass::Normal => 1,
             QueueClass::Background => 2,
         }
     }
     pub fn key(self) -> &'static str {
         match self {
-            QueueClass::Interactive => "interactive",
+            QueueClass::Interactive | QueueClass::Person => "interactive",
             QueueClass::Normal => "normal",
             QueueClass::Background => "background",
         }
@@ -81,6 +84,16 @@ pub fn class_for_origin(origin: &str) -> QueueClass {
         "telegram" | "voice" | "speaker" => QueueClass::Interactive,
         "schedule" | "app" => QueueClass::Background,
         _ => QueueClass::Normal,
+    }
+}
+
+/// The class on a local model server, which answers one request at a time: what a person sends
+/// starts at once, and what agents and pages send waits behind everything a person does.
+pub fn class_for_local(origin: &str) -> QueueClass {
+    match origin {
+        "typed" | "remote" | "action" | "notification" | "answer" => QueueClass::Person,
+        "other_chat" | "page" => QueueClass::Background,
+        _ => class_for_origin(origin),
     }
 }
 
@@ -222,6 +235,9 @@ pub fn decide(
     }
     if claude_waits {
         return Verdict::Hold(CLAUDE_CAPACITY, older);
+    }
+    if mine.class == QueueClass::Person {
+        return Verdict::Go;
     }
     if at_limit {
         return Verdict::Hold(AT_LIMIT, older);
@@ -1357,6 +1373,27 @@ mod tests {
         ] {
             assert_eq!(class_for_origin(o), QueueClass::Normal, "{o}");
         }
+        for (o, want) in [
+            ("typed", QueueClass::Person),
+            ("remote", QueueClass::Person),
+            ("telegram", QueueClass::Interactive),
+            ("other_chat", QueueClass::Background),
+            ("page", QueueClass::Background),
+            ("app", QueueClass::Background),
+        ] {
+            assert_eq!(class_for_local(o), want, "{o}");
+        }
+        // A person's turn goes past a full server, and still parks when the queue is paused.
+        let typed = Mine {
+            class: QueueClass::Person,
+            top: false,
+            seq: 9,
+        };
+        assert_eq!(decide(&typed, &[], 3, 3, false, false, false), Verdict::Go);
+        assert_eq!(
+            decide(&typed, &[], 0, 3, false, false, true),
+            Verdict::Hold(MANUAL, 0)
+        );
     }
 
     #[test]

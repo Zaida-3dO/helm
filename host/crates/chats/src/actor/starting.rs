@@ -159,12 +159,15 @@ impl Actor {
     /// ([`Self::next_place`]). The pushed-to-top flag is re-read from the queue's own table,
     /// so a change made from outside the actor takes effect on the next look.
     pub(super) fn my_place(&self, sid: &str) -> (crate::queue::QueueClass, u64) {
-        let class = crate::queue::class_for_origin(
-            self.submission(sid)
-                .map(|s| s.origin)
-                .unwrap_or(SubmissionOrigin::Typed)
-                .as_str(),
-        );
+        let origin = self
+            .submission(sid)
+            .map(|s| s.origin)
+            .unwrap_or(SubmissionOrigin::Typed);
+        let class = if self.chat().is_some_and(|c| local_of(&c).is_some()) {
+            crate::queue::class_for_local(origin.as_str())
+        } else {
+            crate::queue::class_for_origin(origin.as_str())
+        };
         let top = crate::queue::top_of(&self.sh.db, &self.chat_id);
         let mut live = self.live.lock().unwrap();
         live.hold_top = top;
