@@ -25,6 +25,8 @@ import type { DeviceInfo } from '../devices/api.ts';
 import { remoteChatOps } from '../api/devices.ts';
 import { useDevices, useRemoteList } from '../devices/hooks.ts';
 import { otherDevices, remoteProfileChoices, remoteShareChoices, shownRemoteGroups } from '../devices/model.ts';
+import { MoveChatHost } from '../devices/MoveChatDialog.tsx';
+import { movesStoreFor } from '../devices/moves.ts';
 import { useSelection, useShell } from '../shell/context.ts';
 import { ConfirmDialog, ContextMenu, projectColour, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
 import { panelStore } from '../panel/registry.ts';
@@ -466,6 +468,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     // A chat on another device: the same menu, carried across the wire. The ops route through
     // the mirror, which answers with the device's own words.
     const device = deviceOfRow(row.chatId);
+    const moveToPc = selfUid ? () => void movesStoreFor(api).ask({ chatId: row.chatId, title: row.title, from: device?.uid ?? selfUid }) : undefined;
     let items: MenuItem[];
     if (device) {
       const record = other.chats.get(row.chatId);
@@ -485,6 +488,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           moveTo: (id) => void act.moveTo(row, id),
           moveToProfile: (id) => void devStore.ops.moveProfile({ chatId: row.chatId, profileId: id }).catch(remoteFail),
           shareWith: (id) => void devStore.ops.shareChat({ chatId: row.chatId, personId: id, shared: !(record.sharedWithPeople ?? []).includes(id) }).catch(remoteFail),
+          moveToPc,
           nestUnder: (id) => {
             userCollapsed.current.delete(id);
             setExpanded((s) => new Set(s).add(id));
@@ -516,6 +520,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           moveTo: (id) => void act.moveTo(row, id),
           moveToProfile: (id) => moveChatToProfile(profileStore, row.chatId, id, setError),
           shareWith: (id) => shareChatWith(profileStore, row.chatId, shareChoices(prof, row.chatId, snap.rows), id, setError),
+          moveToPc,
           nestUnder: (id) => {
             userCollapsed.current.delete(id);
             setExpanded((s) => new Set(s).add(id));
@@ -922,6 +927,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {cost && <CostDialog api={api} target={cost} onClose={() => setCost(null)} />}
+      <MoveChatHost api={api} bus={bus} list={dev.list} onOpen={onChoose} />
       {flaggedOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={(id) => remoteOfRow(id)?.name} ops={ops} onOpen={onChoose} />}
       {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onChoose} />}
       <ItemPickerHost />

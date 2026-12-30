@@ -1,0 +1,48 @@
+/* "Move to another PC…" (MoveChatDialog.tsx). */
+
+.move-chat-pcs {
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.move-chat-pcs legend {
+  padding: 0;
+  margin-bottom: 4px;
+  font-size: var(--type-sm);
+  color: var(--secondary);
+}
+
+.move-chat-pcs label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.move-chat-pcs label[data-off] {
+  color: var(--secondary);
+}
+
+.move-chat-pc-state {
+  margin-left: auto;
+  font-size: var(--type-sm);
+  color: var(--secondary);
+}
+
+.move-chat-note {
+  margin: 0 0 6px;
+  font-size: var(--type-sm);
+  color: var(--secondary);
+}
+
+.move-chat-note[data-error] {
+  color: var(--danger);
+}
+
+.move-chat-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}

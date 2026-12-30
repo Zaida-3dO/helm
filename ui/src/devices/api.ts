@@ -119,6 +119,38 @@ export function forwardAddress(f: Pick<Forward, 'localPort'>): string | null {
   return Number.isInteger(p) && p >= 1 && p <= 65535 ? `http://127.0.0.1:${p}/` : null;
 }
 
+/** Where a moved chat opens on the PC that takes it: `was` is the name of the folder it works in now. */
+export interface MoveLanding {
+  folder: string;
+  name: string;
+  was: string;
+  /** Whether that PC has a folder of the same name. */
+  same: boolean;
+}
+
+/** A chat on its way from one PC to another. */
+export interface ChatMove {
+  moveId: string;
+  chatId: string;
+  title: string;
+  from: string;
+  fromName: string;
+  to: string;
+  toName: string;
+  land: MoveLanding;
+  /** `waiting`: the copy is whole and the PC that has the chat cannot be reached to let go of it. */
+  phase: 'copying' | 'waiting' | 'opening' | 'done' | 'failed';
+  /** Bytes copied, of how many (0 until that is known). */
+  done: number;
+  total: number;
+  problem: string | null;
+  /** The chat whose agent asked for it. */
+  byChat: string | null;
+}
+
+/** The event the host sends as a move goes on: `{move: ChatMove}`. */
+export const MOVES_CHANGED = 'devices_moves_changed';
+
 /** The preference holding the computer each profile's new chats start on, by profile id. */
 export const NEW_CHAT_PC_KEY = 'newChatPc';
 
@@ -153,6 +185,12 @@ export function deviceOps(api: Api) {
     shareChat: (a: { chatId: string; personId: string; shared: boolean }) => api<unknown>('devices_share_chat', a),
     /** Hand a mirrored chat to one of the profiles on the PC that runs it. */
     moveProfile: (a: { chatId: string; profileId: string }) => api<unknown>('devices_move_profile', a),
+    /** Whether a chat can move to that PC now, and where it would open; refused in words. */
+    moveCheck: (a: { chatId: string; deviceUid: string }) => api<MoveLanding>('devices_move_check', a),
+    /** Move a chat to another PC, or here. Answers once it has begun; `MOVES_CHANGED` says the rest. */
+    moveChat: (a: { chatId: string; deviceUid: string }) => api<ChatMove>('devices_move_chat', a),
+    /** The moves this PC has a part in since Helm started. */
+    moves: () => api<{ moves: ChatMove[] }>('devices_moves', {}),
     /** Ask the chat's home PC to offer one of its ports to this PC, the seat (loopback only, on both ends). */
     forwardOpen: (a: { chatId: string; port: number; title?: string }) => api<Forward>('devices_forward_open', a),
     /** Every port of a chat's home PC opened here at the seat now. */
