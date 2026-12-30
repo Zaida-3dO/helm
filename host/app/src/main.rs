@@ -687,6 +687,7 @@ mod tests {
             helm_gatekeeper::settings_key::settings_extension(),
             helm_schedules::settings_key::settings_extension(),
             helm_imagegen::settings_extension(),
+            helm_chats::end_check::settings_extension(),
         ];
         let mut ext_keys: Vec<&str> = exts.iter().flat_map(|x| x.keys()).collect();
         // The extensions that need a live service to build: their keys by name.
@@ -795,6 +796,7 @@ mod tests {
         let dictation = helm_dictation::ext::settings_extension();
         let afk = helm_afk::settings_key::settings_extension_with(|| {});
         let gate = helm_gatekeeper::settings_key::settings_extension();
+        let end = helm_chats::end_check::settings_extension();
         // A capture group keeping a log note. The path is the scratch dir's own, so it is an
         // absolute path on whichever OS the test runs on.
         let note_path = dir.join("note.md").to_string_lossy().into_owned();
@@ -847,6 +849,8 @@ mod tests {
             (&relay, "telegram", json!({"remoteAnswers": true}), None),
             // A bare null empties the list, taking any log note with it: that only tightens.
             (&relay, "telegramGroups", noted_setup, None),
+            // No chat runs a command at the end of its turns any more.
+            (&end, "chatEndChecks", json!({"chat-1": "node a.mjs"}), None),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (x, key, setup, staged) in rows {
@@ -877,7 +881,7 @@ mod tests {
             covered.insert(key);
         }
         // Every key that has staged parts is in the table.
-        for x in [&relay, &dictation, &afk, &gate] {
+        for x in [&relay, &dictation, &afk, &gate, &end] {
             for k in x.keys() {
                 if !x.staged_parts(k).is_empty() {
                     assert!(
