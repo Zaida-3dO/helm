@@ -176,9 +176,20 @@ fn run_helper(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(helm_workers::priority::creation_flags(low));
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Quitting Helm would otherwise leave the helper and its claude running until the helper's own
+    // cutoff. Both are in this group, which ends when this returns, or when Helm does.
+    let group = helm_workers::job::Job::new(low)
+        .map_err(|e| format!("the usage helper did not start: {e}"))?;
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("the usage helper did not start: {e}"))?;
+    // Before the job is written: the helper starts nothing until it has read it.
+    if let Err(e) = group.assign_std(&child) {
+        let _ = child.kill();
+        return Err(format!("the usage helper did not start: {e}"));
+    }
     helm_workers::priority::lower_after_spawn(Some(child.id()), low);
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(job.to_string().as_bytes());
