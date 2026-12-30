@@ -199,6 +199,19 @@ test('the editor shows the next two runs, and the small line under a row says ho
   const weekly: Timing = { kind: 'weekly', hour: 10, minute: 0, days: [0, 4] };
   assert.deepEqual(nextRuns(weekly, NOW), [new Date(2026, 9, 19, 10, 0).getTime(), new Date(2026, 9, 23, 10, 0).getTime()]);
   assert.equal(nextRunsText(weekly, NOW), 'Next: today 10:00, then Friday 10:00.');
+  // The clocks go back on 25 October 2026 there: that Sunday is 25 hours long and is still one day.
+  const tz = process.env.TZ;
+  process.env.TZ = 'Europe/London';
+  try {
+    const sundays: Timing = { kind: 'weekly', hour: 10, minute: 0, days: [6] };
+    assert.deepEqual(
+      nextRuns(sundays, Date.UTC(2026, 9, 24, 11, 0)).map((x) => new Date(x).toISOString()),
+      ['2026-10-25T10:00:00.000Z', '2026-11-01T10:00:00.000Z'],
+    );
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
   const monthly: Timing = { kind: 'monthly', hour: 9, minute: 0, days: [1, 15] };
   assert.deepEqual(nextRuns(monthly, NOW), [new Date(2026, 10, 1, 9, 0).getTime(), new Date(2026, 10, 15, 9, 0).getTime()]);
   assert.deepEqual(nextRuns({ kind: 'interval', seconds: 600 }, NOW), [NOW + 600_000, NOW + 1_200_000]);

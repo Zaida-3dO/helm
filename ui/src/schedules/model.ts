@@ -127,7 +127,6 @@ const FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 /** The next instants a timing fires at, soonest first: one for `once`, two for the rest. Empty when
  *  the first run is already past and nothing follows (a `once` in the past). */
 export function nextRuns(t: Timing, now: number): number[] {
-  const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const withTime = (d: Date, hour: number, minute: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute).getTime();
   switch (t.kind) {
     case 'once':
@@ -142,7 +141,8 @@ export function nextRuns(t: Timing, now: number): number[] {
       const out: number[] = [];
       const start = new Date(now);
       for (let i = 0; out.length < 2 && i < 400; i += 1) {
-        const d = new Date(dayStart(start) + i * 86_400_000);
+        // By the calendar, not by 24 hours: the day the clocks change is 23 or 25 hours long.
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
         if (!t.days.includes((d.getDay() + 6) % 7)) continue;
         const x = withTime(d, t.hour, t.minute);
         if (x > now) out.push(x);
