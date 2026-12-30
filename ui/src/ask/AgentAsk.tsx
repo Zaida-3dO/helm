@@ -159,6 +159,11 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
         </div>
       )}
       <Context i={i} plain={kind === 'approve'} />
+      {i.secret && steps > 1 && other && (
+        <div className="ask-message" role="status">
+          Send this before you look at another question: until you do, it is kept nowhere.
+        </div>
+      )}
       {lock && (
         <div className="ask-message" role="status" data-testid="interaction-locked">
           {lock}
