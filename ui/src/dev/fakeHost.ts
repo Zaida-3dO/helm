@@ -1053,6 +1053,13 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     });
     addRow(c, { role: 'assistant', text: 'Yes — every check passes.', timestamp: t - 11 * 60_000, details: { stopReason: 'end_turn' } });
     addRow(c, {
+      role: 'toolResult',
+      toolName: 'mcp__helm__app_send_message',
+      text: JSON.stringify({ delivered: true, chatId: peer.chat.id, title: 'Release bot' }),
+      timestamp: t - 10 * 60_000,
+      details: { toolArgs: JSON.stringify({ message: 'The build is green, you can ship.' }) },
+    });
+    addRow(c, {
       role: 'user',
       text: `[Wait finished] Wait w9 on chat ${peer.chat.id}: idle.`,
       timestamp: t - 40_000,

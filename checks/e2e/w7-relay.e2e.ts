@@ -219,7 +219,7 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
     // agent's message, still not the user's. The line above the bubble says so, and says that it
     // approves nothing.
     const sender = app!.page.locator(tid("sender-line", '[data-from="chat"]')).first();
-    assert.match((await sender.textContent()) ?? "", /’s agent/);
+    assert.match((await sender.textContent()) ?? "", /^From.+’s agent/);
     assert.match((await sender.getAttribute("title")) ?? "", /does not count as your approval/);
   });
 

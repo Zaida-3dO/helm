@@ -244,6 +244,7 @@ function CarriedLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timest
         ownsCard
         silent={card.card !== null}
       >
+        {sender.kind === 'chat' && <span>From</span>}
         {chatId ? <Name onClick={() => openChat(ctx, chatId)}>{sender.name}</Name> : <b>{sender.name}</b>}
         {sender.rest && <span>{sender.rest}</span>}
       </Line>
@@ -343,6 +344,7 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
         <Words text={sent.text} row={row} ctx={ctx} />
       </div>
       <Line kind="sent" tip="This chat sent it there" timestamp={row.timestamp}>
+        <span>To</span>
         <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
       </Line>
     </div>
