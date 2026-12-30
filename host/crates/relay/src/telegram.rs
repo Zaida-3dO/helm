@@ -556,8 +556,9 @@ pub fn render_stopped(headline: &str) -> String {
     format!("The turn stopped before it finished: {out}")
 }
 
-/// The longest final answer sent to Telegram before it is cut (Telegram's own cap is 4096).
-pub const MAX_FINAL_CHARS: usize = 3000;
+/// The longest text handed to the hub, which splits it into as many Telegram messages as it
+/// needs. Only a runaway answer is longer than this.
+pub const MAX_FINAL_CHARS: usize = 100_000;
 /// The longest status message.
 pub const MAX_STATUS_CHARS: usize = 400;
 
@@ -580,8 +581,8 @@ pub fn render_status(running: &[String], recent: &[String]) -> String {
     cut_chars(&s, MAX_STATUS_CHARS).0
 }
 
-/// The turn's final answer: the last assistant text, trimmed and cut, with a "reply more" hint
-/// when it was cut.
+/// The turn's final answer: the last assistant text, trimmed. It goes whole; past the runaway
+/// ceiling it says where the rest is.
 pub fn render_final(text: Option<&str>) -> String {
     let t = text.map(str::trim).filter(|t| !t.is_empty());
     let Some(t) = t else {
@@ -589,7 +590,7 @@ pub fn render_final(text: Option<&str>) -> String {
     };
     let (out, cut) = cut_chars(t, MAX_FINAL_CHARS);
     if cut {
-        format!("{out}…\n\n(Cut short: reply \"more\" for the rest.)")
+        format!("{out}…\n\n(The rest is in Helm.)")
     } else {
         out
     }
@@ -892,9 +893,12 @@ mod tests {
         assert_eq!(render_final(None), "Done (no text answer).");
         let long = "x".repeat(MAX_FINAL_CHARS + 1);
         let f = render_final(Some(&long));
-        assert!(f.contains("reply \"more\""), "{f}");
+        assert!(f.ends_with("(The rest is in Helm.)"), "{f}");
         assert_eq!(f.chars().filter(|c| *c == 'x').count(), MAX_FINAL_CHARS);
-        assert!(!render_final(Some(&"x".repeat(MAX_FINAL_CHARS))).contains("more"));
+        assert!(!render_final(Some(&"x".repeat(MAX_FINAL_CHARS))).contains("rest"));
+        // Longer than one Telegram message is not cut here.
+        let answer = "y".repeat(9_000);
+        assert_eq!(render_final(Some(&answer)), answer);
         assert!(render_blocked(Some(" Allow Bash? "), None).starts_with(
             "Waiting for you in Helm: Allow Bash?\n\nThis can only be answered in the app"
         ));

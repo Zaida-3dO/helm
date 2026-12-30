@@ -121,8 +121,8 @@ pub fn turn_why(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Option<Unf
 }
 
 /// Whether a reply is a tool call written out as text: it starts (after any blank space) with
-/// `<tool_call>` or `<function=`, or is mostly such markup. A reply that explains the format
-/// around a code fence is not one, and neither is prose that quotes a tag.
+/// `<tool_call>` or `<function=`, ends with such a call, or is mostly such markup. A reply that
+/// explains the format around a code fence is not one, and neither is prose that quotes a tag.
 pub fn is_tool_call_markup(text: &str) -> bool {
     const OPENERS: [(&str, &str); 2] = [
         ("<tool_call>", "</tool_call>"),
@@ -134,6 +134,9 @@ pub fn is_tool_call_markup(text: &str) -> bool {
     }
     if text.is_empty() || text.contains("```") {
         return false;
+    }
+    if ends_with_call(text) {
+        return true;
     }
     // The bytes the markup blocks take up: from each opener to its closer, blocks inside one
     // another counted once. An opener whose closer never came counts as the tag alone.
@@ -151,6 +154,18 @@ pub fn is_tool_call_markup(text: &str) -> bool {
         at = end;
     }
     markup * 5 >= text.len() * 4
+}
+
+/// Whether the reply's last words are a whole call: an answer, then the call the model meant to
+/// make. It has to name what it calls, so a sentence ending on a bare tag is left alone.
+fn ends_with_call(text: &str) -> bool {
+    if !(text.ends_with("</tool_call>") || text.ends_with("</function>")) {
+        return false;
+    }
+    text.rfind("<function=").is_some()
+        || text
+            .rfind("<tool_call>")
+            .is_some_and(|at| text[at..].contains("\"name\""))
 }
 
 /// Whether the chat's just-ended turn closed with a reply that is a tool call written as text:
@@ -409,6 +424,12 @@ a.rs
             // Mostly markup, a short lead-in before it.
             ("Checking.
 <tool_call>{\"name\": \"Bash\", \"arguments\": {\"command\": \"ls -la src\"}}</tool_call>", true),
+            // A full answer with the call tacked on its end.
+            ("I archived nothing yet, and the site is as you left it. I'll leave publishing to your button.<tool_call>
+<function=mcp__helm__app_chat>
+<parameter=action>archive</parameter>
+</function>
+</tool_call>", true),
             // Explaining the format, with a fence: left alone.
             ("A call looks like this:
 ```
