@@ -15,6 +15,7 @@
 //! | `scheduleTools` | let Claude Code's own schedule tools be offered | direct |
 //! | `shareHosts` | where each network share lives for SSH | direct |
 //! | `hiddenClaudeSkills` | Claude Code's own skills left out of the list a chat reads | direct |
+//! | `hiddenClaudeConnectors` | the Claude account's connectors a chat does not load | direct |
 //! | `skipPermissions` | launch chats with permissions bypassed, or asking | approval |
 //! | `subagentLimits` | which chats get sub-agent limits: `off` or `all` | direct |
 //! | `subagentHardStop` | refuse a sub-agent's tool calls past the hard limit | direct |
@@ -39,13 +40,14 @@ pub const FAST_MODE: &str = "fastMode";
 pub const WORKTREE_TOOLS: &str = "worktreeTools";
 pub const SCHEDULE_TOOLS: &str = "scheduleTools";
 pub const HIDDEN_SKILLS: &str = "hiddenClaudeSkills";
+pub const HIDDEN_CONNECTORS: &str = "hiddenClaudeConnectors";
 pub const SKIP_PERMISSIONS: &str = "skipPermissions";
 pub const SUBAGENT_LIMITS: &str = "subagentLimits";
 pub const HARD_STOP: &str = "subagentHardStop";
 pub const EXECUTABLE: &str = "claudeExecutable";
 pub const SHARE_HOSTS: &str = "shareHosts";
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     SHARE_HOSTS,
     SHELL_CHANGES,
     LOW_PRIORITY,
@@ -55,6 +57,7 @@ const KEYS: [&str; 13] = [
     WORKTREE_TOOLS,
     SCHEDULE_TOOLS,
     HIDDEN_SKILLS,
+    HIDDEN_CONNECTORS,
     SKIP_PERMISSIONS,
     SUBAGENT_LIMITS,
     HARD_STOP,
@@ -82,6 +85,7 @@ fn value_of(rt: &ClaudeRuntime, key: &str) -> Value {
         WORKTREE_TOOLS => json!(rt.worktree_tools),
         SCHEDULE_TOOLS => json!(rt.schedule_tools),
         HIDDEN_SKILLS => json!(rt.hidden_claude_skills),
+        HIDDEN_CONNECTORS => json!(rt.hidden_claude_connectors),
         SHARE_HOSTS => json!(rt.share_hosts),
         SKIP_PERMISSIONS => json!(rt.skip_permissions),
         SUBAGENT_LIMITS => serde_json::to_value(rt.subagent_limits).unwrap_or(Value::Null),
@@ -136,6 +140,17 @@ fn changed(rt: &ClaudeRuntime, key: &str, value: &Value) -> Result<ClaudeRuntime
                         })
                 })
                 .ok_or_else(|| format!("{key} is a list of up to 64 skill names."))?;
+        }
+        HIDDEN_CONNECTORS => {
+            out.hidden_claude_connectors = serde_json::from_value::<Vec<String>>(v)
+                .ok()
+                .filter(|names| {
+                    names.len() <= 32
+                        && names.iter().all(|n| {
+                            (1..=64).contains(&n.len()) && !n.chars().any(char::is_control)
+                        })
+                })
+                .ok_or_else(|| format!("{key} is a list of up to 32 connector names."))?;
         }
         SOFT_TURNS => {
             let n = v
@@ -210,6 +225,7 @@ impl SettingsExtension for RuntimeKeys {
             WORKTREE_TOOLS => "Let Claude Code's own worktree tools (EnterWorktree, ExitWorktree) through to chats.",
             SCHEDULE_TOOLS => "Let Claude Code's own schedule tools be offered; each call is redirected to Helm's schedules.",
             HIDDEN_SKILLS => "Claude Code's own skills left out of the list every chat reads at its start, to keep that start small; the person can still type one as a command. \"claude.ai\" stands for the skills that come with the Claude account: those are not loaded at all, not even when typed, until \"claude.ai\" is taken off the list. A value replaces the whole list. Leave workflow-authoring out of it: hiding that one makes a chat's start larger.",
+            HIDDEN_CONNECTORS => "Connectors of the Claude account that chats do not load, by the name Claude Code gives each (claude.ai Gmail). A value replaces the whole list; [] loads them all.",
             SHARE_HOSTS => "Where each mapped drive or network share lives for SSH, one line each: X:=host:/folder or \\\\server\\share=host:/folder. Git, recursive searches, installs and builds on a share are held once with the SSH call to make. A value replaces the whole list.",
             SKIP_PERMISSIONS => "Launch chats with permissions bypassed (true) or asking (false).",
             HARD_STOP => "Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).",
@@ -227,6 +243,9 @@ impl SettingsExtension for RuntimeKeys {
             }),
             SUBAGENT_LIMITS => json!({"type": "enum", "allowed": ["off", "all"]}),
             HIDDEN_SKILLS => json!({"type": "array", "items": "a skill name", "maxItems": 64}),
+            HIDDEN_CONNECTORS => {
+                json!({"type": "array", "items": "a connector name", "maxItems": 32})
+            }
             SHARE_HOSTS => json!({"type": "array", "items": "X:=host:/folder", "maxItems": 32}),
             EXECUTABLE => json!({"type": "string", "maxLength": 500}),
             _ => json!({"type": "boolean"}),

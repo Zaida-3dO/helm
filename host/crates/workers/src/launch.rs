@@ -215,6 +215,10 @@ pub struct ClaudeRuntime {
     /// Claude account; those are not brought in at all, so they cannot be typed either. A missing key means [`QUIET_SKILLS`].
     #[serde(default = "quiet_skills")]
     pub hidden_claude_skills: Vec<String>,
+    /// Connectors of the Claude account that chats do not load, by the names Claude Code gives
+    /// them. A missing key means [`QUIET_CONNECTORS`].
+    #[serde(default = "quiet_connectors")]
+    pub hidden_claude_connectors: Vec<String>,
     /// Where each mapped drive or network share lives for SSH: `X:=host:/folder` or
     /// `\\nas\web=host:/folder`. Empty until the person fills it in.
     #[serde(default)]
@@ -265,6 +269,14 @@ pub const QUIET_SKILLS: &[&str] = &[
     "update-config",
     "verify",
 ];
+
+/// What `hiddenClaudeConnectors` holds until someone changes it: the account's connectors whose
+/// job a chat already has other tools for, and whose tools would only lengthen its start.
+pub const QUIET_CONNECTORS: &[&str] = &["claude.ai Claude Docs", "claude.ai Google Drive"];
+
+fn quiet_connectors() -> Vec<String> {
+    QUIET_CONNECTORS.iter().map(|s| (*s).to_owned()).collect()
+}
 
 fn quiet_skills() -> Vec<String> {
     QUIET_SKILLS.iter().map(|s| (*s).to_owned()).collect()
@@ -320,6 +332,7 @@ impl Default for ClaudeRuntime {
             shell_changes: true,
             low_priority: true,
             hidden_claude_skills: quiet_skills(),
+            hidden_claude_connectors: quiet_connectors(),
             share_hosts: Vec::new(),
         }
     }
@@ -428,6 +441,14 @@ pub fn claude_launch(
             .collect();
         c.pin("skillOverrides", Value::Object(off));
     }
+    if !runtime.hidden_claude_connectors.is_empty() {
+        let denied = runtime
+            .hidden_claude_connectors
+            .iter()
+            .map(|n| serde_json::json!({"serverName": n}))
+            .collect();
+        c.pin("deniedMcpServers", Value::Array(denied));
+    }
     if let Some(t) = test {
         c.command = Some(t.command.clone());
         c.command_args = Some(t.args.clone());
@@ -502,6 +523,7 @@ mod tests {
             shell_changes: false,
             low_priority: false,
             hidden_claude_skills: vec!["loop".into()],
+            hidden_claude_connectors: vec![],
             share_hosts: vec!["X:=box:/share/x".into()],
         };
         mine.save(dir.path()).unwrap();
@@ -554,6 +576,13 @@ mod tests {
         );
         let quiet = launch.settings.unwrap();
         assert_eq!(quiet["syncClaudeAiSkills"], false);
+        assert_eq!(
+            quiet["deniedMcpServers"],
+            serde_json::json!([
+                {"serverName": "claude.ai Claude Docs"},
+                {"serverName": "claude.ai Google Drive"},
+            ])
+        );
         assert!(quiet["skillOverrides"].get(CLAUDE_AI_SKILLS).is_none());
         assert!(quiet["skillOverrides"].get("workflow-authoring").is_none());
         let shown = ClaudeRuntime {
