@@ -842,10 +842,126 @@ fn chat_busy(tx: &Transaction<'_>, chat: &helm_chats::types::ChatRecord) -> Resu
     Ok(helm_chats::recovery::about_to_work(tx, &chat.id)?)
 }
 
+/// Whether a project is archived, so its chats cannot be restored.
+pub type Archived<'a> = dyn Fn(&Transaction<'_>, &str) -> rusqlite::Result<bool> + 'a;
+
+/// A chat brought back because a one-off send was due in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Woken {
+    pub chat_id: String,
+    /// The schedule's name.
+    pub title: String,
+}
+
+/// The chat a send meant for `id` belongs in now, and whether it is archived: a chat that rolled
+/// over is followed to the newest of its line. `None` when the chat is gone.
+fn current_chat(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<(String, bool)>> {
+    let read = |id: &str| {
+        tx.query_row(
+            "SELECT archived, next_session_id FROM chats WHERE id = ?1",
+            [id],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+    };
+    let mut id = id.to_owned();
+    let Some((mut archived, mut next)) = read(&id)? else {
+        return Ok(None);
+    };
+    // Bounded, so a damaged line that loops cannot hold the tick.
+    for _ in 0..1000 {
+        let Some(n) = next.take().filter(|_| archived) else {
+            break;
+        };
+        let Some(row) = read(&n)? else { break };
+        id = n;
+        (archived, next) = row;
+    }
+    Ok(Some((id, archived)))
+}
+
+/// Before the claim: see that a due send still has somewhere to go. A schedule whose chat rolled
+/// over follows it. A one-off (no later run makes up for it) whose chat was archived brings the
+/// chat back, unless its project is archived. What still has nowhere to go is blocked by the claim,
+/// which tells the user.
+pub fn wake_destinations(
+    tx: &Transaction<'_>,
+    now: i64,
+    project_archived: &Archived<'_>,
+) -> Result<Vec<Woken>, SErr> {
+    let due: Vec<Row> = {
+        let mut st = tx.prepare(&format!(
+            "SELECT {COLS} FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL \
+             AND next_run_at <= ?1"
+        ))?;
+        let rows = st
+            .query_map([now], row_of)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let mut woken = Vec::new();
+    for mut r in due {
+        let into_a_chat = r.def.kind != ScheduleKind::Reminder
+            && r.def.destination == Destination::Chat
+            && sends(&r.def)
+            && (r.def.kind != ScheduleKind::Script || r.def.script.is_some());
+        if !into_a_chat {
+            continue;
+        }
+        let Some((chat, archived)) = current_chat(tx, &r.def.chat_id)? else {
+            continue;
+        };
+        if chat != r.def.chat_id {
+            r.def.chat_id.clone_from(&chat);
+            r.revision += 1;
+            save(tx, &r)?;
+        }
+        if !archived || !matches!(r.def.timing, Timing::Once { .. }) {
+            continue;
+        }
+        let project: Option<String> =
+            tx.query_row("SELECT project_id FROM chats WHERE id = ?1", [&chat], |x| {
+                x.get(0)
+            })?;
+        if let Some(p) = project {
+            if project_archived(tx, &p)? {
+                continue;
+            }
+        }
+        if matches!(
+            helm_chats::archive::restore_in_tx(tx, &chat, now)?,
+            Ok(true)
+        ) {
+            woken.push(Woken {
+                chat_id: chat,
+                title: r.def.title,
+            });
+        }
+    }
+    Ok(woken)
+}
+
+/// Tell the user that a run's message did not go out, or may not have, with the message itself so
+/// it can still be sent by hand.
+fn post_unsent(
+    tx: &Transaction<'_>,
+    schedule_id: &str,
+    title: &str,
+    why: &str,
+    message: &str,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<(), SErr> {
+    let title = format!("\"{title}\" was not sent");
+    let body = format!("{why} It was going to say:\n\n{message}");
+    post_note(tx, schedule_id, &title, &body, chat, now)
+}
+
 /// Claim up to [`MAX_CLAIMS_PER_TICK`] due occurrences, oldest first, in one transaction.
 ///
 /// - A destination chat that is busy is **not claimed**: the run waits and is tried again next tick.
-/// - A destination that is gone or archived writes a `blocked` receipt and pauses the schedule.
+/// - A destination that is gone or archived writes a `blocked` receipt, pauses the schedule and
+///   posts a note to the user (see [`wake_destinations`], which runs first).
 /// - Otherwise a `dispatching` receipt is written and the schedule moves to the first slot after
 ///   `now`, which is what folds every missed slot into this one run.
 ///
@@ -1034,6 +1150,9 @@ fn claim_kind(
             r.state = ScheduleState::Paused;
             r.revision += 1;
             save(tx, &r)?;
+            let open = chat.is_some().then_some(r.def.chat_id.as_str());
+            let why = format!("{why} The schedule is paused.");
+            post_unsent(tx, &r.id, &r.def.title, &why, &r.def.message, open, now)?;
             claimed += 1;
             continue;
         };
@@ -1101,6 +1220,17 @@ fn post_note(
         [KEEP_REMINDERS],
     )?;
     Ok(())
+}
+
+/// A note from another part of Helm, shown and dismissed like a reminder.
+pub fn post_host_note(
+    tx: &Transaction<'_>,
+    from: &str,
+    title: &str,
+    message: &str,
+    now: i64,
+) -> Result<(), SErr> {
+    post_note(tx, from, title, message, None, now)
 }
 
 /// The reminders not yet dismissed, newest first.
@@ -1293,6 +1423,22 @@ pub fn finish(
             chat_id
         ],
     )?;
+    // A one-off has no later run, so a send that failed is said out loud. (A program with no
+    // message has its own note, from `fail_script`.)
+    if status == RunStatus::Failed && claim.once && !claim.message.trim().is_empty() {
+        let why = error.as_deref().unwrap_or("The send failed.");
+        let chat = Some(claim.chat_id.as_str()).filter(|c| !c.is_empty());
+        let now = helm_core::now_ms();
+        post_unsent(
+            tx,
+            &claim.schedule_id,
+            &claim.title,
+            why,
+            &claim.message,
+            chat,
+            now,
+        )?;
+    }
     // A message that went out with an error says the program is broken; a run without one says it
     // works.
     if claim.script.is_some() && matches!(status, RunStatus::Started | RunStatus::NothingToDo) {
@@ -1340,11 +1486,15 @@ pub fn recover(tx: &Transaction<'_>) -> Result<usize, SErr> {
             "UPDATE schedule_runs SET status = ?3, error = ?4 WHERE schedule_id = ?1 AND scheduled_at = ?2",
             params![id, slot, status.as_str(), note],
         )?;
+        let Ok(mut r) = load(tx, id) else { continue };
         if status == RunStatus::Started {
-            if let Ok(mut r) = load(tx, id) {
-                count_started(tx, &mut r, helm_core::now_ms())?;
-                save(tx, &r)?;
-            }
+            count_started(tx, &mut r, helm_core::now_ms())?;
+            save(tx, &r)?;
+        } else if matches!(r.def.timing, Timing::Once { .. }) {
+            let why = "Helm closed during the send, so it may not have arrived.";
+            let chat = Some(r.def.chat_id.as_str()).filter(|c| !c.is_empty());
+            let now = helm_core::now_ms();
+            post_unsent(tx, id, &r.def.title, why, &r.def.message, chat, now)?;
         }
     }
     Ok(stuck.len())

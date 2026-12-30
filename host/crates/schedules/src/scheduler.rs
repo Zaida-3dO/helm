@@ -23,7 +23,7 @@ use helm_chats::delete::{delete_in_tx, DeleteRule};
 use helm_chats::seams::ProjectGates;
 use helm_chats::starter;
 use helm_chats::submit::{host_send, host_send_repeating, HostSend};
-use helm_chats::types::{ChatEvent, SubmissionOrigin};
+use helm_chats::types::{ChatEvent, ContextKind, SubmissionOrigin};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_core::plan_limits::Who;
@@ -49,6 +49,10 @@ pub trait Sender: Send + Sync {
         text: &str,
         repeats: bool,
     ) -> Result<(), ApiError>;
+
+    /// Let go of the archived state of a chat restored for a due send, and say why in it.
+    /// Senders that only record sends (tests, fakes) have nothing to do.
+    fn woke(&self, _chat_id: &str, _why: &str) {}
 
     /// Chain a fresh run chat onto an earlier open one of this schedule's family: the older chat
     /// gets the new one as its roll-over successor and is archived ([`helm_chats::rollover`]).
@@ -110,6 +114,11 @@ impl Sender for ChatRuntime {
             host_send(self, run)
         }
         .map(|_| ())
+    }
+
+    fn woke(&self, chat_id: &str, why: &str) {
+        self.restored(chat_id);
+        self.add_context_row(chat_id, ContextKind::Notice, why);
     }
 
     fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
@@ -359,10 +368,16 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
             evict();
         }
     }
+    announce(svc, &id);
+    Ok(id)
+}
+
+/// Tell the window that a chat is new or back.
+fn announce(svc: &SchedulesService, id: &str) {
     let rev = svc.clock.as_ref().map_or(0, |c| c.next());
     if let Ok(Some(chat)) = svc
         .db
-        .snapshot(|tx| helm_chats::store::get_chat(tx, &id, rev))
+        .snapshot(|tx| helm_chats::store::get_chat(tx, id, rev))
     {
         svc.events.emit(
             ChatEvent::Chat {
@@ -371,7 +386,30 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
             .to_app_event(),
         );
     }
-    Ok(id)
+}
+
+/// Bring back what a due send needs before it is claimed (see [`store::wake_destinations`]).
+fn wake(svc: &SchedulesService, sender: &dyn Sender, now: i64) {
+    let gates = svc.gates.clone();
+    let archived = move |tx: &rusqlite::Transaction<'_>, p: &str| match &gates {
+        Some(g) => g.0.project_archived(tx, p),
+        None => Ok(false),
+    };
+    let woken = svc
+        .db
+        .write(|tx| store::wake_destinations(tx, now, &archived))
+        .unwrap_or_else(|e| {
+            log::warn!("schedules: a due chat could not be restored: {e:?}");
+            Vec::new()
+        });
+    for w in woken {
+        let why = format!(
+            "Helm restored this chat: the scheduled send \"{}\" was set to happen once, and was due here.",
+            w.title
+        );
+        sender.woke(&w.chat_id, &why);
+        announce(svc, &w.chat_id);
+    }
 }
 
 /// Which of one schedule's earlier run chats its fresh chat chains onto, as links `(older, newer)`
@@ -528,6 +566,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         log::warn!("schedules: open runs could not be followed: {e:?}");
         0
     });
+    wake(svc, sender, now);
     let mut after_runs = Vec::new();
     let (claims, mut claimed) = match svc.db.write(|tx| store::claim_due(tx, zone, now)) {
         Ok(c) => c,

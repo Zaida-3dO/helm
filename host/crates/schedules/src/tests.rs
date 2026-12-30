@@ -418,6 +418,66 @@ fn a_missing_or_archived_chat_blocks_the_run_and_pauses_the_schedule() {
     }
 }
 
+/// A send is never lost without a word: it follows a rolled-over chat, a one-off brings an
+/// archived chat back, and what cannot go leaves a note for the user.
+#[test]
+fn a_due_send_follows_or_restores_its_chat_and_otherwise_says_so() {
+    let once = || Timing::Once { at: T0 + MIN };
+    for (label, timing, rolled, project_gone, sent, note) in [
+        ("a one-off", once(), false, false, true, false),
+        ("a repeating one", interval(60), false, false, false, true),
+        ("a rolled-over chat", interval(60), true, false, true, false),
+        (
+            "a one-off in an archived project",
+            once(),
+            false,
+            true,
+            false,
+            true,
+        ),
+    ] {
+        let (_d, db) = temp();
+        let c = chat(&db);
+        let s = make(&db, &c, timing);
+        sql(&db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&c]);
+        let next = rolled.then(|| chat(&db));
+        if let Some(n) = &next {
+            sql(
+                &db,
+                "UPDATE chats SET next_session_id = ?2 WHERE id = ?1",
+                &[&c, n],
+            );
+        }
+        if project_gone {
+            sql(
+                &db,
+                "INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 0)",
+                &[],
+            );
+        }
+        let woken = db
+            .write(|tx| {
+                if project_gone {
+                    tx.execute("UPDATE chats SET project_id = 'p'", [])?;
+                }
+                store::wake_destinations(tx, T0 + 2 * MIN, &|_, _| Ok(project_gone))
+            })
+            .unwrap();
+        assert_eq!(woken.len(), usize::from(sent && !rolled), "{label}");
+        let (claims, _) = claim(&db, T0 + 2 * MIN);
+        assert_eq!(claims.len(), usize::from(sent), "{label}");
+        if let Some(claim) = claims.first() {
+            assert_eq!(&claim.chat_id, next.as_ref().unwrap_or(&c), "{label}");
+        }
+        let notes = db.snapshot(store::reminders).unwrap();
+        assert_eq!(notes.len(), usize::from(note), "{label}");
+        if let Some(n) = notes.first() {
+            assert!(n.title.contains("was not sent"), "{label}");
+            assert!(n.message.contains(&s.definition.message), "{label}");
+        }
+    }
+}
+
 #[test]
 fn a_slot_is_claimed_once_even_if_the_schedule_is_wound_back() {
     let (_d, db) = temp();
