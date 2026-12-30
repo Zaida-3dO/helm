@@ -105,5 +105,14 @@
       "Played by the automation when the satellite sits in processing for twenty seconds; the announcement itself cancels the hung run."
     ],
     "covers": []
+  },
+  {
+    "code": "stopping",
+    "text": "Okay, I'll stop.",
+    "file": "helm_speaker_stopping.flac",
+    "situations": [
+      "Played by the automation when listening ends with nothing heard and both speech services are up."
+    ],
+    "covers": []
   }
 ]

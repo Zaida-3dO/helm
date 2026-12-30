@@ -328,7 +328,7 @@ ASK_HELM_SCHEMA = {
     },
 }
 
-PROMPT_VERSION = "lean-v2"
+PROMPT_VERSION = "lean-v3"
 
 # The whole persona and behaviour rules. Deliberately tiny: a small model
 # follows short instructions better than long ones. A test pins this under
@@ -346,7 +346,8 @@ Rules:
 - What chores or plants are due: call home_status. It reads only: never mark anything done by voice.
 - If no room or light is named ("turn on the lights"), use the asking room: target "here".
 - If a tool fails or has notes, say in one sentence what worked and what did not.
-- If the words make no sense as heard (speech recognition mishears names, rooms, "to-do"), say what you think was meant and answer that: "You asked for your to-do list." For a change to the house, ask if the room or device is unclear."""
+- If the words make no sense as heard (speech recognition mishears names, rooms, "to-do"), say what you think was meant and answer that: "You asked for your to-do list." For a change to the house, ask if the room or device is unclear.
+- If you are told to stop ("never mind"), or the words are clearly not meant for you (people talking to each other, TV), call no tool and reply only: Okay, I'll stop."""
 
 # Only added when an ask_helm tool was actually handed to the model; with no
 # hub configured the tool and this line are both absent, so the model never
