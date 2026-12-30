@@ -71,7 +71,7 @@ export function ChatMenu({ chatId }: { chatId: string | null }) {
           depthOf: (id) => siblings.find((s) => s.chatId === id)?.depth ?? 0,
           expanded: false,
           view: r.archived ? 'archived' : 'projects',
-          profiles: copy && device ? remoteProfileChoices(device, copy) : profileChoices(profilesStoreFor(shell.api, shell.bus).snapshot, r.chatId, siblings),
+          profiles: copy && device ? remoteProfileChoices(device, copy) : profileChoices(profilesStoreFor(shell.api, shell.bus).snapshot, r.chatId, [r, ...siblings]),
           shares: copy && device ? remoteShareChoices(device, copy) : shareChoices(profilesStoreFor(shell.api, shell.bus).snapshot, r.chatId, [r, ...siblings]),
         },
         {

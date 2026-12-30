@@ -176,6 +176,8 @@ export class SidebarData {
       // host made one shows it at once instead of asking the host again.
       summary: c.summary,
       summaryAt: c.summaryAt,
+      // Whose it is and who else sees it: the list and the menu's tick go by the row's own word.
+      ...(c.profileId ? { profileId: c.profileId, sharedWith: c.sharedWith } : {}),
     };
     next.attention = rowAttention({ status: c.status, unread, lingering: false, pinned: c.pinned });
     if (JSON.stringify(next) === JSON.stringify(prev)) return;
