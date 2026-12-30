@@ -911,7 +911,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             notes.push(...(a.notes ?? []));
           } else if (a.unavailable) {
             // Nothing ran there. A tab already there, or a PC asked for by name, has no stand-in.
-            if (onTab || pc) return failed(`The browser on ${where} could not be used: ${a.unavailable}`);
+            if (onTab || pc) return failed(`The browser on ${where} could not be used: ${a.unavailable} To use this PC's browser instead, claim a tab with pc "here".`);
             notes.push(`The browser on ${where}, where the user last typed from, could not be used (${a.unavailable}), so this used this PC's.`);
           } else if (a.failed) {
             return failed(`The browser on ${where} did not answer: ${a.failed} The call may have run there, so look before you repeat it.`);

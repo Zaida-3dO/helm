@@ -80,6 +80,22 @@ fn is_person(origin: SubmissionOrigin) -> bool {
         )
 }
 
+/// Whether a person has ever written in this chat themselves: one made by another chat or by a
+/// page has nobody sitting in front of it until they do.
+pub fn a_person_wrote(tx: &Connection, chat_id: &str) -> rusqlite::Result<bool> {
+    let mut st = tx.prepare(
+        "SELECT DISTINCT m.origin FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+         WHERE s.chat_id = ?1",
+    )?;
+    let origins = st
+        .query_map([chat_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(origins.iter().any(|o| {
+        let o = SubmissionOrigin::parse(o);
+        o != SubmissionOrigin::Page && is_person(o)
+    }))
+}
+
 /// A message goes into the chat: a person's makes the chat theirs.
 pub(crate) fn wrote(
     tx: &Connection,

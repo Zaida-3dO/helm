@@ -1281,9 +1281,10 @@ impl Actor {
             Cmd::ApplyModel { model, effort } => {
                 // A send that is waiting on the old model's preparation must not go out on it:
                 // take that preparation down first and put the send back through the model the
-                // chat has now, once the change below has settled the worker.
+                // chat has now, once the change below has settled the worker. A start held for
+                // the old model asks the gate again at once: the new one may not have to wait.
                 let waiting = if model.is_some() {
-                    self.drop_stale_prepare()
+                    self.drop_stale_prepare().or_else(|| self.start_wait.take())
                 } else {
                     None
                 };

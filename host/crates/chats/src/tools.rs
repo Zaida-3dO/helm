@@ -1571,7 +1571,7 @@ async fn send_to_mirror_chat(
     // shows. A chat whose profile is not on the hub yet cannot send.
     let acting = caller_hub_person(ctx).await?;
     if acting.is_none() {
-        return Err(refuse("This chat's profile isn't on the hub yet."));
+        return Err(not_linked("nothing was sent"));
     }
     // A send never touches the draft on the other PC: it was not typed in its composer.
     remote
@@ -1888,6 +1888,14 @@ fn pick_pc(tx: &Transaction<'_>, want: &str) -> rusqlite::Result<Pc> {
     Ok(Pc::Unknown(names))
 }
 
+/// The refusal of a cross-PC act by a chat whose profile is nobody on the hub, with the way on.
+fn not_linked(so: &str) -> ToolError {
+    refuse(format!(
+        "This chat's profile isn't on the hub yet, so {so}. Link it to its person with app_settings \
+         (the profiles setting, hubPersonId), then call this again."
+    ))
+}
+
 /// The hub person of the calling chat's profile — the person a cross-PC act is done for, and
 /// the words of a cross-PC send arrive as. `None` when the profile is not on the hub yet.
 async fn caller_hub_person(ctx: &ToolCtx) -> Result<Option<String>, ToolError> {
@@ -1954,9 +1962,9 @@ async fn create_chat_on_device(
     };
     // The other PC acts for the hub person this chat's profile is linked to; without one there
     // is no one the chat could belong to.
-    let person = caller_hub_person(&ctx).await?.ok_or_else(|| {
-        refuse("This chat's profile isn't on the hub yet, so it cannot start a chat on another PC.")
-    })?;
+    let person = caller_hub_person(&ctx)
+        .await?
+        .ok_or_else(|| not_linked("it cannot start a chat on another PC"))?;
     let project = str_arg(a, "projectId").ok_or_else(|| {
         refuse(format!(
             "A chat started on {name} needs projectId: a board that {name} has too, by its id here (app_project lists them)."
@@ -2685,7 +2693,7 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(remote) = remote_for(&ctx, &id) {
         let acting = caller_hub_person(&ctx).await?;
         if acting.is_none() {
-            return Err(refuse("This chat's profile isn't on the hub yet."));
+            return Err(not_linked("nothing was archived"));
         }
         remote
             .archive_as(id.clone(), archived, acting)

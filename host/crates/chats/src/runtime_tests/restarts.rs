@@ -302,6 +302,12 @@ async fn a_chat_the_plan_stopped_goes_on_when_the_plan_opens() {
     w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
         .await;
     h.until("delivered", |h| h.state(&sid) == "delivered").await;
+    let ran_on = |h: &H, chat: &str| {
+        h.col(&format!(
+            "SELECT COALESCE(provider, '') || ' ' || COALESCE(model, 'default') FROM chats WHERE id = '{chat}'"
+        ))
+    };
+    let was = ran_on(&h, &chat);
     plan.opens.store(
         helm_core::now_ms() + 9 * 3_600_000,
         std::sync::atomic::Ordering::SeqCst,
@@ -313,14 +319,57 @@ async fn a_chat_the_plan_stopped_goes_on_when_the_plan_opens() {
     watch.look_at(helm_core::now_ms()).await;
     let mut local = h.worker().await;
     local.ready().await;
+    let p = local.expect("prompt").await;
+    assert_eq!(p["text"], crate::recovery::LIMIT_LOCAL_CONTINUATION_TEXT);
+    assert_eq!(ran_on(&h, &chat), ["ollama qwen3:8b"]);
+
+    // The plan opens again: between turns the chat goes back to the model it was on.
+    let sid = p["submissionId"].as_str().unwrap().to_owned();
+    local
+        .emit(json!({"type": "submission_delivered", "submissionId": sid}))
+        .await;
+    let after = helm_core::now_ms() + 10 * 3_600_000;
+    watch.look_at(after).await;
     assert_eq!(
-        local.expect("prompt").await["text"],
-        crate::recovery::LIMIT_LOCAL_CONTINUATION_TEXT
+        ran_on(&h, &chat),
+        ["ollama qwen3:8b"],
+        "never in the middle of a turn"
     );
-    assert_eq!(
-        h.col(&format!("SELECT provider FROM chats WHERE id = '{chat}'")),
-        ["ollama"]
-    );
+    local
+        .emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    watch.look_at(after).await;
+    assert_eq!(ran_on(&h, &chat), was);
+
+    // A turn held before it starts moves too, and goes at once.
+    seed_refusal(&h, 3_600_000);
+    let held = h.create().await;
+    crate::submit::host_send(
+        &h.rt,
+        crate::submit::HostSend {
+            chat_id: &held,
+            submission_id: "from-a-chat",
+            text: "carry on with the list",
+            origin: crate::types::SubmissionOrigin::OtherChat,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    h.until("held at its start", |h| {
+        h.col(&format!(
+            "SELECT reason FROM chat_dispatch_holds WHERE chat_id = '{held}'"
+        )) == ["claude_capacity"]
+    })
+    .await;
+    watch.look_at(helm_core::now_ms()).await;
+    let mut moved = h.worker().await;
+    moved.ready().await;
+    assert_eq!(moved.expect("prompt").await["submissionId"], "from-a-chat");
+    assert_eq!(ran_on(&h, &held), ["ollama qwen3:8b"]);
 }
 
 /// A chat owed a continuation gets one prompt, of harness origin, resuming the native session;

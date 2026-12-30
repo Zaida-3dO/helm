@@ -1,6 +1,7 @@
 //! The model a chat nobody sits in front of moves to when its own keeps failing: the next one
 //! that can run now, from the list of the schedule that started the chat, else from the list in
-//! Settings for where its last message came from. A chat the person is using keeps its model.
+//! Settings for where its last message came from. A chat the person is using keeps its model; one
+//! made by another chat or a page, which no person has written in, takes the app's own list.
 
 use crate::scheduler::SchedulesService;
 use crate::types::Definition;
@@ -19,7 +20,7 @@ pub(crate) struct Lists {
 
 impl NextModel for Lists {
     fn after(&self, chat_id: &str, tried: &[String], _fault: Fault) -> Option<String> {
-        let (own, source, who) = self
+        let (own, source, who, mine) = self
             .svc
             .db
             .snapshot(|tx| {
@@ -29,12 +30,13 @@ impl NextModel for Lists {
                     _ => Vec::new(),
                 };
                 let who = starter::who(tx, chat_id, None, helm_core::now_ms())?;
-                Ok::<_, rusqlite::Error>((own, source, who))
+                let mine = starter::a_person_wrote(tx, chat_id)?;
+                Ok::<_, rusqlite::Error>((own, source, who, mine))
             })
             .map_err(|e| log::warn!("chat {chat_id}: no next model could be looked up: {e}"))
             .ok()?;
         let list = match source {
-            ChatSource::App => return None,
+            ChatSource::App if mine => return None,
             _ if !own.is_empty() => own,
             _ => (self.settings)(source),
         };

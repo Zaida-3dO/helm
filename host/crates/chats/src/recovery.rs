@@ -28,6 +28,7 @@ use crate::types::{
     ChatEvent, ChatSetModelArgs, ChatStatus, SubmissionMode, SubmissionOrigin, SubmissionState,
 };
 use chrono::TimeZone;
+use helm_core::plan_limits::Why;
 use helm_ipc::ApiError;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::json;
@@ -109,6 +110,13 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              state     TEXT NOT NULL CHECK (state IN ('retrying', 'recovered', 'left', 'known', 'closed')),
              how       TEXT,
              ended_at  INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS chat_limit_moves (
+             chat_id   TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             model     TEXT,
+             effort    TEXT,
+             moved_to  TEXT NOT NULL,
+             until     INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS chat_failures_chat ON chat_failures(chat_id, id);
          CREATE UNIQUE INDEX IF NOT EXISTS chat_failures_open ON chat_failures(chat_id)
@@ -358,6 +366,28 @@ struct Open {
     writing: bool,
 }
 
+impl Open {
+    /// A chat whose turn waits at its start: nothing failed, so only the move reads this.
+    fn held(chat_id: String) -> Self {
+        Self {
+            id: 0,
+            chat_id,
+            fault: Fault::Limit,
+            error: String::new(),
+            run: None,
+            last_at: 0,
+            tries: 0,
+            next_at: None,
+            asked: false,
+            told: false,
+            models: Vec::new(),
+            status: ChatStatus::Starting,
+            archived: false,
+            writing: false,
+        }
+    }
+}
+
 fn open_rows(tx: &Transaction<'_>, only: Option<&str>) -> rusqlite::Result<Vec<Open>> {
     let mut st = tx.prepare(
         "SELECT f.id, f.chat_id, f.kind, f.error, f.run_id, f.last_at, f.tries, f.next_at, f.asked,
@@ -452,6 +482,8 @@ pub(crate) fn waits_for_connection(rt: &ChatRuntime) -> Vec<String> {
 
 /// Every open failure takes its next step. Blocking: call it off the async threads.
 pub(crate) fn pass(rt: &ChatRuntime, now: i64, online: bool) {
+    go_back(rt, now);
+    move_held(rt);
     let rows = match rt.db().snapshot(|tx| open_rows(tx, None)) {
         Ok(rows) => rows,
         Err(e) => return log::warn!("the failed chats could not be read: {e}"),
@@ -638,11 +670,142 @@ fn move_local(rt: &ChatRuntime, mut f: Open, opens_at: i64, now: i64) -> rusqlit
     let waits = f.clone();
     while let Some(model) = listed(rt, &f) {
         f.models.push(model.clone());
-        if model.starts_with(crate::local::PREFIX) && moved_to(rt, &f, &model) {
+        if model.starts_with(crate::local::PREFIX)
+            && move_off_plan(rt, &f.chat_id, &model, opens_at, || {
+                moved_to(rt, &f, &model)
+            })
+        {
             return try_on(rt, f, now);
         }
     }
     say_when(rt, &waits, opens_at, now)
+}
+
+/// A turn held at its start because the allowance is used up goes on a local model too, when the
+/// chat has a list and one on it takes the conversation.
+fn move_held(rt: &ChatRuntime) {
+    for (chat_id, wait) in rt.hold_waits() {
+        if wait.why != Why::Full {
+            continue;
+        }
+        let mut f = Open::held(chat_id);
+        while let Some(model) = listed(rt, &f) {
+            f.models.push(model.clone());
+            if model.starts_with(crate::local::PREFIX)
+                && move_off_plan(rt, &f.chat_id, &model, wait.until, || {
+                    moved_to(rt, &f, &model)
+                })
+            {
+                break;
+            }
+        }
+    }
+}
+
+/// Move a chat from Claude to the local model `to`, noting what it was on so that it goes back
+/// once the allowance opens at `until`.
+fn move_off_plan(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    to: &str,
+    until: i64,
+    change: impl FnOnce() -> bool,
+) -> bool {
+    let was: Option<(Option<String>, Option<String>)> = rt
+        .db()
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT model, thinking FROM chats WHERE id = ?1 AND COALESCE(provider, '') = ''",
+                [chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    if !change() {
+        return false;
+    }
+    if let Some((model, effort)) = was {
+        let noted = rt.db().write(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO chat_limit_moves(chat_id, model, effort, moved_to, until)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![chat_id, model, effort, to, until],
+            )
+        });
+        if let Err(e) = noted {
+            log::warn!("chat {chat_id}: what it ran on before the limit was not kept: {e}");
+        }
+    }
+    true
+}
+
+/// Once the allowance is open again, a chat moved off it goes back to its own model between turns.
+/// One whose model someone has changed since keeps that.
+fn go_back(rt: &ChatRuntime, now: i64) {
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let due: Vec<Row> = match rt.db().snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT m.chat_id, m.model, m.effort, m.moved_to, COALESCE(c.provider, ''),
+                    COALESCE(c.model, ''), c.status IN ('starting', 'running', 'stopping')
+             FROM chat_limit_moves m JOIN chats c ON c.id = m.chat_id
+             WHERE m.until <= ?1 AND c.archived = 0",
+        )?;
+        let rows = st.query_map([now], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()
+    }) {
+        Ok(rows) => rows,
+        Err(e) => return log::warn!("the chats moved off the plan could not be read: {e}"),
+    };
+    for (chat_id, model, effort, moved_to, provider, name, busy) in due {
+        let still = format!("{}{provider}/{name}", crate::local::PREFIX) == moved_to;
+        // The plan's clock may have moved on since the move.
+        let shut = helm_core::plan_limits::claude_shut(rt.db(), now).is_some();
+        if still && (busy || shut) {
+            continue;
+        }
+        if still {
+            let back = crate::submit::chat_set_model(
+                rt,
+                ChatSetModelArgs {
+                    chat_id: chat_id.clone(),
+                    model: Some(model.unwrap_or_else(|| "default".to_owned())),
+                    effort,
+                    reason: Some("Claude's plan allowance is open again.".to_owned()),
+                },
+            );
+            if let Err(e) = back {
+                log::info!("chat {chat_id}: not moved back to Claude: {}", e.message);
+            }
+        }
+        if let Err(e) = rt.db().write(|tx| {
+            tx.execute(
+                "DELETE FROM chat_limit_moves WHERE chat_id = ?1",
+                [&chat_id],
+            )
+        }) {
+            log::warn!("chat {chat_id}: its move off the plan was not cleared: {e}");
+        }
+    }
 }
 
 /// The next model of the chat's list that it has not been on.

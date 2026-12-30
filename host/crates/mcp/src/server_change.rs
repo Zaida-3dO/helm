@@ -579,11 +579,23 @@ fn plain_setting(name: &str, value: &str) -> bool {
     let name = name.to_ascii_uppercase();
     let has_letter = |run: &str| run.bytes().any(|b| b.is_ascii_alphabetic());
     let mixed = |run: &str| has_letter(run) && run.bytes().any(|b| b.is_ascii_digit());
+    // A dot alone does not make a name: a short password may hold one.
+    let name_like = |item: &str| {
+        let host = item.split(':').next().unwrap_or(item);
+        host.rsplit_once('.').is_some_and(|(_, last)| {
+            (2..=10).contains(&last.len()) && last.bytes().all(|b| b.is_ascii_alphabetic())
+        }) && !item.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
+            run.len() >= MIXED_RUN
+                && run.bytes().any(|b| b.is_ascii_lowercase())
+                && run.bytes().any(|b| b.is_ascii_uppercase())
+                && run.bytes().any(|b| b.is_ascii_digit())
+        })
+    };
     let key_like = |item: &str| {
         item.split(|c: char| !(c.is_ascii_alphanumeric() || "_-+=".contains(c)))
             .any(|run| run.len() >= KEY_RUN && mixed(run))
-            // In a name with a dot (a site, a file) long and mixed words are ordinary.
-            || (!item.contains('.')
+            // In a site's or a file's name long and mixed words are ordinary.
+            || (!name_like(item)
                 && item.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| {
                     (run.len() >= LETTER_RUN && has_letter(run))
                         || (run.len() >= MIXED_RUN && mixed(run))

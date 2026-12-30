@@ -56,6 +56,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_attachments", Data),
     ("shown_galleries", Data),
     ("shown_images", Data),
+    // The files a chat asked to show, which a PC watching it may read.
+    ("shown_files", Data),
     ("option_boards", Data),
     // How many pictures a picture chat makes per message (the composer's count).
     ("picture_counts", Data),
@@ -71,6 +73,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_flags", Data),
     // What went wrong in a chat, how it was tried again and how that ended.
     ("chat_failures", Data),
+    // The Claude model a chat was on before the plan's limit moved it to a local one.
+    ("chat_limit_moves", Data),
     // A turn end the stop judge is holding while it decides (cleared on every exit and at start-up).
     ("chat_stop_holds", Data),
     ("chat_turn_usage", Data),

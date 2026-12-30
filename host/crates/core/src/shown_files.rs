@@ -6,6 +6,15 @@ use rusqlite::{params, Connection};
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS shown_files (
     chat_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (chat_id, path))";
 
+/// The table, and the rule that a chat's rows go with it, however the chat goes.
+pub fn init(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(TABLE)?;
+    tx.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS shown_files_go AFTER DELETE ON chats
+         BEGIN DELETE FROM shown_files WHERE chat_id = OLD.id; END",
+    )
+}
+
 /// One spelling per file: Windows takes either slash and any case.
 fn key(path: &str) -> String {
     if cfg!(windows) {

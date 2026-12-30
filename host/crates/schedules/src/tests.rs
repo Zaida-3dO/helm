@@ -172,6 +172,26 @@ fn a_schedule_knows_whether_a_person_asked_for_it() {
         &[],
     );
     assert!(!asked(&alone));
+
+    // A schedule from before the mark is marked at start as it would have been when it was made.
+    for (maker, want) in [(&mine, false), (&helper, false), (&alone, true)] {
+        sql(
+            &db,
+            "UPDATE schedules SET definition = json_set(json_remove(definition, '$.unasked'), '$.createdByChat', ?1)",
+            &[maker],
+        );
+        db.write(store::init).unwrap();
+        let marked: bool = db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT json_extract(definition, '$.unasked') FROM schedules WHERE id = ?1",
+                    [&run.id],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(marked, want, "made by {maker}");
+    }
 }
 
 #[test]
@@ -2932,7 +2952,9 @@ fn a_failing_chat_moves_to_the_next_model_of_its_list_that_can_run() {
     let lists = crate::next_model::Lists {
         svc: Arc::new(service),
         settings: Box::new(|source| match source {
-            ChatSource::Telegram | ChatSource::Schedules => vec!["set-1".into(), "set-2".into()],
+            ChatSource::App | ChatSource::Telegram | ChatSource::Schedules => {
+                vec!["set-1".into(), "set-2".into()]
+            }
             _ => Vec::new(),
         }),
     };
@@ -2953,6 +2975,8 @@ fn a_failing_chat_moves_to_the_next_model_of_its_list_that_can_run() {
         ("telegram", None, false, vec!["x"], Some("set-1")),
         ("speaker", None, false, vec!["x"], None),
         ("typed", None, false, vec!["x"], None),
+        ("other_chat", None, false, vec!["x"], Some("set-1")),
+        ("page", None, false, vec!["x"], Some("set-1")),
     ];
     for (i, (origin, schedule, started, tried, want)) in rows.into_iter().enumerate() {
         let c = chat(&db);

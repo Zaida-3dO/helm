@@ -115,6 +115,38 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    mark_old(tx)
+}
+
+/// A schedule a chat made before [`Definition::unasked`] existed says nothing of who wanted it.
+/// The question is asked as of the day it was made, where the maker's messages from then are
+/// still here; one that cannot be answered stays as it was.
+fn mark_old(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let open: Vec<(String, String, i64)> = {
+        let mut st = tx.prepare(
+            "SELECT id, json_extract(definition, '$.createdByChat'), created_at FROM schedules
+             WHERE json_extract(definition, '$.createdByChat') IS NOT NULL
+               AND json_type(definition, '$.unasked') IS NULL",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, maker, made) in open {
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1 AND created_at <= ?2)",
+            params![maker, made],
+            |r| r.get(0),
+        )?;
+        if !known {
+            continue;
+        }
+        let unasked = !person_asked_by(tx, &maker, made)?;
+        tx.execute(
+            "UPDATE schedules SET definition = json_set(definition, '$.unasked', json(?2))
+             WHERE id = ?1",
+            params![id, unasked.to_string()],
+        )?;
+    }
     Ok(())
 }
 
@@ -315,6 +347,11 @@ const ASK_HOPS: usize = 8;
 /// for. A chat that a chat wrote to last answers for the chat that made it, and one that has only
 /// Helm's words for the chat it carries on from.
 pub(crate) fn person_asked(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<bool> {
+    person_asked_by(tx, chat, i64::MAX)
+}
+
+/// [`person_asked`] as it stood at `until`.
+fn person_asked_by(tx: &Transaction<'_>, chat: &str, until: i64) -> rusqlite::Result<bool> {
     use helm_chats::types::SubmissionOrigin as O;
     let mut chat = chat.to_owned();
     for _ in 0..ASK_HOPS {
@@ -324,9 +361,9 @@ pub(crate) fn person_asked(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result
                              THEN 'other_chat' ELSE m.origin END, s.id
                  FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
                  WHERE s.chat_id = ?1 AND m.origin <> 'app'
-                   AND COALESCE(m.kind, '') <> 'roll-over'
+                   AND COALESCE(m.kind, '') <> 'roll-over' AND s.created_at <= ?2
                  ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-                [&chat],
+                params![chat, until],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;

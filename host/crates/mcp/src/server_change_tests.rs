@@ -311,6 +311,9 @@ fn a_change_the_user_approves_is_saved_as_the_card_showed_it() {
         ),
         ("REGION", "a1b2c3d4e5f6a7b8c9d0e1f2", false),
         ("ADMIN", "hunter22", false),
+        ("ADMIN", "Summer2024.x", false),
+        ("ADMIN", "Passw0rd.abc", false),
+        ("BIND", "192.168.1.10:8080", true),
         ("DB_LOGIN", "sam", false),
         ("SERVICE_URL", "https://user:hunter22@host.example", false),
     ] {

@@ -31,7 +31,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The worker's tool on the chat's PC. Never listed to an agent.
@@ -47,6 +47,8 @@ const SLICE: Duration = Duration::from_secs(14);
 const PATIENCE: Duration = Duration::from_secs(100);
 /// A process nobody has used for this long is ended.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+/// How often the unused ones are looked for.
+const SWEEP: Duration = Duration::from_secs(60);
 /// The most the files of one answer may weigh together; base64 and the text must fit one frame.
 const FILE_BYTES: u64 = 450 * 1024;
 /// The most one answer may weigh.
@@ -208,10 +210,18 @@ impl Drop for Session {
     }
 }
 
+type Sessions = Mutex<HashMap<String, Arc<Session>>>;
+
 /// The processes running for chats of other PCs, by asking PC and chat.
 #[derive(Default)]
 pub struct FarBrowsers {
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    sessions: Arc<Sessions>,
+    sweeper: OnceLock<()>,
+}
+
+/// End what stopped by itself or went unused.
+fn sweep(all: &mut HashMap<String, Arc<Session>>) {
+    all.retain(|_, s| !s.ended() && lock(&s.used).elapsed() < IDLE);
 }
 
 impl FarBrowsers {
@@ -219,7 +229,7 @@ impl FarBrowsers {
         let started_as = format!("{:?}{:?}{:?}", server.command, server.args, server.env);
         {
             let mut all = lock(&self.sessions);
-            all.retain(|_, s| !s.ended() && lock(&s.used).elapsed() < IDLE);
+            sweep(&mut all);
             if let Some(s) = all.get(key).filter(|s| s.started_as == started_as) {
                 return Ok(s.clone());
             }
@@ -237,6 +247,17 @@ impl FarBrowsers {
             return Ok(first.clone());
         }
         all.insert(key.to_owned(), s.clone());
+        // No further call may ever come, so the unused ones are not left to the next one.
+        self.sweeper.get_or_init(|| {
+            let sessions = Arc::downgrade(&self.sessions);
+            std::thread::spawn(move || loop {
+                std::thread::sleep(SWEEP);
+                let Some(sessions) = sessions.upgrade() else {
+                    return;
+                };
+                sweep(&mut lock(&sessions));
+            });
+        });
         Ok(s)
     }
 

@@ -58,6 +58,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-finished-sweep", crate::finished::init)
         .initializer("chats-build-sweep", crate::buildfiles::init)
         .initializer("chats-shown-images", crate::shown_images::init)
+        .initializer("chats-shown-files", helm_core::shown_files::init)
         .initializer("chats-picture-counts", crate::pictures::init)
         .initializer("chats-activity-queue", activity_queue)
         .initializer("chats-triage-tries", triage_tries)
