@@ -339,8 +339,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const latestAssistantId = useMemo(() => [...view.rows].reverse().find((r) => r.role === 'assistant')?.id ?? null, [view.rows]);
   // Which note/page cards this chat records as opened: the state rides on the chat, so the
   // cards read open the same on every PC and survive the row virtualizing away. The op
-  // answers with the fresh record, which lands in the store at once; the chat's refresh
-  // event carries it to the other PCs.
+  // answers with the fresh record, which lands in the store at once; the chat's record
+  // carries it to the other PCs.
   const openCards = useMemo(() => new Set(chat?.sidebarState?.openCards ?? []), [chat?.sidebarState]);
   // Card writes ride one after another: each builds its list from the record the previous
   // write answered with, not from the last record this view happened to hold — otherwise two
