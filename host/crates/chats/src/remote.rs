@@ -62,6 +62,12 @@ pub trait RemoteChats: Send + Sync {
     fn set_model(&self, args: ChatSetModelArgs) -> Fut<Res>;
     fn rename(&self, chat_id: String, title: String) -> Fut<Res>;
     fn archive(&self, chat_id: String, archived: bool) -> Fut<Res>;
+    /// The same archive or restore, as the named hub person: a call from a chat acts as its own
+    /// person. `None` is [`Self::archive`].
+    fn archive_as(&self, chat_id: String, archived: bool, person: Option<String>) -> Fut<Res> {
+        let _ = person;
+        self.archive(chat_id, archived)
+    }
     /// Keep a draft on this PC only.
     fn draft_save(&self, args: DraftSaveArgs) -> Fut<Res>;
     /// Carry a local op across the wire to the device that runs the chat, answering with what it

@@ -422,10 +422,38 @@ fn mirror_shown_to(tx: &Transaction<'_>, m: &MirrorMeta, profile_id: &str) -> bo
 
 fn meta(ctx: &ToolCtx, id: &str) -> Result<Value, ToolError> {
     let boards = Boards::of(&ctx.services);
-    db(ctx)?
+    let found = db(ctx)?
         .snapshot(|tx| chat_meta(tx, &boards, id))
+        .map_err(|e| ToolError::maybe(e.to_string()))?;
+    match found {
+        Some(m) => Ok(m),
+        None => Err(match mirrored(ctx, id)? {
+            // It exists, on another PC: say which, and the call that gets the change made.
+            Some(m) => refuse(format!(
+                "That chat runs on {}: ask it to make the change itself with app_send_message (chatId {id}).",
+                m["deviceName"].as_str().unwrap_or("another PC")
+            )),
+            None => refuse("There is no chat with that id."),
+        }),
+    }
+}
+
+/// A chat another device runs, described from this PC's copy.
+fn mirrored(ctx: &ToolCtx, id: &str) -> Result<Option<Value>, ToolError> {
+    Ok(db(ctx)?
+        .snapshot(|tx| Ok::<_, rusqlite::Error>(mirror_metas(tx, None, None, Some(id))))
         .map_err(|e| ToolError::maybe(e.to_string()))?
-        .ok_or_else(|| refuse("There is no chat with that id."))
+        .into_iter()
+        .next()
+        .map(|m| m.meta))
+}
+
+/// The link to the PC that runs the chat, when the chat runs on another one.
+fn remote_for(ctx: &ToolCtx, id: &str) -> Option<Arc<dyn crate::remote::RemoteChats>> {
+    ctx.services
+        .get::<crate::remote::RemoteSlot>()
+        .and_then(|s| s.get())
+        .filter(|r| r.owns(id).is_some())
 }
 
 /// The board `project_id` names. A folder project's id, or an unknown one, is refused.
@@ -666,12 +694,7 @@ fn this_chat(ctx: &ToolCtx, _a: Value) -> ToolResult {
 /// is read from this PC's copy of it, and from the device itself for pages the copy lacks.
 async fn read_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    let remote = ctx
-        .services
-        .get::<crate::remote::RemoteSlot>()
-        .and_then(|s| s.get())
-        .filter(|r| r.owns(&id).is_some());
-    match remote {
+    match remote_for(&ctx, &id) {
         Some(r) => read_mirror_chat(&ctx, r, &id, &a).await,
         // The reads are plain SQLite: off the async runtime.
         None => tokio::task::spawn_blocking(move || read_local_chat(&ctx, a))
@@ -2654,10 +2677,24 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
             ))
         }
     };
+    // A chat on another PC is put away, or brought back, there.
+    if let Some(remote) = remote_for(&ctx, &id) {
+        let acting = caller_hub_person(&ctx).await?;
+        if acting.is_none() {
+            return Err(refuse("This chat's profile isn't on the hub yet."));
+        }
+        remote
+            .archive_as(id.clone(), archived, acting)
+            .await
+            .map_err(|e| match e.code.as_str() {
+                "unconfirmed" | "internal" => ToolError::maybe(e.message),
+                _ => ToolError::refused(e.message),
+            })?;
+        return mirrored(&ctx, &id)?.ok_or_else(|| refuse("There is no chat with that id."));
+    }
     if !archived {
         // A chat that asked to be archived when its turn ends has changed its mind.
         crate::selfarchive::forget(&id);
-        // Only a chat of this PC: a chat that runs on another device is restored there.
         meta(&ctx, &id)?;
         ctx.op("chat_restore", json!({"chatId": id})).await?;
         return meta(&ctx, &id);
@@ -2735,7 +2772,11 @@ async fn stop_chat(ctx: ToolCtx, a: Value) -> ToolResult {
 
 async fn open_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    let target = meta(&ctx, &id)?;
+    // The window opens a chat of another PC like any other.
+    let target = match mirrored(&ctx, &id)? {
+        Some(m) => m,
+        None => meta(&ctx, &id)?,
+    };
     // ifViewing is the chat the user is looking at: the calling chat, or the chat a calling
     // side chat is shown beside. The window follows only while the user is still on that
     // chat; otherwise the UI shows the opened chat's title as a notice with an Open button.
@@ -3930,6 +3971,7 @@ mod tests {
     #[derive(Default)]
     struct FakeRemote {
         sends: Mutex<Vec<crate::types::ChatSendArgs>>,
+        archives: Mutex<Vec<(String, bool, Option<String>)>>,
         offline: std::sync::atomic::AtomicBool,
     }
 
@@ -4018,6 +4060,18 @@ mod tests {
             _archived: bool,
         ) -> crate::remote::Fut<crate::remote::Res> {
             Box::pin(async { panic!("not used") })
+        }
+        fn archive_as(
+            &self,
+            chat_id: String,
+            archived: bool,
+            person: Option<String>,
+        ) -> crate::remote::Fut<crate::remote::Res> {
+            self.archives
+                .lock()
+                .unwrap()
+                .push((chat_id, archived, person));
+            Box::pin(async { Ok(json!({})) })
         }
         fn draft_save(
             &self,
@@ -4190,6 +4244,35 @@ mod tests {
             assert!(text.starts_with("[Message from another chat:"), "{text}");
             assert!(text.contains(&a) && text.ends_with("\n\nCross-PC report."));
         }
+        // Archive and restore go to the PC that runs the chat, as the calling chat's person;
+        // any other change names that PC.
+        for args in [
+            json!({"chatId": OTHER_CHAT}),
+            json!({"chatId": GONE_CHAT, "archived": false}),
+        ] {
+            let r = call(&h, &t, &a, "app_set_chat_archived", args).await;
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let person = Some("person-p".to_owned());
+        assert_eq!(
+            *remote.archives.lock().unwrap(),
+            [
+                (OTHER_CHAT.to_owned(), true, person.clone()),
+                (GONE_CHAT.to_owned(), false, person),
+            ]
+        );
+        let r = call(
+            &h,
+            &t,
+            &a,
+            "app_update_chat",
+            json!({"chatId": OTHER_CHAT, "title": "New"}),
+        )
+        .await;
+        assert!(
+            r["error"].as_str().unwrap().contains("runs on Laptop"),
+            "{r}"
+        );
         // An archived copy is refused before anything moves; an offline device refuses too.
         let r = call(
             &h,

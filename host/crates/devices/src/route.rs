@@ -747,9 +747,21 @@ impl Mirror {
         args: Value,
         patch: impl FnOnce(&mut serde_json::Map<String, Value>),
     ) -> Res {
+        self.change_as(None, chat_id, op, args, patch).await
+    }
+
+    /// [`Self::change`] for a caller who names the person it acts for.
+    async fn change_as(
+        &self,
+        person: Option<&str>,
+        chat_id: &str,
+        op: &str,
+        args: Value,
+        patch: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> Res {
         let device = self.device_of(chat_id)?;
         self.check_live(&device)?;
-        let act = self.acting(chat_id)?;
+        let act = self.acting_as(chat_id, person)?;
         self.ask_as(&device, op, args, "that change", &[act])
             .await?;
         self.patch_record(chat_id, patch);
@@ -2032,9 +2044,14 @@ impl RemoteChats for Mirror {
     }
 
     fn archive(&self, chat_id: String, archived: bool) -> Fut<Res> {
+        self.archive_as(chat_id, archived, None)
+    }
+
+    fn archive_as(&self, chat_id: String, archived: bool, person: Option<String>) -> Fut<Res> {
         let m = self.clone();
         Box::pin(async move {
-            m.change(
+            m.change_as(
+                person.as_deref(),
                 &chat_id,
                 "archive",
                 json!({ "chatId": chat_id, "archived": archived }),
