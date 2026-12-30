@@ -94,6 +94,11 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await newChat(page(), folder());
       await send(page(), "[E3] plan it");
       await page().locator(tid("interaction-card", '[data-attention="question"]')).waitFor({ timeout: 20_000 });
+      // Both questions can be read before either is answered.
+      await page().click(`[data-settled="true"] ${tid("question-next")}`);
+      await page().waitForSelector(tid("question-button", '[data-option="Large"]'), { timeout: 20_000 });
+      await page().click(`[data-settled="true"] ${tid("question-back")}`);
+      await page().waitForSelector(tid("question-button", '[data-option="Red"]'), { timeout: 20_000 });
       await answer(page(), "question", "Red");
       await page().waitForSelector(tid("question-button", '[data-option="Large"]'), { timeout: 20_000 });
       await answer(page(), "question", "Large");

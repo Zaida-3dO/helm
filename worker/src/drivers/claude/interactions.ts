@@ -35,6 +35,8 @@ interface Question extends Base {
   kind: "question";
   questions: { question: string; header?: string; options: { label: string; description?: string }[]; multiSelect?: boolean }[];
   answers: (string | undefined)[];
+  /** Words typed on a step the user left without sending them: shown there again, never sent for them. */
+  drafts: (string | undefined)[];
   step: number;
 }
 interface Plan extends Base {
@@ -161,7 +163,7 @@ export class Interactions {
       this.h.emit({ type: "notice", text: "A question from Claude was refused because it was over the size limit." });
       return;
     }
-    const p: Question = { kind: "question", requestId, uiId: "", input, questions, answers: questions.map(() => undefined), step: 0 };
+    const p: Question = { kind: "question", requestId, uiId: "", input, questions, answers: questions.map(() => undefined), drafts: questions.map(() => undefined), step: 0 };
     this.pending.set(requestId, p);
     this.askStep(p, 0);
   }
@@ -185,7 +187,7 @@ export class Interactions {
       step,
       steps: p.questions.length,
     };
-    const prev = p.answers[step];
+    const prev = p.drafts[step] ?? p.answers[step];
     if (prev !== undefined) ui.prefill = prev;
     this.h.emit(ui as unknown as Json);
   }
@@ -263,13 +265,17 @@ export class Interactions {
     if (typeof r.goto === "number") {
       const target = Math.trunc(r.goto);
       if (target >= 0 && target < p.questions.length) {
-        if (typeof r.value === "string") p.answers[p.step] = r.value; // keep typed text as a draft
+        if (typeof r.value === "string" && r.value !== p.answers[p.step]) {
+          p.drafts[p.step] = r.value;
+          p.answers[p.step] = undefined; // the step is asked again before the answers go
+        }
         return this.askStep(p, target);
       }
       return this.askStep(p, p.step);
     }
     if (typeof r.value !== "string") return this.askStep(p, p.step);
     p.answers[p.step] = r.value;
+    p.drafts[p.step] = undefined;
     const next = p.answers.findIndex((a, i) => a === undefined && i !== p.step);
     if (next !== -1) return this.askStep(p, next);
     const answers: Record<string, string> = {};

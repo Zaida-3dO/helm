@@ -783,7 +783,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       if (/question/i.test(text)) {
         const questions = ['Which colour?', 'Which size?'];
         const out: string[] = [];
-        for (let s = 0; s < questions.length; ) {
+        for (let s = 0; s >= 0; ) {
           const a = await ask(c, { method: 'select', attention: 'question', title: questions[s], options: s === 0 ? ['Red', 'Blue (Recommended)'] : ['Small', 'Large'], optionDescriptions: s === 0 ? ['Warm and loud', 'Calm, and what the rest of the app uses'] : undefined, allowOther: true, step: s, steps: questions.length, prefill: out[s] });
           if (typeof a.goto === 'number') {
             s = a.goto;
@@ -791,7 +791,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
           }
           if (a.cancelled) break;
           out[s] = String(a.value);
-          s++;
+          s = questions.findIndex((_, n) => out[n] === undefined);
         }
         await streamText(c, `You picked ${out.join(' and ') || 'nothing'}. `, cancelled);
       }

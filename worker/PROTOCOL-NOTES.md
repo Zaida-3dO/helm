@@ -124,8 +124,9 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   Bash/PowerShell command that looks like it deletes a drive root, a home folder or the working
   folder itself, which still asks. The check is a simple pattern, not a parser (follow-up).
 - **Questions** (`AskUserQuestion`): 1–4 questions, at most 32 options each, otherwise denied
-  without asking. Asked one step at a time with `allowOther:true`; `goto` revisits a step (its
-  earlier answer comes back as `prefill`); `cancelled` denies with "no answer was given". Answers
+  without asking. Asked one step at a time with `allowOther:true`; `goto` moves to any
+  step, answered or not (an earlier answer or unsent words come back as `prefill`), and the set goes
+  back only when every step has an answer that was sent; `cancelled` denies with "no answer was given". Answers
   return as `updatedInput.answers` keyed by question text.
 - **Plan approval** (`ExitPlanMode`): `confirm` with `Approve plan` / `Keep planning`; approve
   allows, anything else denies so Claude keeps planning. A plan over 64 KiB offers only

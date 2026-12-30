@@ -1,9 +1,9 @@
 // A card the agent is stopped on: a question, a tool that needs permission, or a plan.
 //
 // Approvals offer exactly the answers the worker sent (a request over 64 KiB comes with only Deny
-// and Stop turn), and show the agent's words as plain text. Questions go one step at a time, with
-// the user's own words when allowed and a way back to earlier steps. The worker removing the
-// request from the thread removes the card.
+// and Stop turn), and show the agent's words as plain text. Questions show one at a time, with
+// the user's own words when allowed, and Previous and Next to read them all before answering any.
+// The worker removing the request from the thread removes the card.
 
 import { useRef, useState, type KeyboardEvent } from 'react';
 import type { InteractionAnswer } from '../api/ops.ts';
@@ -107,6 +107,13 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
       {option}
     </Button>
   );
+  const steps = i.steps ?? 1;
+  const at = i.step ?? 0;
+  const move = (name: string, to: number) => (
+    <Button variant="text" ref={settle.slot(name)} data-testid={`question-${name}`} disabled={!!lock} onClick={(e) => settle.counts(e, name) && answer({ goto: to, value: i.secret ? undefined : other || undefined })}>
+      {name === 'back' ? 'Previous' : 'Next'}
+    </Button>
+  );
   // The answers as they came, the one that goes ahead last and filled.
   const answers =
     options.length === 0
@@ -117,7 +124,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
     <AskFrame
       boxRef={settle.box}
       kind={kind}
-      meta={[i.steps && i.steps > 1 ? `${(i.step ?? 0) + 1} of ${i.steps}` : '', i.header ?? ''].filter(Boolean).join(' · ')}
+      meta={[steps > 1 ? `${at + 1} of ${steps}` : '', i.header ?? ''].filter(Boolean).join(' · ')}
       title={kind === 'question' ? i.title || 'Your agent needs an answer' : <Inert text={i.title ?? ''} />}
       onPutAway={onPutAway}
       data-testid="interaction-card"
@@ -127,18 +134,15 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
       foot={
         kind === 'question' ? (
           <>
-            {(i.step ?? 0) > 0 && (
-              <Button variant="text" ref={settle.slot('back')} data-testid="question-back" onClick={(e) => settle.counts(e, 'back') && answer({ goto: (i.step ?? 0) - 1, value: other || undefined })}>
-                Back
-              </Button>
-            )}
+            {at > 0 && move('back', at - 1)}
             {i.allowOther ? (
               <AskOther value={other} onChange={(v) => (i.secret ? setSecret({ step, text: v }) : setDraft({ other: v }))} onSend={() => answer({ value: other })} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
             ) : (
               <span className="grow" />
             )}
+            {at < steps - 1 && move('next', at + 1)}
             <Button variant="text" ref={settle.slot('skip')} data-testid="question-cancel" onClick={(e) => settle.counts(e, 'skip') && answer({ cancelled: true })}>
-              Skip
+              {steps > 1 ? 'Skip all' : 'Skip'}
             </Button>
           </>
         ) : (

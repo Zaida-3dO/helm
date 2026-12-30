@@ -95,6 +95,9 @@ function useConsent(chatId: string, remote: boolean) {
   return { ops, list, read, refetch };
 }
 
+/** How long the place of an answered question is kept for the next one of its set. */
+const FOLLOW_MS = 800;
+
 export interface AsksInput {
   chat: ChatRecord | null;
   chatId: string;
@@ -150,8 +153,24 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
 
   // Which card a new one may replace is openAsk's to say; the one the user is typing in stays.
   const last = useRef<string | null>(null);
+  // Between two questions of one set the worker takes one card away and sends the next: nothing
+  // else opens in that gap, and the next question opens in the place of the one before.
+  const follow = useRef<{ from: string; until: number } | null>(null);
+  const answerAgent = (requestId: string, answer: InteractionAnswer) => {
+    const card = interactions?.find((c) => c.id === requestId);
+    if (card && (card.steps ?? 1) > 1 && !answer.cancelled) {
+      follow.current = { from: requestId, until: Date.now() + FOLLOW_MS };
+      setTimeout(() => redraw((n) => n + 1), FOLLOW_MS + 20);
+    }
+    onAnswer(requestId, answer);
+  };
+  const following = follow.current;
+  const nextStep = following && asks.find((a) => a.from === 'agent' && a.id !== following.from && !a.checking && (a.card.steps ?? 1) > 1);
+  const between = !!following && !nextStep && Date.now() < following.until && !asks.some((a) => a.id === following.from);
+  if (nextStep) last.current = nextStep.id;
+  if (nextStep || (following && Date.now() >= following.until)) follow.current = null;
   const typing = focused && document.activeElement instanceof HTMLInputElement && box.current?.contains(document.activeElement);
-  const open = openAsk(asks, putAway, held ?? (typing ? last.current : null), last.current);
+  const open = between ? null : openAsk(asks, putAway, held ?? (typing ? last.current : null), last.current);
   last.current = open?.id ?? null;
   const waiting = asks.filter((a) => a !== open).sort((a, b) => Number(!!a.expired) - Number(!!b.expired) || b.at - a.at);
 
@@ -203,7 +222,7 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
       onPutAway: () => away(a.id),
       byUser: held === a.id,
     };
-    if (a.from === 'agent') return <AgentAsk key={a.id} card={a.card} lock={lock} onAnswer={onAnswer} {...shared} />;
+    if (a.from === 'agent') return <AgentAsk key={a.id} card={a.card} lock={lock} onAnswer={answerAgent} {...shared} />;
     if (a.from === 'reply') return <ReplyAsk key={a.id} asked={a.asked} onSend={(text) => sendActionText(api, chatId, text)} {...shared} />;
     const c = a.request;
     if (a.expired) {

@@ -552,7 +552,7 @@ describe("interactions", () => {
     }
   });
 
-  test("question: one step at a time, goto revisits a step, answers go back to Claude", async () => {
+  test("question: one step at a time, goto moves to any step, answers go back to Claude", async () => {
     const s = startWithFixture("question");
     try {
       await s.host.ready();
@@ -564,20 +564,26 @@ describe("interactions", () => {
       assert.equal(q1.step, 0);
       assert.equal(q1.steps, 2);
       assert.equal(q1.allowOther, true);
-      s.host.send({ type: "extension_ui_response", id: q1.id, value: "Red" });
-      const q2 = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 1);
+      // Every question can be read before any is answered; words left unsent are kept, not sent.
+      s.host.send({ type: "extension_ui_response", id: q1.id, goto: 1, value: "Gre" });
+      const peek = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 1);
+      assert.equal(peek.prefill, undefined);
+      s.host.send({ type: "extension_ui_response", id: peek.id, value: "Small" });
+      const again = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 0 && e.id !== q1.id);
+      assert.equal(again.prefill, "Gre");
+      s.host.send({ type: "extension_ui_response", id: again.id, goto: 1 });
+      const q2 = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 1 && e.id !== peek.id);
       assert.equal(q2.title, "Which size?");
+      assert.equal(q2.prefill, "Small");
       s.host.send({ type: "extension_ui_response", id: q2.id, goto: 0 });
-      const back = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 0);
-      assert.equal(back.prefill, "Red");
+      const back = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 0 && e.id !== q1.id && e.id !== again.id);
+      assert.equal(back.prefill, "Gre");
       s.host.send({ type: "extension_ui_response", id: q2.id, value: "stale" }); // old id: ignored
       s.host.send({ type: "extension_ui_response", id: back.id, value: "Blue" });
-      const q2b = await s.host.waitFor((e) => e.type === "extension_ui_request" && e.step === 1);
-      s.host.send({ type: "extension_ui_response", id: q2b.id, value: "Large" });
       const answer = await waitReceived(s, (r) => r.type === "control_response");
       const resp = (answer.response as Record<string, unknown>).response as Record<string, unknown>;
       assert.equal(resp.behavior, "allow");
-      assert.deepEqual((resp.updatedInput as Record<string, unknown>).answers, { "Which colour?": "Blue", "Which size?": "Large" });
+      assert.deepEqual((resp.updatedInput as Record<string, unknown>).answers, { "Which colour?": "Blue", "Which size?": "Small" });
     } finally {
       await s.done();
     }
