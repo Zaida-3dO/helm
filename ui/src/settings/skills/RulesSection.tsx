@@ -41,12 +41,13 @@ interface WhenDraft {
   /** '' means automatic: whole text up to the inline limit, else one line. */
   show: '' | 'full' | 'line';
   otherwise: '' | 'line';
-  before: '' | 'stop';
+  before: '' | 'stop' | 'block';
   folders: string[];
   hosts: string[];
   pcs: string[];
   tools: string[];
   commands: string[];
+  edits: string[];
   kinds: string[];
   sources: string[];
   people: string[];
@@ -61,12 +62,13 @@ const emptyWhen = (rule: RuleRow | null): WhenDraft => {
     mode: ruleHasTrigger(w) ? 'when' : 'always',
     show: w?.show === 'line' ? 'line' : w?.show === 'full' || rule?.always ? 'full' : '',
     otherwise: w?.otherwise === 'line' ? 'line' : '',
-    before: w?.before === 'stop' ? 'stop' : '',
+    before: w?.before === 'stop' || w?.before === 'block' ? w.before : '',
     folders: [...(w?.folders ?? [])],
     hosts: [...(w?.hosts ?? [])],
     pcs: [...(w?.pcs ?? [])],
     tools: [...(w?.tools ?? [])],
     commands: [...(w?.commands ?? [])],
+    edits: [...(w?.edits ?? [])],
     kinds: [...(w?.kinds ?? [])],
     sources: [...(w?.sources ?? [])],
     people: [...(w?.people ?? [])],
@@ -100,6 +102,7 @@ function buildWhen(d: WhenDraft): RuleWhen {
     pcs: [],
     tools: [],
     commands: [],
+    edits: [],
     kinds: [],
     sources: [],
     people: [],
@@ -118,6 +121,7 @@ function buildWhen(d: WhenDraft): RuleWhen {
     pcs: cleanList(d.pcs),
     tools: cleanList(d.tools),
     commands: cleanList(d.commands),
+    edits: cleanList(d.edits),
     kinds: d.kinds,
     sources: d.sources,
     people: d.people,
@@ -127,7 +131,7 @@ function buildWhen(d: WhenDraft): RuleWhen {
   };
 }
 
-/** One list of words (machines, PCs, tools, commands): chips plus a field that commits on Enter. */
+/** One list of words (machines, PCs, tools, commands, files): chips plus a field that commits on Enter. */
 function WordList({ testIdBase, values, onChange, placeholder, ariaLabel, disabled }: {
   testIdBase: string;
   values: string[];
@@ -222,6 +226,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
   const [stale, setStale] = useState(false);
   const [when, setWhen] = useState<WhenDraft>(() => emptyWhen(rule));
   const [helpers, setHelpers] = useState(rule?.helpers === true);
+  const [off, setOff] = useState(rule?.off === true);
 
   const load = () => {
     if (!rule) return;
@@ -234,6 +239,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
         setRevision(r.rule.revision);
         setWhen(emptyWhen(r.rule));
         setHelpers(r.rule.helpers === true);
+        setOff(r.rule.off === true);
         setStale(false);
         setError(null);
         setLoaded(true);
@@ -256,6 +262,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
           ...(revision ? { revision } : {}),
           always: when.show === 'full',
           helpers,
+          off,
           when: buildWhen(when),
         });
       } catch (e) {
@@ -337,7 +344,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
           testId="knowledge-rule-when-mode"
         />
         <div className="setting-desc">
-          A rule with no When reaches every chat, as always. One with a When reaches only the chats and moments it names: every box you fill must match, and values inside one box are alternatives.
+          A rule with no When reaches every chat, as always. One with a When reaches only the chats and moments it names. The boxes about the chat (PCs, kind, where it came in, people, dates) must all match. For the moment (folders, machines, tools, commands, files), any one box is enough, except that a rule which blocks and names both what is done and where needs one of each. Values inside one box are alternatives.
         </div>
         {when.mode === 'always' && (
           <div className="kn-field">
@@ -379,6 +386,10 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
               <div className="kn-field kn-field-col">
                 <span className="kn-label">Commands to watch for</span>
                 <WordList testIdBase="knowledge-rule-when-commands" ariaLabel="Commands to watch for" placeholder="e.g. taskkill, pkill, git push" values={when.commands} onChange={(v) => set('commands', v)} disabled={!loaded} />
+              </div>
+              <div className="kn-field kn-field-col">
+                <span className="kn-label">Files an edit would change</span>
+                <WordList testIdBase="knowledge-rule-when-edits" ariaLabel="Files an edit would change" placeholder="e.g. *.db, */migrations/*" values={when.edits} onChange={(v) => set('edits', v)} disabled={!loaded} />
               </div>
             </div>
             <div className="kn-field">
@@ -458,20 +469,24 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
                 </select>
               </label>
               <label className="kn-choice">
-                The first matching call is
+                A matching call is
                 <select value={when.before} disabled={!loaded} onChange={(e) => set('before', e.target.value as WhenDraft['before'])} data-testid="knowledge-rule-when-before">
                   <option value="">Answered with the rule as a note</option>
                   <option value="stop">Stopped once, with the rule as the reason</option>
+                  <option value="block">Blocked every time, with the rule as the reason</option>
                 </select>
               </label>
             </div>
           </>
         )}
+        <SettingRow title="On" description="Off keeps the rule in this list, and no chat gets it.">
+          <Switch checked={!off} disabled={!loaded} onChange={() => setOff((o) => !o)} label="On" testId="knowledge-rule-on" />
+        </SettingRow>
         <SettingRow title="Helpers follow it too" description="A helper is an agent a chat starts for one job. It starts without the chat's rules, except the ones with this on, so turn it on for the ones about safety.">
           <Switch checked={helpers} disabled={!loaded} onChange={() => setHelpers((h) => !h)} label="Helpers follow it too" testId="knowledge-rule-helpers" />
         </SettingRow>
         <div className="setting-desc" data-testid="knowledge-rule-when-note">
-          A change to a rule reaches an open chat on its next message. The switch for helpers, and a When that watches tools, commands or folders, only take hold at that chat's next start.
+          A change to a rule reaches an open chat on its next message, and one that watches commands or edited files also applies to its next shell call or edit. The switch for helpers, and a When that watches other tools, or folders and machines while files are only read, take hold at that chat's next start.
         </div>
       </div>
       <div className="kn-actions">

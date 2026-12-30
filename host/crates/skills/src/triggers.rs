@@ -1848,7 +1848,11 @@ mod tests {
             ("git * push $", &["git", "push", "origin"], false),
             ("git * add * -A", &["git", "add", "-A"], true),
             ("sqlite3 * up*te*", &["sqlite3", "a", "UPDATE t"], true),
-            ("sqlite3 * up*te*", &["sqlite3", "a", "SELECT updated"], false),
+            (
+                "sqlite3 * up*te*",
+                &["sqlite3", "a", "SELECT updated"],
+                false,
+            ),
             ("*", &["anything"], true),
             ("$", &["anything"], false),
         ];

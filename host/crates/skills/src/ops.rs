@@ -508,8 +508,7 @@ fn preview_why(w: &rules::RuleWhen, facts: &triggers::Facts) -> String {
                 bits.push(format!("{key}: {}", lower(list)));
             }
         }
-        let names_action =
-            !(w.tools.is_empty() && w.commands.is_empty() && w.edits.is_empty());
+        let names_action = !(w.tools.is_empty() && w.commands.is_empty() && w.edits.is_empty());
         let names_place = !(w.folders.is_empty() && w.hosts.is_empty());
         let how = if w.blocks() && names_action && names_place {
             "waits for one of these in that place"

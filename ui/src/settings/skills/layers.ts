@@ -45,19 +45,20 @@ export function dateLabel(iso: string | null | undefined, today: string): string
 export function ruleHasTrigger(when: RuleWhen | null | undefined): boolean {
   if (!when) return false;
   const one = [when.show, when.otherwise, when.before, when.from, when.until, when.review].some((v) => v !== null && v !== undefined);
-  const lists = [when.folders, when.hosts, when.pcs, when.tools, when.commands, when.kinds, when.sources, when.people];
+  const lists = [when.folders, when.hosts, when.pcs, when.tools, when.commands, when.edits, when.kinds, when.sources, when.people];
   return one || lists.some((l) => (l?.length ?? 0) > 0);
 }
 
 export interface RuleFlag {
-  kind: 'helpers' | 'expired' | 'upcoming' | 'review' | 'problem';
+  kind: 'off' | 'helpers' | 'expired' | 'upcoming' | 'review' | 'problem';
   label: string;
   title: string;
 }
 
 /** The badges a rule row shows. A rule is at most one of Expired, Not yet started and Review. */
-export function ruleFlags(r: Pick<RuleRow, 'when' | 'helpers'>, today: string): RuleFlag[] {
+export function ruleFlags(r: Pick<RuleRow, 'when' | 'helpers' | 'off'>, today: string): RuleFlag[] {
   const out: RuleFlag[] = [];
+  if (r.off) out.push({ kind: 'off', label: 'Off', title: 'Switched off: no chat gets it' });
   if (r.helpers) out.push({ kind: 'helpers', label: 'Helpers too', title: 'The helpers a chat starts follow it as well' });
   const d = ruleDates(r.when, today);
   if (d.expired) out.push({ kind: 'expired', label: 'Expired', title: `ended on ${dateLabel(r.when?.until, today)}` });

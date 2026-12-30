@@ -28,6 +28,10 @@ always: boolean,
  */
 helpers: boolean, 
 /**
+ * The header says `off: true`: the rule stays listed and reaches no chat.
+ */
+off: boolean, 
+/**
  * The trigger keys as the header declares them; all empty for a rule with no trigger.
  * Empty here as well for a rule too large to load.
  */

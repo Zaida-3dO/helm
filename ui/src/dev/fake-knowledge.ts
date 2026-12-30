@@ -20,7 +20,7 @@ function param(name: string): string | null {
 
 const emptyWhen = (): RuleWhen => ({
   show: null, otherwise: null, before: null,
-  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], sources: [], people: [],
+  folders: [], hosts: [], pcs: [], tools: [], commands: [], edits: [], kinds: [], sources: [], people: [],
   from: null, until: null, review: null, problems: [],
 });
 
@@ -32,7 +32,7 @@ function normWhen(v: unknown): RuleWhen {
   return {
     show: one('show'), otherwise: one('otherwise'), before: one('before'),
     folders: list('folders'), hosts: list('hosts'), pcs: list('pcs'), tools: list('tools'),
-    commands: list('commands'), kinds: list('kinds'), sources: list('sources'), people: list('people'),
+    commands: list('commands'), edits: list('edits'), kinds: list('kinds'), sources: list('sources'), people: list('people'),
     from: one('from'), until: one('until'), review: one('review'), problems: [],
   };
 }
@@ -47,6 +47,7 @@ interface Rule {
   revision: number;
   always?: boolean;
   helpers?: boolean;
+  off?: boolean;
   when?: RuleWhen;
 }
 
@@ -137,18 +138,19 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
   const summaryOf = (w: RuleWhen | undefined): string => {
     if (!ruleHasTrigger(w) || !w) return '';
     const parts: string[] = [];
-    for (const key of ['folders', 'hosts', 'pcs', 'tools', 'commands', 'kinds', 'people'] as const) {
+    for (const key of ['folders', 'hosts', 'pcs', 'tools', 'commands', 'edits', 'kinds', 'people'] as const) {
       if (w[key].length) parts.push(`${key === 'commands' ? '' : `${key} `}${w[key].join(', ')}`);
     }
     if (w.show) parts.push(`show ${w.show}`);
     if (w.otherwise) parts.push(`otherwise ${w.otherwise}`);
     if (w.before === 'stop') parts.push('stops the first matching call');
+    if (w.before === 'block') parts.push('blocks every matching call');
     for (const [key, iso] of [['from', w.from], ['until', w.until], ['review', w.review]] as const) {
       if (iso) parts.push(`${key} ${dateLabel(iso, today)}`);
     }
     return parts.join(' · ');
   };
-  const ruleRow = (r: Rule): RuleRow => ({ path: r.path, title: r.title, size: r.text.length + r.title.length + 4, revision: String(r.revision), tooLarge: false, always: r.always === true, helpers: r.helpers === true, when: r.when ?? emptyWhen(), whenSummary: summaryOf(r.when) });
+  const ruleRow = (r: Rule): RuleRow => ({ path: r.path, title: r.title, size: r.text.length + r.title.length + 4, revision: String(r.revision), tooLarge: false, always: r.always === true, helpers: r.helpers === true, off: r.off === true, when: r.when ?? emptyWhen(), whenSummary: summaryOf(r.when) });
   const agentRow = (key: string, a: { name: string; description: string }): AgentRow => ({ ...a, path: `C:/Helm/knowledge/${key}/agents/${a.name}.md` });
 
   // Which rules a described chat would get at launch. Roughly the host's decision walk, small on
@@ -167,11 +169,11 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
       else if (w.kinds.length && !w.kinds.some((k) => k.toLowerCase() === kind)) { decision = 'hidden'; why = `kinds says ${w.kinds.join(', ')} — this chat is ${kind}`; }
       else if (w.people.length && !w.people.some((p) => p.toLowerCase() === (args.person ?? '').toLowerCase())) { decision = 'hidden'; why = `people says ${w.people.join(', ')}`; }
       else {
-        const moment = [w.folders, w.hosts, w.tools, w.commands].some((l) => l.length > 0);
+        const moment = [w.folders, w.hosts, w.tools, w.commands, w.edits].some((l) => l.length > 0);
         const folderFired = !!folder && w.folders.some((f) => normPath(folder) === normPath(f) || normPath(folder).startsWith(`${normPath(f)}/`));
         if (moment && !folderFired) {
           decision = w.otherwise === 'line' ? 'line' : 'hidden';
-          why = `waits for ${(['folders', 'hosts', 'tools', 'commands'] as const).filter((k) => w[k].length > 0).join(' or ')}`;
+          why = `waits for ${(['folders', 'hosts', 'tools', 'commands', 'edits'] as const).filter((k) => w[k].length > 0).join(' or ')}`;
         } else {
           why = moment ? 'its folder matches already' : 'its When fits this chat';
           decision = r.always === true || w.show === 'full' ? 'full' : w.show === 'line' ? 'line' : 'full';
@@ -198,7 +200,7 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     });
     // As the host reports it: whole rules (short ones, and any marked `always`) against the 32 KiB cap.
     const budget: RulesBudget = {
-      usedBytes: l.rules.filter((r) => r.always === true || r.text.length <= 800).reduce((n, r) => n + r.title.length + r.text.length + 8, 0),
+      usedBytes: l.rules.filter((r) => !r.off && (r.always === true || r.text.length <= 800)).reduce((n, r) => n + r.title.length + r.text.length + 8, 0),
       capBytes: 32 * 1024,
     };
     return {
@@ -242,13 +244,14 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
           Object.assign(existing, { title, text, revision: existing.revision + 1 });
           if (a.always !== undefined) existing.always = Boolean(a.always);
           if (a.helpers !== undefined) existing.helpers = Boolean(a.helpers);
+          if (a.off !== undefined) existing.off = Boolean(a.off);
           if (a.when !== undefined) existing.when = normWhen(a.when);
           changed(key);
           return { rule: ruleRow(existing) };
         }
         let path = `rules/${slug(title)}.md`;
         for (let n = 2; l.rules.some((x) => x.path === path); n++) path = `rules/${slug(title)}-${n}.md`;
-        const made: Rule = { path, title, text, revision: 1, always: Boolean(a.always), helpers: Boolean(a.helpers), ...(a.when !== undefined ? { when: normWhen(a.when) } : {}) };
+        const made: Rule = { path, title, text, revision: 1, always: Boolean(a.always), helpers: Boolean(a.helpers), off: Boolean(a.off), ...(a.when !== undefined ? { when: normWhen(a.when) } : {}) };
         l.rules.push(made);
         changed(key);
         return { rule: ruleRow(made) };
@@ -258,7 +261,7 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
         need(key);
         const lists: [string, Rule[]][] = key === 'everyone' ? [['everyone', need('everyone').rules]] : [['everyone', need('everyone').rules], [key, need(key).rules]];
         const described = a as { folder?: string; kind?: string; person?: string; tool?: string; command?: string };
-        return { rules: lists.flatMap(([layerKey, list]) => list.map((r) => previewRow(r, layerKey, described))) };
+        return { rules: lists.flatMap(([layerKey, list]) => list.filter((r) => !r.off).map((r) => previewRow(r, layerKey, described))) };
       }
       case 'knowledge_delete': {
         const key = String(a.layer);

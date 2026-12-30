@@ -86,11 +86,11 @@ test('layers: where a skill came from, which projects a folder reaches, how many
 
 const noWhen = (): RuleWhen => ({
   show: null, otherwise: null, before: null,
-  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], sources: [], people: [],
+  folders: [], hosts: [], pcs: [], tools: [], commands: [], edits: [], kinds: [], sources: [], people: [],
   from: null, until: null, review: null, problems: [],
 });
 const rule = (path: string, when?: RuleWhen, whenSummary?: string): RuleRow => ({
-  path, title: path, size: 10, revision: '1', tooLarge: false, always: false, helpers: false, ...(when ? { when } : {}), ...(whenSummary ? { whenSummary } : {}),
+  path, title: path, size: 10, revision: '1', tooLarge: false, always: false, helpers: false, off: false, ...(when ? { when } : {}), ...(whenSummary ? { whenSummary } : {}),
 });
 
 test('rules: trigger dates, labels and badges read a header the way the host does', () => {
@@ -128,6 +128,7 @@ test('rules: trigger dates, labels and badges read a header the way the host doe
     ['expired', 'problem'],
   );
   assert.deepEqual(ruleFlags({ ...rule('rules/h.md'), helpers: true }, today).map((b) => b.label), ['Helpers too']);
+  assert.deepEqual(ruleFlags({ ...rule('rules/o.md'), off: true }, today).map((b) => b.label), ['Off']);
   assert.deepEqual(ruleFlags(rule('rules/c.md', { ...noWhen(), from: '2026-12-01' }), today).map((b) => b.kind), ['upcoming']);
 });
 
@@ -144,6 +145,7 @@ test('rules: the filter chips, the search and the sort of due rows', () => {
   assert.equal(ruleHasTrigger(noWhen()), false);
   assert.equal(ruleHasTrigger({ ...noWhen(), show: 'line' }), true);
   assert.equal(ruleHasTrigger({ ...noWhen(), hosts: ['nas1'] }), true);
+  assert.equal(ruleHasTrigger({ ...noWhen(), edits: ['*.db'] }), true);
   assert.equal(ruleHasTrigger({ ...noWhen(), sources: ['schedules'] }), true);
 
   const paths = (filter: string, query = '') => filterRules(rules, filter as never, query, today).map((r) => r.path);

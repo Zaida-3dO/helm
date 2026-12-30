@@ -959,7 +959,11 @@ mod tests {
         // The shipped rules wait for a call, so they count nothing.
         let whole_sum = rule_groups(&data, &home)
             .iter()
-            .flat_map(|(_, rs)| rs.iter().filter(|r| r.front.when.is_empty()).map(whole_rule))
+            .flat_map(|(_, rs)| {
+                rs.iter()
+                    .filter(|r| r.front.when.is_empty())
+                    .map(whole_rule)
+            })
             .map(|t| t.len())
             .sum::<usize>();
         assert!(whole_sum > 0 && whole_sum <= RULES_PROMPT_CAP);

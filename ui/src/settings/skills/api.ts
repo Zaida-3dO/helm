@@ -74,6 +74,8 @@ export interface RuleRow {
   always: boolean;
   /** Every helper a chat starts gets the rule too. */
   helpers: boolean;
+  /** Switched off: listed, and no chat gets it. */
+  off: boolean;
   /** The trigger keys as the header declares them; all empty for a rule with no trigger. Missing from an older host. */
   when?: RuleWhen;
   /** What the trigger says in one short line; empty when there is no trigger. Built by the host, shown as is. */
@@ -173,11 +175,11 @@ export function knowledgeOps(api: Api) {
     /**
      * A new rule has no `path`; a changed one sends the `revision` it was read at (a stale one is a
      * conflict). `always` sets or clears the "include in full" flag and `helpers` the mark for the
-     * helpers a chat starts; one left out keeps its setting.
+     * helpers a chat starts, and `off` switches the rule off; one left out keeps its setting.
      * `when` rewrites the trigger keys wholesale: an all-empty `RuleWhen` clears them, left out leaves
      * them alone.
      */
-    ruleWrite: (a: { layer: string; path?: string; title: string; text: string; revision?: string; always?: boolean; helpers?: boolean; when?: RuleWhen }) =>
+    ruleWrite: (a: { layer: string; path?: string; title: string; text: string; revision?: string; always?: boolean; helpers?: boolean; off?: boolean; when?: RuleWhen }) =>
       api<{ rule: RuleRow }>('knowledge_rule_write', a),
     remove: (layer: string, kind: KnowledgeKind, name: string) =>
       api<KnowledgeLayer>('knowledge_delete', { layer, kind, name }),

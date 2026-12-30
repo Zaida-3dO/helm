@@ -18,8 +18,9 @@ show: string | null,
  */
 otherwise: string | null, 
 /**
- * What happens the first time a call matches: `note` (the rule rides along as a note) or
- * `stop` (that one call is refused, with the rule as the reason). Absent means `note`.
+ * What happens when a call matches: `note` (the rule rides along as a note), `stop` (the
+ * first such call is refused, with the rule as the reason) or `block` (every such call is
+ * refused). Absent means `note`.
  */
 before: string | null, 
 /**
@@ -42,9 +43,14 @@ pcs: Array<string>,
 tools: Array<string>, 
 /**
  * Commands to watch for, matched at the start of each command segment. May be more than one
- * word (`git push`).
+ * word (`git push`). With a `*` (alone: any words; in a word: any characters) or a final `$`
+ * (nothing follows) the words are compared one by one.
  */
 commands: Array<string>, 
+/**
+ * Globs on the full path of a file a call writes or edits (`*.db`); reads never match.
+ */
+edits: Array<string>, 
 /**
  * The kinds of chat the rule reaches: `coding`, `orchestrating` or `household`.
  */
