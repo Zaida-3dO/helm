@@ -295,10 +295,12 @@ pub(crate) fn record_sent(
     }
     if let Some(rt) = rt {
         let line: String = text.chars().take(600).collect();
+        // With the sender's link, a reply to a long one can be followed back to it.
+        let link = caller.map_or_else(String::new, |id| format!(" (helm://chats/{id})"));
         rt.add_context_row(
             tag,
             ContextKind::Telegram,
-            &format!("Sent to you on Telegram by {from}: {line}"),
+            &format!("Sent to you on Telegram by {from}{link}: {line}"),
         );
     }
     if telegram::remember_sent(&ch.paths.sent, from, text).is_err() {

@@ -6333,3 +6333,34 @@ async fn a_group_chat_is_the_first_writers_and_shared_with_the_next() {
         ]
     );
 }
+
+/// A reply to a long message reaches the chat with a link to where that message was written;
+/// a short quote is whole already and gets none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_quote_carries_the_link_of_the_message_it_came_from() {
+    let e = env();
+    let Placed::Sent { chat, .. } = place_async(&e.ctx, msg("h-1", "hello")).await.unwrap() else {
+        panic!("the message goes into a chat");
+    };
+    let written =
+        "The **nightly** backup finished: 4 folders copied, `photos` skipped as unchanged.";
+    sql(
+        &e.db,
+        "INSERT INTO messages (id, chat_id, source_key, role, text, timestamp)
+         VALUES (900, ?1, 'a:900', 'assistant', ?2, 0)",
+        &[&chat, &written],
+    );
+    let link = format!("helm://chats/{chat}/messages/900");
+    let shown = "The nightly backup finished: 4 folders copied, photos skipped";
+    for (id, quote, linked) in [
+        ("h-2", format!("{shown}…"), true),
+        ("h-3", shown.to_owned(), false),
+    ] {
+        let said = format!("Replying to: \"{quote}\"\nwhy?");
+        place_async(&e.ctx, msg(id, &said)).await.unwrap();
+        let sid = telegram::submission_id(id);
+        let stored = subs(&e.db, &chat).into_iter().find(|s| s.0 == sid);
+        let text = stored.unwrap().4;
+        assert_eq!(text.contains(&link), linked, "{text}");
+    }
+}

@@ -891,6 +891,35 @@ fn blocking(
     })
 }
 
+/// The fewest letters and digits a quote's start needs before it can name one message.
+const QUOTE_MATCH_MIN: usize = 40;
+/// How many of the newest replies are searched for a quoted one.
+const QUOTE_SEARCH: i64 = 2_000;
+
+/// The chat and row of the newest reply that holds `preview`, the start of a quoted message.
+/// `None` for one too short to tell, or one no chat wrote as a reply.
+fn quoted_from(db: &Database, preview: &str) -> Option<(String, i64)> {
+    let want = telegram::bare_letters(preview);
+    if want.chars().count() < QUOTE_MATCH_MIN {
+        return None;
+    }
+    db.snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT chat_id, id, text FROM messages
+             WHERE role = 'assistant' AND active = 1 ORDER BY id DESC LIMIT ?1",
+        )?;
+        let mut rows = st.query([QUOTE_SEARCH])?;
+        while let Some(r) = rows.next()? {
+            if telegram::bare_letters(&r.get::<_, String>(2)?).contains(&want) {
+                return Ok(Some((r.get(0)?, r.get(1)?)));
+            }
+        }
+        Ok::<_, rusqlite::Error>(None)
+    })
+    .ok()
+    .flatten()
+}
+
 pub(crate) fn max_row(db: &Database, chat: &str) -> i64 {
     db.snapshot(|tx| {
         tx.query_row(
@@ -1756,7 +1785,13 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     }
     let mut sent = telegram::load_sent(&c.sent_path);
     sent.extend(crate::alerts::said_notes(&msg.alerts));
-    let mut text = telegram::delivered_text(&msg.text, msg.age_minutes, &sent);
+    // A long quote arrives cut: the link lets the chat read the rest where it was written.
+    let source = telegram::cut_quote(&msg.text).and_then(|q| quoted_from(&c.db, q));
+    let said = match &source {
+        Some((from, row)) => telegram::with_source(&msg.text, from, *row),
+        None => msg.text.clone(),
+    };
+    let mut text = telegram::delivered_text(&said, msg.age_minutes, &sent);
     // Whatever this person's Telegram chat has been holding for later is told to them with their
     // own message: one line each. The rows are closed only once the send below lands.
     let held: Vec<tg_ledger::Row> =

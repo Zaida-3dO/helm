@@ -497,6 +497,24 @@ pub fn inbound_text(text: &str, age_minutes: Option<i64>) -> String {
     }
 }
 
+/// The start of a quoted message the hub had to cut, from the first line of a message.
+pub fn cut_quote(text: &str) -> Option<&str> {
+    let line = text.lines().next()?;
+    line.strip_prefix("Replying to: \"")?.strip_suffix("…\"")
+}
+
+/// Letters and digits only, lowercased: what a message keeps once Telegram has drawn its markup.
+pub fn bare_letters(s: &str) -> String {
+    let kept = s.chars().filter(|c| c.is_alphanumeric());
+    kept.flat_map(char::to_lowercase).collect()
+}
+
+/// `text` with a link to the message its quote came from on the line under the quote.
+pub fn with_source(text: &str, chat: &str, message: i64) -> String {
+    let (quote, rest) = text.split_once('\n').unwrap_or((text, ""));
+    format!("{quote}\n(The quoted message in full: helm://chats/{chat}/messages/{message})\n{rest}")
+}
+
 /// The submission id for a hub message id: the same message delivered twice (a reconnect before
 /// the acknowledgement) maps to the same submission. A UUID, as workers require (version 8, from
 /// a SHA-256 of the hub id).
