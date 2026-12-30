@@ -487,6 +487,7 @@ function CopyDialog({
     <Dialog
       title="Copy tool servers from another PC"
       testId="mcp-copy-dialog"
+      padded
       busy={busy}
       onClose={onClose}
       intro={
@@ -498,11 +499,11 @@ function CopyDialog({
       }
       footer={
         <>
-          <Button variant="primary" data-testid="mcp-copy-import" disabled={busy || picked.length === 0} onClick={importPicked}>
-            {busy ? 'Copying…' : picked.length ? `Copy ${picked.length}` : 'Copy'}
-          </Button>
           <Button data-testid="mcp-copy-close" onClick={onClose}>
             Close
+          </Button>
+          <Button variant="primary" data-testid="mcp-copy-import" disabled={busy || picked.length === 0} onClick={importPicked}>
+            {busy ? 'Copying…' : picked.length ? `Copy ${picked.length}` : 'Copy'}
           </Button>
         </>
       }

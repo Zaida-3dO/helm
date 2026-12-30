@@ -61,6 +61,7 @@ export function ClaudeChatViewer() {
     <Dialog
       title={read?.title || 'Claude Code chat'}
       wide
+      padded
       busy={busy}
       onClose={closeForGood}
       testId="claude-chat-viewer"

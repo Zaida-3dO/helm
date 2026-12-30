@@ -176,7 +176,7 @@ export function GoogleAccountsDialog({
     });
 
   return (
-    <Dialog title={`Google accounts · ${server.name}`} testId="google-accounts-dialog" onClose={onClose}>
+    <Dialog title={`Google accounts · ${server.name}`} testId="google-accounts-dialog" onClose={onClose} padded>
       <section className="google-accounts" data-testid="google-accounts" data-server={server.id} data-state={state.kind} aria-label={`${server.name}: accounts`}>
         {state.kind === 'no-uv' && (
           <p className="mcp-error" role="alert" data-testid="google-uv-missing">

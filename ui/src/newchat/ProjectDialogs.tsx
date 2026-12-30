@@ -58,7 +58,7 @@ export function NewProjectDialog() {
       intro="A new project on the task board. Its chats start in the folder you choose; you can set or change it later."
       footer={
         <>
-          <Button variant="text" onClick={close} disabled={busy}>
+          <Button onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={!ready || busy} data-testid="new-project-submit">
@@ -161,7 +161,7 @@ export function DeviceProjectDialog() {
       intro="It is made on that PC, on its task board when it has one connected, and your chat starts in it."
       footer={
         <>
-          <Button variant="text" onClick={close} disabled={busy}>
+          <Button onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={!ready || busy} data-testid="device-project-submit">
@@ -262,7 +262,7 @@ export function AddProjectDialog() {
       testId="add-project"
       footer={
         <>
-          <Button variant="text" onClick={close} disabled={busy}>
+          <Button onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={!ready || busy} data-testid="add-project-submit">
@@ -374,7 +374,7 @@ export function PrimaryFolderDialog({ project }: { project: ProjectNode }) {
       intro={`Where new chats in ${project.name} start. Nothing is moved on disk, and existing chats pick up the new folder on their next turn.`}
       footer={
         <>
-          <Button variant="text" onClick={close} disabled={busy}>
+          <Button onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button variant="primary" onClick={() => void save()} disabled={!path.trim() || busy} data-testid="primary-folder-save">

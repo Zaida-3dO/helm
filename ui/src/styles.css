@@ -1470,7 +1470,7 @@ dd {
 }
 .settings-list-search > svg {
   position: absolute;
-  right: calc(14 * var(--ui-unit));
+  left: calc(var(--space-4) + 9 * var(--ui-unit));
   top: 50%;
   translate: 0 -50%;
   color: var(--muted);
@@ -1757,6 +1757,7 @@ dd {
 
 /* The settings footer: "Helm <version>" left, a muted note right; 12 x 23, 10 px. */
 .ui-dialog[data-testid='settings'] .ui-dialog-foot {
+  justify-content: space-between;
   padding: 12px 23px;
   font-size: 10px;
   color: var(--secondary);

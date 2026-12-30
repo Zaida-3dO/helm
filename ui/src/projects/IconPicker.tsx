@@ -120,7 +120,7 @@ export function IconPicker({ projectId, onClose }: { projectId: string; onClose:
       testId="icon-picker"
       footer={
         <>
-          <Button variant="text" onClick={() => void setIcon(null)} disabled={busy || !node?.icon} data-testid="icon-remove">
+          <Button variant="text" className="ui-foot-start" onClick={() => void setIcon(null)} disabled={busy || !node?.icon} data-testid="icon-remove">
             Remove icon
           </Button>
           <Button variant="primary" onClick={onClose} disabled={busy} data-testid="icon-done">
