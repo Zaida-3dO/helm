@@ -2053,7 +2053,8 @@ fn chat_started(rt: &ChatRuntime, chat_id: &str) -> Result<bool, ApiError> {
 /// reaches the chat's agent when its worker next starts — the launch writes it into the CLI's
 /// settings — so a chat that is working keeps what it started with. Writing it never touches
 /// `updated_at`: the bolt changes a setting, and an age bump would slide the chat up an
-/// Activity-sorted sidebar (as for `chat_set_sidebar_state`).
+/// Activity-sorted sidebar (as for `chat_set_sidebar_state`). Only the `chat` event goes out, as
+/// there: a `refresh` would drop the older pages the reader has scrolled up through.
 pub fn chat_set_fast_mode(
     rt: &ChatRuntime,
     a: ChatSetFastModeArgs,
@@ -2074,12 +2075,6 @@ pub fn chat_set_fast_mode(
             )
         })
         .map_err(sql)?;
-    rt.sh.events.emit(
-        ChatEvent::Refresh {
-            chat_id: a.chat_id.clone(),
-        }
-        .to_app_event(),
-    );
     emit_chat(rt, &a.chat_id).ok_or_else(crate::ops::not_found)
 }
 
@@ -2091,6 +2086,9 @@ pub fn chat_set_fast_mode(
 /// canonically: folded defaults are left out, and a state with nothing open stores null.
 /// Writing it never touches `updated_at`: opening a card is not activity, and an age or an
 /// Activity re-sort on every chevron would reorder the list under the reader.
+/// The `chat` event carries the new state to every window and paired PC. It must not raise a
+/// `refresh`: that re-reads the newest page only, so opening a message far up would drop the
+/// pages the reader scrolled through, that message with them.
 pub fn chat_set_sidebar_state(
     rt: &ChatRuntime,
     a: ChatSetSidebarStateArgs,
@@ -2153,12 +2151,6 @@ pub fn chat_set_sidebar_state(
             )
         })
         .map_err(sql)?;
-    rt.sh.events.emit(
-        ChatEvent::Refresh {
-            chat_id: a.chat_id.clone(),
-        }
-        .to_app_event(),
-    );
     emit_chat(rt, &a.chat_id).ok_or_else(crate::ops::not_found)
 }
 
