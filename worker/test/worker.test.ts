@@ -878,9 +878,12 @@ test("every fake claude fixture is used by a worker test or a fake test", async 
     .readdirSync(helpers)
     .map((n: string) => path.join(helpers, n, "test"))
     .filter((d: string) => fs.existsSync(d));
+  // The e2e folder's checks and picture runs drive the fake through the real app.
+  const e2e = path.resolve(FIXTURES, "../../../checks/e2e");
   const dirs = [path.dirname(fileURLToPath(import.meta.url)), path.resolve(FIXTURES, "../../test"), ...helperTests];
   const src = dirs
     .flatMap((d) => fs.readdirSync(d).filter((n: string) => n.endsWith(".test.ts")).map((n: string) => fs.readFileSync(path.join(d, n), "utf8")))
+    .concat(fs.readdirSync(e2e).filter((n: string) => n.endsWith(".ts")).map((n: string) => fs.readFileSync(path.join(e2e, n), "utf8")))
     .join("\n");
   for (const f of fs.readdirSync(FIXTURES).filter((n: string) => n.endsWith(".json"))) {
     const name = path.basename(f, ".json");
