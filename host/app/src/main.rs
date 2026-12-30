@@ -288,6 +288,48 @@ fn start_ui_watchdog(app: tauri::AppHandle, diagnostics: std::path::PathBuf) {
     });
 }
 
+/// The board items still under way that a chat is the main chat of, for the answer that files it
+/// away.
+struct BoardItems {
+    board: Arc<helm_standup::BoardLink>,
+    db: Arc<Database>,
+}
+
+impl helm_chats::seams::OpenItems for BoardItems {
+    fn open_items(&self, chat_id: &str) -> Vec<helm_chats::seams::OpenItem> {
+        let Ok(client) = self.board.attach_only() else {
+            return Vec::new();
+        };
+        let chats = [chat_id.to_owned()];
+        let links = self
+            .db
+            .snapshot(|tx| helm_itemlinks::store::for_chats(tx, &chats));
+        let mains: Vec<String> = links
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| l.is_main && l.chat_id == chat_id)
+            .map(|l| l.item_id)
+            .collect();
+        // Nothing linked: the board is not asked at all.
+        if mains.is_empty() {
+            return Vec::new();
+        }
+        let under_way = client.under_way().unwrap_or_default();
+        under_way
+            .into_iter()
+            .filter(|i| {
+                let bare = i.id.replace('-', "").to_ascii_lowercase();
+                mains.iter().any(|m| bare.starts_with(m))
+            })
+            .map(|i| helm_chats::seams::OpenItem {
+                id: i.id,
+                title: i.title,
+                state: i.state,
+            })
+            .collect()
+    }
+}
+
 /// Item titles from the task board, for the links nobody named.
 struct BoardTitles(Arc<helm_standup::BoardLink>);
 
@@ -487,6 +529,15 @@ fn run_app(
             services.insert(Arc::new(Shell(shell.clone())));
             services.insert(Arc::new(platform.clone()));
             registrations::services(&mut services, &events);
+            // A chat filed away says which of its board items are still open.
+            if let Some(board) = services.get::<helm_standup::BoardLink>() {
+                services.insert(Arc::new(helm_chats::seams::OpenItemsSource(Arc::new(
+                    BoardItems {
+                        board,
+                        db: db.clone(),
+                    },
+                ))));
+            }
             // Sleep, wake, sign-out and shutdown.
             helm_platform::session::watch(Arc::new(system::AppSystem {
                 outages,

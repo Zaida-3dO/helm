@@ -5,6 +5,7 @@
 //! | method | route |
 //! |---|---|
 //! | [`Client::board_page`] | `/api/board?column=…&level=exclude:0&withContext=true` (project rows never show as cards; each card names its project and when it last changed) |
+//! | [`Client::under_way`] | the first 200 of the column in progress, narrowed to the states where work is going on |
 //! | [`Client::item`] | `/api/items/<id>` (the slim item plus its latest checkpoint headline) |
 //! | [`Client::item_detail`] | `/api/items/<id>/detail` |
 //! | [`Client::history`] | `/api/items/<id>/history?full=true` |
@@ -16,11 +17,20 @@
 //! A value outside those forms is refused before anything is sent.
 
 use crate::{encode, Client, StandupError};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub const COLUMNS: [&str; 4] = ["backlog", "in_progress", "waiting", "completed"];
 pub const MAX_ID_CHARS: usize = 512;
 pub const MAX_CURSOR_CHARS: usize = 4096;
+
+/// An item somebody is working on ([`Client::under_way`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct UnderWay {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+}
 
 fn invalid(m: &str) -> StandupError {
     StandupError::Invalid(m.to_owned())
@@ -93,6 +103,24 @@ impl Client {
         }
         path.push_str(&cursor_part(cursor, false)?);
         self.get_json(&path)
+    }
+
+    /// The items being planned, waiting for their plan to be approved, being built or in review:
+    /// one read of the first page of the column in progress.
+    pub fn under_way(&self) -> Result<Vec<UnderWay>, StandupError> {
+        let page = self.board_page("in_progress", None, 200, None)?;
+        let entries = page["board"]["columns"]["in_progress"]["entries"].as_array();
+        Ok(entries
+            .into_iter()
+            .flatten()
+            .filter_map(|e| UnderWay::deserialize(&e["item"]).ok())
+            .filter(|i| {
+                matches!(
+                    i.state.as_str(),
+                    "planning" | "plan_review" | "executing" | "in_review"
+                )
+            })
+            .collect())
     }
 
     pub fn item(&self, id: &str) -> Result<Value, StandupError> {

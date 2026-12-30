@@ -179,8 +179,13 @@ test("app_list_tools searches 10 per page", async () => {
 
 test("a self-archive with archivePending asks to end the turn, naming the call that asked", async () => {
   const asked: (string | undefined)[] = [];
-  const { s } = server(() => ({ ok: true, result: { archivePending: true } }), undefined, (id) => asked.push(id));
+  let result: Json = { archivePending: true };
+  const { s } = server(() => ({ ok: true, result }), undefined, (id) => asked.push(id));
   await s.call("app_set_chat_archived", { chatId: "x", archived: true }, { child: false, toolCallId: "tu7" });
+  assert.deepEqual(asked, ["tu7"]);
+  // One that leaves board items open goes on, so the chat reads which.
+  result = { archivePending: true, openItems: [{ id: "a", title: "Shed", state: "executing" }] };
+  await s.call("app_set_chat_archived", { chatId: "x", archived: true }, { child: false, toolCallId: "tu8" });
   assert.deepEqual(asked, ["tu7"]);
 });
 

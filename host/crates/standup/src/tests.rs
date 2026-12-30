@@ -510,6 +510,11 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
     c.board_page("completed", Some(id), 999, Some("cur sor"))
         .unwrap();
     c.item("5c9e2a41").unwrap();
+    assert_eq!(
+        c.under_way().unwrap(),
+        [],
+        "an answer with no column names nothing"
+    );
     c.item_detail(id, 20, 20).unwrap();
     c.history(id, 20, Some("1234")).unwrap();
     c.artifacts(id, 20, None).unwrap();
@@ -523,6 +528,7 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
             "/api/board?column=in_progress&level=exclude%3A0&withContext=true&sort=updated&direction=desc&limit=30".to_owned(),
             format!("/api/board?column=completed&level=exclude%3A0&withContext=true&sort=updated&direction=desc&limit=200&project={id}&cursor=cur%20sor"),
             "/api/items/5c9e2a41".to_owned(),
+            "/api/board?column=in_progress&level=exclude%3A0&withContext=true&sort=updated&direction=desc&limit=200".to_owned(),
             format!("/api/items/{id}/detail?historyLimit=20&artifactLimit=20"),
             format!("/api/items/{id}/history?full=true&limit=20&cursor=1234"),
             format!("/api/items/{id}/artifacts?full=true&limit=20"),
@@ -530,6 +536,31 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
             format!("/api/items/{id}/loops/loop-1"),
             "/api/search?q=two%20words&limit=10".to_owned(),
         ]
+    );
+
+    // The work going on is the column in progress, narrowed to the states where it is.
+    let entries: Vec<String> = [
+        "planning",
+        "plan_review",
+        "executing",
+        "in_review",
+        "paused",
+    ]
+    .iter()
+    .map(|s| format!(r#"{{"item":{{"id":"{s}-1","title":"T","state":"{s}"}}}}"#))
+    .collect();
+    let body = format!(
+        r#"{{"board":{{"columns":{{"in_progress":{{"entries":[{}]}}}}}}}}"#,
+        entries.join(",")
+    );
+    let busy = FakeServer::start(Arc::new(move |_, _, _| (200, vec![], body.clone())));
+    let found = Client::new(&busy.base, token())
+        .unwrap()
+        .under_way()
+        .unwrap();
+    assert_eq!(
+        found.iter().map(|i| i.state.as_str()).collect::<Vec<_>>(),
+        ["planning", "plan_review", "executing", "in_review"]
     );
 
     // Refused before sending: nothing reaches the board.

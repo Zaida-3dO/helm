@@ -2676,6 +2676,27 @@ async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, 
 const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked, and every message, new chat or board write of the turn went through. Otherwise the chat stays open and a notice names the call, so you can fix it and archive again.";
 /// What a chat that is rolling over is told when it archives itself.
 const ROLL_OVER_ARCHIVES_NOTE: &str = "This chat is rolling over, which archives it at the end. Write the hand-off as your last reply.";
+/// What goes with the board items an archived chat leaves open.
+const OPEN_ITEMS_NOTE: &str = "The archived chat is the main chat of these board items, which are still open: bring each row up to date (complete it, or leave a loop saying what is left).";
+/// The longest an archive's answer waits for the task board.
+const BOARD_WAIT: Duration = Duration::from_secs(3);
+
+/// Name the board items the chat leaves open in the answer. A board that cannot be asked in time
+/// adds nothing.
+async fn name_open_items(ctx: &ToolCtx, chat_id: &str, answer: &mut Value) {
+    let Some(source) = ctx.services.get::<crate::seams::OpenItemsSource>() else {
+        return;
+    };
+    let chat = chat_id.to_owned();
+    let read = tokio::task::spawn_blocking(move || source.0.open_items(&chat));
+    match tokio::time::timeout(BOARD_WAIT, read).await {
+        Ok(Ok(items)) if !items.is_empty() => {
+            answer["openItems"] = json!(items);
+            answer["openItemsNote"] = json!(OPEN_ITEMS_NOTE);
+        }
+        _ => {}
+    }
+}
 
 async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
@@ -2702,7 +2723,11 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
                 "unconfirmed" | "internal" => ToolError::maybe(e.message),
                 _ => ToolError::refused(e.message),
             })?;
-        return mirrored(&ctx, &id)?.ok_or_else(|| refuse("There is no chat with that id."));
+        let mut m = mirrored(&ctx, &id)?.ok_or_else(|| refuse("There is no chat with that id."))?;
+        if archived {
+            name_open_items(&ctx, &id, &mut m).await;
+        }
+        return Ok(m);
     }
     if !archived {
         // A chat that asked to be archived when its turn ends has changed its mind.
@@ -2722,6 +2747,7 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         crate::selfarchive::request(&id, ctx.tool_call_id.as_deref());
         m["archivePending"] = json!(true);
         m["note"] = json!(SELF_ARCHIVE_NOTE);
+        name_open_items(&ctx, &id, &mut m).await;
         return Ok(m);
     }
     // A working chat is archived at once, and the host stops it in the background. One with
@@ -2733,6 +2759,7 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         m["archivePending"] = json!(true);
         m["note"] = json!(crate::windup::PENDING);
     }
+    name_open_items(&ctx, &id, &mut m).await;
     Ok(m)
 }
 
@@ -4610,6 +4637,15 @@ mod tests {
         default: Mutex<Option<String>>,
         /// The waits `app_create_chat` asked for: the creating chat and the new one.
         watched: Mutex<Vec<(String, String)>>,
+        /// The board items still open, by the chat that is their main chat.
+        open: Mutex<std::collections::HashMap<String, Vec<crate::seams::OpenItem>>>,
+    }
+
+    impl crate::seams::OpenItems for FakeBoards {
+        fn open_items(&self, chat_id: &str) -> Vec<crate::seams::OpenItem> {
+            let open = self.open.lock().unwrap();
+            open.get(chat_id).cloned().unwrap_or_default()
+        }
     }
 
     impl crate::seams::ChildWatch for FakeBoards {
@@ -4711,9 +4747,11 @@ mod tests {
         let fake = Arc::new(FakeBoards::default());
         let gate = Arc::new(crate::seams::ProjectGates(fake.clone()));
         let watcher = Arc::new(crate::seams::ChildWatcher(fake.clone()));
+        let open = Arc::new(crate::seams::OpenItemsSource(fake.clone()));
         let h = crate::runtime_tests::harness_with_services(crate::runtime_tests::limits(), |s| {
             s.insert(gate);
             s.insert(watcher);
+            s.insert(open);
         });
         (h, fake)
     }
@@ -5365,10 +5403,36 @@ mod tests {
             h.col(&format!("SELECT title FROM chats WHERE id = '{a}'")),
             ["Renamed"]
         );
+        // Filed away, by itself or by another, the answer names the board items it leaves open;
+        // a chat with none hears nothing of the board.
+        let item = crate::seams::OpenItem {
+            id: "5c9e2a41".into(),
+            title: "Draw the shed plan".into(),
+            state: "executing".into(),
+        };
+        let c = h.create().await;
+        for chat in [&a, &c] {
+            fake.open
+                .lock()
+                .unwrap()
+                .insert(chat.clone(), vec![item.clone()]);
+        }
+        let quiet = h.create().await;
+        for (caller, chat, named) in [(&b, &a, true), (&c, &c, true), (&b, &quiet, false)] {
+            let args = json!({"chatId": chat});
+            let res = call(&h, &t, caller, "app_set_chat_archived", args).await;
+            assert_eq!(res["ok"], true, "{res}");
+            let answer = &res["result"];
+            if named {
+                assert_eq!(answer["openItems"], json!([item]), "{res}");
+                let note = answer["openItemsNote"].as_str().unwrap();
+                assert!(note.contains("leave a loop"), "{res}");
+            } else {
+                assert!(answer.get("openItems").is_none(), "{res}");
+            }
+        }
         // Put away, it can still be filed somewhere else or renamed, and stays put away; what
         // needs it to work again is refused, saying how to bring it back.
-        h.db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&a]))
-            .unwrap();
         for (extra, err) in [
             (json!({"projectId": "p1", "title": "Renamed"}), ""),
             (json!({"model": "opus"}), "restore it first"),

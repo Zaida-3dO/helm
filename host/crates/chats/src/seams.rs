@@ -12,6 +12,7 @@
 //! | [`LimitClock`] (installed with [`crate::ChatRuntime::set_limit_clock`]) | whatever knows the plan's allowance | the retry watch, for each chat a used-up allowance stopped |
 //! | [`NextModel`] (installed with [`crate::ChatRuntime::set_next_model`]) | whatever keeps the list of models to fall back on | the retry watch, once the same model again has not helped |
 //! | [`ChildWatch`] (service [`ChildWatcher`]) | `helm_waits` | `app_create_chat` with `watch` on: the new chat's parent gets a declared wait on it |
+//! | [`OpenItems`] (service [`OpenItemsSource`]) | the app | `app_set_chat_archived` filing a chat away: the answer names the task-board items it leaves open |
 //!
 //! A seam with nothing registered is skipped: a context payload is dropped (logged once per send)
 //! and every project counts as open.
@@ -356,6 +357,25 @@ pub trait ChildWatch: Send + Sync {
 
 /// The registered [`ChildWatch`], as a service.
 pub struct ChildWatcher(pub Arc<dyn ChildWatch>);
+
+/// A task-board item that is still being worked on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct OpenItem {
+    pub id: String,
+    pub title: String,
+    /// The board's own name for where it stands.
+    pub state: String,
+}
+
+/// The items a chat is the main chat of that the board still has under way. Implemented by the
+/// app, so this crate never reaches the board.
+pub trait OpenItems: Send + Sync {
+    /// Blocking. Empty when there are none, or the board is not set up or cannot be asked.
+    fn open_items(&self, chat_id: &str) -> Vec<OpenItem>;
+}
+
+/// The registered [`OpenItems`], as a service.
+pub struct OpenItemsSource(pub Arc<dyn OpenItems>);
 
 /// When a chat the plan's allowance stopped may go on. With nothing installed such a chat stays
 /// stopped until the person writes in it.

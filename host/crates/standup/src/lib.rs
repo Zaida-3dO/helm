@@ -462,6 +462,7 @@ impl BoardLink {
 }
 
 mod reads;
+pub use reads::UnderWay;
 pub mod write;
 
 #[cfg(test)]

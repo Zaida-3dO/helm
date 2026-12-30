@@ -87,7 +87,7 @@ export interface ServerOptions {
    * sends every listed schema in every request. */
   local?: boolean;
   bridge?: McpBridgeLike;
-  /** A successful self-archive with `archivePending: true` ends the turn; `toolCallId` is the call that asked. */
+  /** A successful self-archive with `archivePending: true` ends the turn, unless it names open board items; `toolCallId` is the call that asked. */
   onEndTurn?: (toolCallId?: string) => void;
   /** Cut very long tool results to a head and a tail. Absent: results pass whole. */
   outputCap?: OutputCap;
@@ -404,7 +404,9 @@ export class HostToolServer {
       caller: { child: caller.child, ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {}) },
       signal,
     });
-    if (r.ok && (name === "app_set_chat_archived" || name === "app_chat") && (r.result as Json | null)?.archivePending === true) this.o.onEndTurn?.(caller.toolCallId);
+    const archive = r.ok && (name === "app_set_chat_archived" || name === "app_chat") ? (r.result as Json | null) : null;
+    // An answer that names open board items is left to be read: the chat is archived when it ends the turn itself.
+    if (archive?.archivePending === true && !archive.openItems) this.o.onEndTurn?.(caller.toolCallId);
     return r;
   }
 
