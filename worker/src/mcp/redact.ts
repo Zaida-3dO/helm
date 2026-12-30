@@ -27,7 +27,12 @@ const MIN_SECRET = 4;
  *    sentence closes it. Only that one run is taken, and never a canonical UUID, a bare 40- or
  *    64-character hex run (a commit id, a file hash) or a run right after "/" or "\" (a path
  *    segment): ids a tool hands out for the next call stay usable. The same exclusions as above
- *    hold (a paging word's "token" is not a keyword, "monkey" does not hand its "key" on).
+ *    hold (a paging word's "token" is not a keyword, "monkey" does not hand its "key" on). A bare
+ *    40- or 64-character hex run is taken here only when the words before it state it as the value
+ *    (they end in ":", "=", "is" or "was").
+ *  - a run alone on its line is redacted when the line before it (blank lines aside) holds such a
+ *    keyword, a bare hex run included: a secret printed under its label. A lone commit id with no
+ *    keyword above it stays.
  */
 /*
  * The keyword only counts as a name of its own or as the end of a credential-style name
@@ -88,8 +93,13 @@ const LATE_KEYWORD = new RegExp(
     String.raw`(?![A-Za-z0-9_-])`,
   "gi",
 );
-// A secret-shaped run: base64url letters, digits, "-" and "_". Neither kind of slash is in the set.
-const LATE_RUN = /[A-Za-z0-9_-]{32,}/;
+// A secret-shaped run: base64 and base64url letters, digits, "+", "-", "_" and padding. Neither
+// kind of slash is in the set.
+const LATE_RUN = /[A-Za-z0-9_+-]{32,}={0,2}/;
+// The words that state what follows as the value.
+const STATES = /(?:[:=]|\b(?:is|was))\s*["'`]?$/i;
+// A line that is one run and nothing else, bar indentation, a list or quote mark and quotes.
+const ALONE = /^(\s*(?:[-*>]\s+)?["'`]?)([A-Za-z0-9+/_-]{32,}={0,2})(["'`]?\s*)$/;
 // How far after its keyword a run may start and still be the keyword's value.
 const LATE_REACH = 40;
 // What closes the keyword's clause: the end of a JSON string (a quote before ":", ",", "}" or
@@ -99,11 +109,27 @@ const CLAUSE_END = /"\s*[:,}\]]|[,;{}[\]]|\.(?:\s|$)/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BARE_HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
-/** Redacts the one secret-shaped run that follows a credential keyword in its clause. */
+const mixed = (value: string): boolean => /[A-Za-z]/.test(value) && /[0-9]/.test(value);
+
+/** The line with its run redacted, when it is only a run and may be a secret. */
+function redactAlone(line: string): string {
+  const [, lead, value, tail] = ALONE.exec(line) ?? [];
+  if (value === undefined || !mixed(value) || UUID.test(value)) return line;
+  // A slash makes it a path, unless the run also carries what only base64 does.
+  if (value.startsWith("/") || (value.includes("/") && !/[+=]/.test(value))) return line;
+  return `${lead}${REDACTED}${tail}`;
+}
+
+/** Redacts the one secret-shaped run that follows a credential keyword in its clause, or that stands alone under one. */
 function redactLateRuns(text: string): string {
+  let above = "";
   return text
     .split("\n")
-    .map((line) => {
+    .map((original) => {
+      LATE_KEYWORD.lastIndex = 0;
+      const labelled = LATE_KEYWORD.test(above);
+      if (original.trim() !== "") above = original;
+      const line = labelled ? redactAlone(original) : original;
       let out = "";
       let from = 0;
       LATE_KEYWORD.lastIndex = 0;
@@ -117,8 +143,8 @@ function redactLateRuns(text: string): string {
         if (!run || run.index > LATE_REACH) continue;
         const value = run[0];
         const before = run.index > 0 ? clause[run.index - 1] : "";
-        if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) continue;
-        if (before === "/" || before === "\\" || UUID.test(value) || BARE_HEX.test(value)) continue;
+        if (!mixed(value) || before === "/" || before === "\\" || UUID.test(value)) continue;
+        if (BARE_HEX.test(value) && !STATES.test(clause.slice(0, run.index))) continue;
         const at = after + run.index;
         out += line.slice(from, at) + REDACTED;
         from = at + value.length;

@@ -141,6 +141,14 @@ test("secret-looking runs are redacted by shape; git ids and prose are not", () 
     [`the next token for the job is ${sha}`, `the next token for the job is ${sha}`],
     [`the token was issued yesterday\nand the job is ${sha}`, `the token was issued yesterday\nand the job is ${sha}`],
     [`monkey ${sha} and a long run after it ${"Ab3".repeat(12)}`, `monkey ${sha} and a long run after it ${"Ab3".repeat(12)}`],
+    // Bare hex beside a keyword goes when the words state it as the value; base64 goes whole.
+    [`the token for the job is ${sha}`, "the token for the job is [redacted]"],
+    [`the token is ${"Ab3+".repeat(10)}==`, "the token is [redacted]"],
+    // Alone on the line under its label, blank lines aside; a lone commit id with none stays.
+    [`Here is your API token (copy it now):\n\n  ${sha}`, "Here is your API token (copy it now):\n\n  [redacted]"],
+    [`Authorization value below\r\n${"Ab3/+x".repeat(8)}\r`, "Authorization value below\r\n[redacted]\r"],
+    [`the key file\nsrc/components/settings/runtime/Upgrade2`, `the key file\nsrc/components/settings/runtime/Upgrade2`],
+    [`HEAD is now\n${sha}`, `HEAD is now\n${sha}`],
   ];
   const r = new Redactor([]);
   for (const [input, want] of rows) assert.equal(r.text(input), want, input);
