@@ -273,12 +273,12 @@ pub trait ChatPort: Send + Sync {
     /// The chat's reply-length level, as the model picker reads it.
     fn verbosity_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     fn verbosity_set(&self, a: VerbositySetArgs) -> BoxFut<'_, PortResult<Value>>;
-    /// A picture chat's count of pictures per message, and the picture its next round starts
-    /// from ("Edit this") or a new round like one picture ("More like this"), answered as the
-    /// local ops answer.
     /// The chat's Gather only switch, read and set as the local ops do.
     fn gather_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     fn gather_set(&self, a: GatherSetArgs) -> BoxFut<'_, PortResult<Value>>;
+    /// A picture chat's count of pictures per message, and the picture its next round starts
+    /// from ("Edit this") or a new round like one picture ("More like this"), answered as the
+    /// local ops answer.
     fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     fn picture_count_set(&self, a: PictureCountSetArgs) -> BoxFut<'_, PortResult<Value>>;
     fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>>;

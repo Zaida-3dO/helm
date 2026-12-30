@@ -1127,9 +1127,10 @@ pub enum Op {
     /// The chat's reply-length level, as the model picker shows it. A read.
     VerbosityGet(ChatIdArgs),
     VerbositySet(VerbositySetArgs),
-    /// A picture chat's count of pictures per message. A read.
+    /// Gather only for the chat. Reading it is a read; switching it changes the chat there.
     GatherGet(ChatIdArgs),
     GatherSet(GatherSetArgs),
+    /// A picture chat's count of pictures per message. A read.
     PictureCountGet(ChatIdArgs),
     PictureCountSet(PictureCountSetArgs),
     /// "Edit this": the picture the chat's next round starts from.
