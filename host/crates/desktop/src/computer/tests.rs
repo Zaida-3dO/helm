@@ -11,6 +11,9 @@ struct Fake {
     busy: bool,
     secret: bool,
     did: Mutex<Vec<String>>,
+    /// What the focused field holds; typing writes `arrives` there in place of the text.
+    field: Mutex<Option<String>>,
+    arrives: Option<&'static str>,
 }
 
 impl Fake {
@@ -84,7 +87,16 @@ impl Pc for Fake {
     fn scroll(&self, x: i32, y: i32, lines: i32) -> bool {
         self.note(format!("scroll {x},{y} {lines}"))
     }
+    fn field(&self) -> Option<Field> {
+        lock(&self.field).clone().map(|text| Field {
+            at: Rect::default(),
+            text,
+        })
+    }
     fn type_text(&self, text: &str) -> bool {
+        if let Some(field) = lock(&self.field).as_mut() {
+            field.push_str(self.arrives.unwrap_or(text));
+        }
         self.note(format!("type {text}"))
     }
     fn press(&self, keys: &[Key]) -> bool {
@@ -279,6 +291,48 @@ fn the_person_and_their_passwords_come_first() {
         let err = act(&pc, &Looks::default(), "c", &a, Duration::ZERO).unwrap_err();
         assert!(err.contains(why), "{err}");
         assert!(lock(&pc.did).is_empty());
+    }
+}
+
+#[test]
+fn a_chat_is_told_when_the_field_does_not_read_back_what_it_typed() {
+    for (arrives, warned) in [(None, false), (Some("typed    aaat "), true)] {
+        let pc = Fake {
+            windows: Mutex::new(vec![win(1, "notepad", 0)]),
+            field: Mutex::new(Some("typed by a chat \r".into())),
+            arrives,
+            ..Default::default()
+        };
+        let a: Args = serde_json::from_value(
+            json!({"action": "type", "window": "1", "text": "typed by a chat "}),
+        )
+        .unwrap();
+        let out = act(&pc, &Looks::default(), "c", &a, Duration::ZERO).unwrap();
+        assert_eq!(out["warning"].is_string(), warned, "{out}");
+        if warned {
+            assert!(out["warning"].as_str().unwrap().contains("aaat"));
+        }
+    }
+    let field = |y, text: &str| Field {
+        at: Rect {
+            y,
+            ..Default::default()
+        },
+        text: text.into(),
+    };
+    for (was, now, text, warned) in [
+        ((0, ""), (0, "a\rb\r"), "a\nb\n", false),
+        ((0, "old"), (0, "old"), "new", true),
+        // Already there once: it has to be there twice now.
+        ((0, "hi "), (0, "hi ho"), "hi", true),
+        // Typed over a selection that held the same.
+        ((0, "same"), (0, "same"), "same", false),
+        // Enter sent it, or Tab went to the next field.
+        ((0, ""), (0, ""), "send\n", false),
+        ((0, ""), (40, "other"), "name\t", false),
+    ] {
+        let got = misread(Some(&field(was.0, was.1)), Some(&field(now.0, now.1)), text);
+        assert_eq!(got.is_some(), warned, "{text:?}: {got:?}");
     }
 }
 

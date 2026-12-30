@@ -10,6 +10,8 @@ pub mod computer;
 #[cfg(windows)]
 mod note;
 pub mod point;
+#[cfg(any(windows, test))]
+mod typing;
 #[cfg(windows)]
 mod win;
 
@@ -59,6 +61,14 @@ pub struct Control {
     pub rect: Rect,
 }
 
+/// The text field with the keyboard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Where it is, to tell it from the next one along.
+    pub at: Rect,
+    pub text: String,
+}
+
 /// One key of a shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Key {
@@ -90,6 +100,8 @@ pub trait Pc: Send + Sync {
     fn in_front(&self, id: isize) -> bool;
     /// Whether the keyboard is in a password field.
     fn typing_a_secret(&self) -> bool;
+    /// What the field with the keyboard holds, where the program says.
+    fn field(&self) -> Option<Field>;
     fn click(&self, x: i32, y: i32, right: bool, times: u32) -> bool;
     fn scroll(&self, x: i32, y: i32, lines: i32) -> bool;
     fn type_text(&self, text: &str) -> bool;
@@ -146,6 +158,9 @@ impl Pc for ThisPc {
     }
     fn typing_a_secret(&self) -> bool {
         win::typing_a_secret()
+    }
+    fn field(&self) -> Option<Field> {
+        win::field()
     }
     fn click(&self, x: i32, y: i32, right: bool, times: u32) -> bool {
         win::click(x, y, right, times)

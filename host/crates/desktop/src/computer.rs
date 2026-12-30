@@ -15,7 +15,7 @@
 //! A picture comes back as a file to read, so any model that sees pictures can look at it, and
 //! the controls come as text for one that does not.
 
-use crate::{lock, this_pc, Control, Key, Pc, Rect, WindowInfo};
+use crate::{lock, this_pc, Control, Field, Key, Pc, Rect, WindowInfo};
 use base64::Engine as _;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use helm_ipc::{ApiError, OpCtx, OpRegistry, Services};
@@ -327,6 +327,42 @@ fn quiet(pc: &dyn Pc, wait: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// What to tell the chat when the field typed into does not read back the text.
+fn misread(before: Option<&Field>, after: Option<&Field>, text: &str) -> Option<String> {
+    // Programs keep line ends and spaces in their own ways.
+    let plain = |s: &str| {
+        s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\u{a0}', " ")
+    };
+    let (before, after) = (before?, after?);
+    // Enter and Tab may have gone on to another field.
+    if text.contains(['\n', '\t']) && before.at != after.at {
+        return None;
+    }
+    let (was, now, typed) = (plain(&before.text), plain(&after.text), plain(text));
+    let wanted = typed.trim_end_matches('\n');
+    let arrived = wanted.is_empty()
+        || now.matches(wanted).count() > was.matches(wanted).count()
+        || now.trim_end_matches('\n') == wanted
+        // Enter sent it off and left the field empty.
+        || (typed.contains('\n') && now.trim().is_empty());
+    if arrived {
+        return None;
+    }
+    let same = was
+        .chars()
+        .zip(now.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let there: String = now
+        .chars()
+        .skip(same.saturating_sub(20))
+        .take((wanted.chars().count() + 60).min(300))
+        .collect();
+    Some(format!("The field does not read back what was typed, so check it before going on. Where it changed, it holds: {there:?}"))
+}
+
 /// Only one chat has the mouse and keyboard at a time.
 static HANDS: Mutex<()> = Mutex::new(());
 
@@ -402,6 +438,8 @@ fn act(pc: &dyn Pc, looks: &Looks, chat: &str, a: &Args, wait: Duration) -> Resu
             return Err("Something else covers that spot now. Look again.".into());
         }
     }
+    // The field before and after typing, to check what arrived.
+    let mut before = None;
     let done = match a.action.as_str() {
         "show" => true,
         "click" => {
@@ -431,6 +469,7 @@ fn act(pc: &dyn Pc, looks: &Looks, chat: &str, a: &Args, wait: Duration) -> Resu
                     "Another window came to the front, so nothing was typed. Look again.".into(),
                 );
             }
+            before = pc.field();
             pc.type_text(text)
         }
     };
@@ -438,12 +477,21 @@ fn act(pc: &dyn Pc, looks: &Looks, chat: &str, a: &Args, wait: Duration) -> Resu
         return Err("Windows did not take the input. The window may be running as administrator, or the screen is locked.".into());
     }
     std::thread::sleep(SETTLE);
+    let check = || misread(before.as_ref(), pc.field().as_ref(), text);
+    let wrong = before.is_some().then(check).flatten().and_then(|_| {
+        // A slow program may still be writing.
+        std::thread::sleep(SETTLE);
+        check()
+    });
     // What it did is best seen: the same window, or what took its place.
     let after = pc.window(w.id).filter(|w| !w.minimised);
     let mut out = look(pc, looks, chat, after.as_ref())
         .unwrap_or_else(|e| json!({"note": format!("It was done, but there is no picture: {e}")}));
     if after.is_none() {
         out["note"] = json!("It was done, and the window has closed. This is the whole screen.");
+    }
+    if let Some(wrong) = wrong {
+        out["warning"] = json!(wrong);
     }
     Ok(out)
 }
@@ -563,7 +611,8 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "additionalProperties": false
             }),
         )
-        .timeout_ms(60_000),
+        // Room for the longest text typed a key at a time.
+        .timeout_ms(150_000),
         computer,
     );
 }

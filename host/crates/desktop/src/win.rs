@@ -2,7 +2,8 @@
 //!
 //! Every coordinate here is a physical screen pixel (the app is per-monitor DPI aware).
 
-use crate::{Control, Key, Rect, WindowInfo};
+use crate::typing::{self, Layout, Stroke};
+use crate::{Control, Field, Key, Rect, WindowInfo};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows::core::{BOOL, PWSTR};
@@ -22,28 +23,33 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation2, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
-    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
-    UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SliderControlTypeId,
-    UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId,
-    UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID,
+    CUIAutomation8, IUIAutomation2, IUIAutomationTextPattern, IUIAutomationValuePattern,
+    TreeScope_Descendants, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_RadioButtonControlTypeId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TreeItemControlTypeId,
+    UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO,
+    GetKeyState, GetKeyboardLayout, GetLastInputInfo, MapVirtualKeyExW, SendInput, ToUnicodeEx,
+    VkKeyScanExW, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, LASTINPUTINFO, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_MENU,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
+    VK_LCONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetCursorPos,
-    SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, SW_RESTORE,
+    EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    PeekMessageW, SetCursorPos, SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT,
+    GA_ROOTOWNER, GUITHREADINFO, MSG, PM_NOREMOVE, SW_RESTORE,
 };
 
 fn hwnd(id: isize) -> HWND {
@@ -513,32 +519,186 @@ pub fn scroll(x: i32, y: i32, lines: i32) -> bool {
     unsafe { SetCursorPos(x, y) }.is_ok() && send(&[mouse(MOUSEEVENTF_WHEEL, -lines * NOTCH)])
 }
 
-pub fn type_text(text: &str) -> bool {
-    text.replace("\r\n", "\n").chars().all(|c| {
-        let sent = if c == '\n' {
-            const ENTER: u16 = 0x0d;
-            send(&[
-                key(ENTER, 0, KEYBD_EVENT_FLAGS(0)),
-                key(ENTER, 0, KEYEVENTF_KEYUP),
-            ])
-        } else {
-            let mut units = [0u16; 2];
-            let inputs: Vec<INPUT> = c
-                .encode_utf16(&mut units)
-                .iter()
-                .flat_map(|u| {
-                    [
-                        key(0, *u, KEYEVENTF_UNICODE),
-                        key(0, *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-                    ]
-                })
-                .collect();
-            send(&inputs)
+/// Whether Caps Lock is on, as the thread typed into sees it. A thread of Helm's own only knows
+/// after it has joined that one's input.
+fn caps_on(thread: u32) -> bool {
+    unsafe {
+        let me = GetCurrentThreadId();
+        // Joining needs a message queue, which asking for a message makes.
+        let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+        let joined = thread != me && AttachThreadInput(me, thread, true).as_bool();
+        let on = GetKeyState(i32::from(VK_CAPITAL.0)) & 1 != 0;
+        if joined {
+            let _ = AttachThreadInput(me, thread, false);
+        }
+        on
+    }
+}
+
+/// The keyboard layout of the program in front.
+struct Keyboard {
+    layout: HKL,
+    caps: bool,
+}
+
+impl Keyboard {
+    fn in_front() -> Self {
+        unsafe {
+            let mut thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            // The field with the keyboard may be on another thread than its window.
+            let mut at = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if GetGUIThreadInfo(thread, &mut at).is_ok() && !at.hwndFocus.is_invalid() {
+                thread = GetWindowThreadProcessId(at.hwndFocus, None);
+            }
+            let mut layout = GetKeyboardLayout(thread);
+            if layout.is_invalid() {
+                // A console window does not say: the one Helm's own thread has is the best guess.
+                layout = GetKeyboardLayout(0);
+            }
+            Keyboard {
+                layout,
+                caps: caps_on(thread),
+            }
+        }
+    }
+
+    fn scan_code(&self, vk: u16) -> u16 {
+        unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC, Some(self.layout)) as u16 }
+    }
+}
+
+impl Layout for Keyboard {
+    fn scan(&self, unit: u16) -> Option<(u8, u8)> {
+        // Chinese, Japanese and Korean keys go through an input method, which would compose them
+        // into other words.
+        if matches!(self.layout.0 as usize & 0x3ff, 0x04 | 0x11 | 0x12) {
+            return None;
+        }
+        let found = unsafe { VkKeyScanExW(unit, self.layout) };
+        (found != -1).then(|| {
+            let [vk, mods] = found.to_le_bytes();
+            (vk, mods)
+        })
+    }
+
+    fn gives(&self, vk: u8, mods: u8) -> Option<u16> {
+        /// Ask without touching the dead key that may be waiting.
+        const LEAVE_STATE: u32 = 4;
+        let mut state = [0u8; 256];
+        for (held, key) in [
+            (typing::SHIFT, VK_SHIFT),
+            (typing::CTRL, VK_CONTROL),
+            (typing::ALT, VK_MENU),
+        ] {
+            if mods & held != 0 {
+                state[usize::from(key.0)] = 0x80;
+            }
+        }
+        state[usize::from(VK_CAPITAL.0)] = u8::from(self.caps);
+        let scan = self.scan_code(u16::from(vk));
+        let mut out = [0u16; 8];
+        let n = unsafe {
+            ToUnicodeEx(
+                u32::from(vk),
+                u32::from(scan),
+                &state,
+                &mut out,
+                LEAVE_STATE,
+                Some(self.layout),
+            )
         };
-        // Some programs drop keys that arrive faster than any keyboard sends them.
-        std::thread::sleep(std::time::Duration::from_millis(4));
+        (n == 1).then_some(out[0])
+    }
+}
+
+pub fn type_text(text: &str) -> bool {
+    let keyboard = Keyboard::in_front();
+    let press = |vk: u16, up: bool| {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if vk == VK_RMENU.0 {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        key(vk, keyboard.scan_code(vk), flags)
+    };
+    typing::plan(text, &keyboard).into_iter().all(|stroke| {
+        // Some programs drop keys that arrive faster than any keyboard sends them, and one that
+        // reads a packet late needs longer still.
+        let (inputs, gap): (Vec<INPUT>, u64) = match stroke {
+            Stroke::Key { vk, mods } => {
+                let mut held = Vec::new();
+                if mods & typing::SHIFT != 0 {
+                    held.push(VK_SHIFT.0);
+                }
+                if mods & typing::ALT_GR == typing::ALT_GR {
+                    held.extend([VK_LCONTROL.0, VK_RMENU.0]);
+                }
+                let down = held.iter().copied().chain([u16::from(vk)]);
+                let up = down.clone().rev();
+                let inputs = down
+                    .map(|vk| press(vk, false))
+                    .chain(up.map(|vk| press(vk, true)))
+                    .collect();
+                (inputs, 8)
+            }
+            Stroke::Packet(units) => {
+                let inputs = units
+                    .iter()
+                    .flat_map(|u| {
+                        [
+                            key(0, *u, KEYEVENTF_UNICODE),
+                            key(0, *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                        ]
+                    })
+                    .collect();
+                (inputs, 30)
+            }
+        };
+        let sent = send(&inputs);
+        std::thread::sleep(std::time::Duration::from_millis(gap));
         sent
     })
+}
+
+/// The most of a field that is read back. A longer one is not read: what was typed may be past it.
+const MAX_FIELD: i32 = 200_000;
+
+fn read_field() -> windows::core::Result<Option<Field>> {
+    com();
+    unsafe {
+        let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let _ = ui.SetConnectionTimeout(1_000);
+        let _ = ui.SetTransactionTimeout(2_000);
+        let e = ui.GetFocusedElement()?;
+        #[allow(non_upper_case_globals)]
+        let writes = matches!(
+            e.CurrentControlType()?,
+            UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId
+        );
+        if !writes || e.CurrentIsPassword()?.as_bool() {
+            return Ok(None);
+        }
+        let text = match e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+            Ok(p) => p.DocumentRange()?.GetText(MAX_FIELD)?,
+            Err(_) => e
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)?
+                .CurrentValue()?,
+        };
+        Ok((text.len() < MAX_FIELD as usize).then(|| Field {
+            at: rect(e.CurrentBoundingRectangle().unwrap_or_default()),
+            text: text.to_string(),
+        }))
+    }
+}
+
+/// The text field with the keyboard, where the program says what it holds.
+pub fn field() -> Option<Field> {
+    read_field().ok().flatten()
 }
 
 pub fn press(keys: &[Key]) -> bool {
