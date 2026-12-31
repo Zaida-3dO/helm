@@ -26,6 +26,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_summary", Data),
     ("chat_finished_sweep", Data),
     ("chat_finished_sweep_start", Data),
+    ("chat_build_sweep", Data),
+    ("chat_build_sweep_start", Data),
     ("messages", Data),
     ("submissions", Data),
     ("runs", Data),
@@ -43,6 +45,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("restart_continuations", Data),
     ("submission_context", Data),
     ("submission_meta", Data),
+    ("submission_sender", Data),
     ("unread_marks", Data),
     ("chat_activity", Data),
     // A turn start held for capacity, changed only through the queue's own ops and tools.
@@ -221,6 +224,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("mirror_cursor", Data),
     // Staged images and files waiting to cross to a chat another device runs.
     ("mirror_attachments", Data),
+    // Which PC a chat was last typed on, so what it opens opens there.
+    ("device_typed_on", Data),
     // This install's own device id and name; written by Helm and the user's rename alone.
     ("device_self", Tool),
     // Sealed pages: pins are made through app_pin_page; a page's saved state is its own.

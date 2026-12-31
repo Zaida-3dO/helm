@@ -800,6 +800,7 @@ mod host_tool_tests {
         // A new tool, or one leaking past its condition, fails here.
         let base = [
             "app_this_chat",
+            "app_palettes",
             "app_list_chats",
             "app_read_chat",
             "app_open_chat",
@@ -1130,8 +1131,9 @@ mod surface_tests {
             // core, found on demand under library, its eight members aliases.
             // 500 characters more for app_roll_over, listed so that a chat sees it can do it itself.
             // One more listed by name since the two rating tools no longer sit behind one.
-            ("default", LaunchKeys::default(), 12_500, 58),
-            ("everything on", everything_on(), 13_500, 70),
+            // One more for app_palettes: never core, read by the phone app.
+            ("default", LaunchKeys::default(), 12_500, 59),
+            ("everything on", everything_on(), 13_500, 71),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();
