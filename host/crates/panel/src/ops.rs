@@ -10,7 +10,7 @@
 //! | `file_reveal` | maintenance | `{path}` → `null`: Explorer with the item selected |
 //! | `image_file_reveal` / `image_file_open` | blocking | `{chatId, galleryId, index}` (a picture an agent showed) or `{chatId, attachmentId}` (a picture the user sent) → `null`: Explorer with the picture's file selected / the PC's default picture app. The host finds the file from what it stored, never from a path the caller names; a shown picture with no remembered file answers `no_file` |
 //! | `chat_folder` | blocking | `{chatId}` → `{path \| null}`: the chat's project folder |
-//! | `path_resolve` | blocking | `{chatId?, path, hints?}` → `{path, kind: "file" \| "dir"}`: a path written in a reply; `hints` are the absolute folders named in the same message; a bare name is tried under them, then among the files the chat lately wrote, then in the chat's folder |
+//! | `path_resolve` | blocking | `{chatId?, path, hints?}` → `{path, kind: "file" \| "dir"}` or `{kind: "choice", paths}`: a path written in a reply; `hints` are the absolute paths named in the same message; a relative path is tried in the chat's folder, then where the chat has been (see `resolve`) |
 //! | `quick_open` | heavy | `{chatId?, query, reload?}` → `{mode: "path" \| "files", items, partial}` |
 //! | `changes` | heavy | `{chatId}` → `{repoTop, branch, records, truncated}` |
 //! | `diff` | heavy | `{chatId, path, side: "head" \| "staged" \| "unstaged", from?}` → `{patch, fullContext, truncated}` |
@@ -337,8 +337,8 @@ struct ResolveArgs {
     #[serde(default)]
     chat_id: Option<String>,
     path: String,
-    /// The absolute folders named in the same message: a bare name is looked for under each, in
-    /// order, before the chat's own folder. Each passes the same gate as any written path.
+    /// The absolute paths named in the same message: where a relative path the chat's own folder
+    /// does not hold is looked for first. Each passes the same gate as any written path.
     #[serde(default)]
     hints: Vec<String>,
 }
@@ -346,12 +346,12 @@ struct ResolveArgs {
 /// How many hint folders one `path_resolve` call may name.
 const HINT_LIMIT: usize = 8;
 
-/// The files the chat lately wrote, newest first. A read that fails only costs this lookup.
-fn recent_files(ctx: &OpCtx, chat_id: Option<&str>) -> Vec<String> {
+/// The paths the chat has named or used, newest first. A read that fails only costs this lookup.
+fn chat_paths(ctx: &OpCtx, chat_id: Option<&str>) -> Vec<String> {
     let (Some(id), Ok(db)) = (chat_id, ctx.services.need::<Database>()) else {
         return Vec::new();
     };
-    db.snapshot(|tx| turns::recent_files(tx, id))
+    db.snapshot(|tx| turns::chat_paths(tx, id))
         .unwrap_or_default()
 }
 
@@ -370,11 +370,15 @@ fn path_resolve(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         home.as_deref(),
         folder.as_deref(),
         &a.hints,
-        || recent_files(ctx, a.chat_id.as_deref()),
+        || chat_paths(ctx, a.chat_id.as_deref()),
         &private_roots(ctx),
     ) {
         Ok(resolve::Resolved::File(p)) => Ok(json!({"path": p.to_string_lossy(), "kind": "file"})),
         Ok(resolve::Resolved::Dir(p)) => Ok(json!({"path": p.to_string_lossy(), "kind": "dir"})),
+        Ok(resolve::Resolved::Choice(paths)) => {
+            let paths: Vec<_> = paths.iter().map(|p| p.to_string_lossy()).collect();
+            Ok(json!({"kind": "choice", "paths": paths}))
+        }
         Err(m) if m.starts_with("Not found") => Err(ApiError::new("not_found", m)),
         Err(m) => Err(refused(m)),
     }

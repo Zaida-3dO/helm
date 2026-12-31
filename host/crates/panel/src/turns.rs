@@ -139,45 +139,141 @@ fn load_rows(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<Row>> 
     Ok(rows)
 }
 
-/// How many of a chat's latest writing calls are looked through for a file by name.
-const RECENT_CALLS: usize = 400;
+/// How many of a chat's latest messages and tool calls are read for the paths in them.
+const PATH_ROWS: usize = 800;
+/// The most paths a lookup is handed.
+const MAX_PATHS: usize = 300;
 
-/// The files a chat's edit tools and shell commands lately changed, newest first, as written.
-pub fn recent_files(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<String>> {
+/// The absolute paths a chat has been near, newest first: those written in its messages, those its
+/// tools were given (files read and written, commands run) and the files its commands changed.
+pub fn chat_paths(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<String>> {
     // A Bash call's changes are logged beside it, under `s:` where the call itself is `t:`.
     let mut st = tx.prepare(
-        "SELECT e.raw FROM messages m JOIN entries e ON e.chat_id = m.chat_id AND e.entry_id =
-           CASE WHEN m.tool_name = 'Bash' THEN 's:' || substr(m.entry_id, 3) ELSE m.entry_id END
-         WHERE m.chat_id = ?1 AND m.active = 1 AND m.status = 'complete'
-           AND m.tool_name IN ('Edit', 'MultiEdit', 'Write', 'Bash')
+        "SELECT m.tool_name IS NOT NULL, m.text, e.raw, s.raw FROM messages m
+         LEFT JOIN entries e ON e.chat_id = m.chat_id AND e.entry_id = m.entry_id
+           AND m.tool_name IS NOT NULL
+         LEFT JOIN entries s ON s.chat_id = m.chat_id AND m.tool_name = 'Bash'
+           AND s.entry_id = 's:' || substr(m.entry_id, 3)
+         WHERE m.chat_id = ?1 AND m.active = 1
+           AND (m.tool_name IS NOT NULL OR m.role IN ('user', 'assistant'))
          ORDER BY m.sequence DESC, m.id DESC LIMIT ?2",
     )?;
-    let raws = st.query_map(params![chat_id, RECENT_CALLS as i64], |r| {
-        r.get::<_, Option<String>>(0)
-    })?;
-    let mut out = Vec::new();
-    for raw in raws {
-        let Some(raw) = raw?.and_then(|r| serde_json::from_str::<Value>(&r).ok()) else {
-            continue;
-        };
-        if raw.get("isError").and_then(Value::as_bool) == Some(true) {
+    let mut rows = st.query(params![chat_id, PATH_ROWS as i64])?;
+    let mut out = Paths::default();
+    while let Some(r) = rows.next()? {
+        if !r.get::<_, bool>(0)? {
+            out.scan(&r.get::<_, String>(1)?);
             continue;
         }
-        if let Some(paths) = raw.get("paths").and_then(Value::as_array) {
-            out.extend(paths.iter().filter_map(Value::as_str).map(str::to_owned));
-        } else if let Some(args) = raw
-            .get("args")
-            .and_then(Value::as_str)
-            .and_then(|a| serde_json::from_str::<Value>(a).ok())
-        {
-            out.extend(
-                args.get("file_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            );
+        for column in [2, 3] {
+            let raw = r.get::<_, Option<String>>(column)?;
+            let Some(raw) = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok()) else {
+                continue;
+            };
+            if raw.get("isError").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            for p in raw
+                .get("paths")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                out.add(p.as_str().unwrap_or_default());
+            }
+            let args = raw
+                .get("args")
+                .and_then(Value::as_str)
+                .and_then(|a| serde_json::from_str::<Value>(a).ok());
+            for (key, value) in args
+                .as_ref()
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                let Some(value) = value.as_str() else {
+                    continue;
+                };
+                match key.as_str() {
+                    "file_path" | "path" | "notebook_path" => out.add(value),
+                    "command" => out.scan(value),
+                    _ => {}
+                }
+            }
+        }
+        if out.list.len() >= MAX_PATHS {
+            break;
         }
     }
-    Ok(out)
+    out.list.truncate(MAX_PATHS);
+    Ok(out.list)
+}
+
+/// Paths in the order first met, each once whatever its case.
+#[derive(Default)]
+struct Paths {
+    seen: std::collections::HashSet<String>,
+    list: Vec<String>,
+}
+
+impl Paths {
+    /// Keeps `p` when it is absolute: a drive, a `~` or a Git Bash `/c/` path.
+    fn add(&mut self, p: &str) {
+        let p = p.trim_end_matches(['/', '\\']);
+        if starts_path(p.as_bytes()) && self.seen.insert(p.to_lowercase()) {
+            self.list.push(p.to_owned());
+        }
+    }
+
+    /// The paths written inside `text`. One with spaces is kept whole and up to its first space,
+    /// since prose does not say which was meant; only the one that exists ever matters.
+    fn scan(&mut self, text: &str) {
+        let bytes = text.as_bytes();
+        let mut next = 0;
+        for (i, c) in text.char_indices() {
+            if i < next || !starts_path(&bytes[i..]) {
+                continue;
+            }
+            let before = text[..i].chars().next_back();
+            if before.is_some_and(|b| c != '~' && (b.is_alphanumeric() || "_:/\\".contains(b))) {
+                continue;
+            }
+            let rest = &text[i..];
+            let end = rest
+                .find(|c: char| c.is_control() || "<>\"|?*`;,()[]{}!".contains(c))
+                .unwrap_or(rest.len());
+            let run = &rest[..end];
+            let cut = run.split_whitespace().next().unwrap_or_default();
+            // A later path on the same line starts its own reading.
+            next = i + cut.len().max(1);
+            for p in [run.trim_end(), cut] {
+                // Sentence punctuation and a `:12` or `:3-9` line suffix are not the path's.
+                let p = p.trim_end_matches(['.', ':', '\'']);
+                let p = match p.rsplit_once(':') {
+                    Some((head, n))
+                        if head.len() > 1 && n.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+                    {
+                        head
+                    }
+                    _ => p,
+                };
+                if p.len() > 3 && p.len() <= 1024 {
+                    self.add(p);
+                }
+            }
+        }
+    }
+}
+
+/// Whether these bytes open an absolute path: `X:\`, `X:/`, `~/`, `~\` or `/x/`.
+fn starts_path(b: &[u8]) -> bool {
+    let sep = |c: u8| c == b'/' || c == b'\\';
+    match b {
+        [d, b':', s, ..] => d.is_ascii_alphabetic() && sep(*s),
+        [b'~', s, ..] => sep(*s),
+        [b'/', d, b'/', ..] => d.is_ascii_alphabetic(),
+        _ => false,
+    }
 }
 
 /// Splits rows into turns at each user message.
@@ -563,16 +659,37 @@ mod tests {
             .write(|tx| review_turns(tx, "c", &[end1, end2], false))
             .unwrap();
         // The same calls, newest first, are where a bare file name is looked for; a failed one is not.
-        let recent = db.write(|tx| recent_files(tx, "c")).unwrap();
+        let recent = db.write(|tx| chat_paths(tx, "c")).unwrap();
         assert_eq!(
             recent,
-            [
-                "c:\\x\\A.ts",
-                "C:/x/sed.txt",
-                "C:/x/new.md",
-                "C:/X/A.ts",
-                "C:/x/a.ts"
-            ]
+            ["c:\\x\\A.ts", "C:/x/sed.txt", "C:/x/new.md", "C:/X/A.ts"]
+        );
+        // Paths are read out of messages and commands too; an address is not one.
+        db.write(|tx| {
+            let said =
+                "In `C:/x/My Notes/a.md:3`, /c/x/tree and ~/out/b.md. Not https://a.example/c/y.";
+            tx.execute("UPDATE messages SET text = ?1 WHERE sequence = 7", [said])?;
+            row(
+                tx,
+                10,
+                "toolResult",
+                Some(("Bash", json!({"command": "cd /d/work/w1; ls"}), false)),
+            );
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        let named = db.write(|tx| chat_paths(tx, "c")).unwrap();
+        for want in [
+            "/d/work/w1",
+            "C:/x/My Notes/a.md",
+            "/c/x/tree",
+            "~/out/b.md",
+        ] {
+            assert!(named.iter().any(|p| p == want), "{want}: {named:?}");
+        }
+        assert!(
+            !named.iter().any(|p| p.starts_with("//") || p == "/c/y"),
+            "{named:?}"
         );
         let t1 = out.iter().find(|t| t.message_id == end1).unwrap();
         let by: HashMap<_, _> = t1

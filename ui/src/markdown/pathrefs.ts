@@ -68,6 +68,15 @@ function isUrlish(s: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^www\./i.test(s) || /@[^/\\]*:/.test(s) || /^[a-z][a-z0-9+.-]+:(?![\\/\d])/i.test(s);
 }
 
+/** A relative file with spaces in its name. A command line is told apart by how it starts: its
+ *  first word holds no separator, is lower-case or hyphenated, or a later word is a flag. */
+function spacedName(p: string): boolean {
+  if (!hasExtension(segmentsOf(p).pop() ?? '') || / -|[=&;$]/.test(p)) return false;
+  const first = p.split(/\s/)[0]!;
+  if (/[\\/]/.test(p)) return /[\\/]/.test(first);
+  return /^[A-Z][A-Za-z0-9]*$/.test(first) && /\.(md|pdf|docx?|xlsx?|pptx?|txt|csv|png|jpe?g)$/i.test(p);
+}
+
 /** The path written in inline code, if the whole token looks like one. */
 export function pathInCode(text: string): PathSuffix | null {
   const t = text.trim();
@@ -76,8 +85,9 @@ export function pathInCode(text: string): PathSuffix | null {
   const p = s.path;
   if (INVALID.test(p)) return null;
   const drive = /^[a-z]:[\\/]/i.test(p);
-  // Spaces only in an unmistakable absolute path (`C:\Program Files\…`, `~/My Notes/…`).
-  if (/\s/.test(p) && !drive && !/^~[\\/]/.test(p)) return null;
+  // Spaces only in an unmistakable absolute path (`C:\Program Files\…`, `~/My Notes/…`) or a file
+  // name that does not read as a command (`Trips/Winter plan.md`, `Who is who.md`).
+  if (/\s/.test(p) && !drive && !/^~[\\/]/.test(p) && !spacedName(p)) return null;
   const segs = segmentsOf(p);
   if (segs.length === 0 || allNumeric(segs)) return null;
   if (drive || /^~([\\/]|$)/.test(p) || /^\.\.?[\\/]/.test(p)) return p.length > 3 || /^~/.test(p) ? s : null;
@@ -85,7 +95,7 @@ export function pathInCode(text: string): PathSuffix | null {
   if (/^[\\/]/.test(p)) return /^[\\/][a-z][\\/]./i.test(p) ? s : null;
   if (/[\\/]/.test(p)) return /[a-z]/i.test(p) ? s : null;
   // A bare `name.ext` with a recognised extension, but never a version or a number.
-  if (hasExtension(p) && !/^[\d.]+$/.test(p) && /^[\w.@+-]+$/.test(p)) return s;
+  if (hasExtension(p) && !/^[\d.]+$/.test(p) && /^[\w.@+ -]+$/.test(p)) return s;
   return null;
 }
 

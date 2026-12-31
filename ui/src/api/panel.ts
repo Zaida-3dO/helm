@@ -87,10 +87,11 @@ export function panelOps(api: Api) {
     /** The picture in the PC's default picture app. */
     imageFileOpen: (target: ImageFileTarget) => api<null>('image_file_open', { ...target }),
     chatFolder: (chatId: string) => api<{ path: string | null }>('chat_folder', { chatId }),
-    /** A path written in a reply. `hints` are the absolute folders named in the same message: the
-     *  host looks for a bare name under each of them before the chat's own folder. */
+    /** A path written in a reply. `hints` are the absolute paths named in the same message, where a
+     *  relative path the chat's folder lacks is looked for first. Several matches come back as a
+     *  `choice`. */
     pathResolve: (path: string, chatId?: string | null, hints?: string[]) =>
-      api<{ path: string; kind: 'file' | 'dir' }>('path_resolve', { ...(chatId ? { chatId } : {}), path, ...(hints?.length ? { hints } : {}) }),
+      api<{ path: string; kind: 'file' | 'dir' } | { kind: 'choice'; paths: string[] }>('path_resolve', { ...(chatId ? { chatId } : {}), path, ...(hints?.length ? { hints } : {}) }),
     quickOpen: (query: string, chatId?: string | null, reload = false) =>
       api<QuickResult>('quick_open', { ...(chatId ? { chatId } : {}), query, ...(reload ? { reload } : {}) }),
     changes: (chatId: string) => api<ChangesView>('changes', { chatId }),

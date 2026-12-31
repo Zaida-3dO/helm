@@ -90,6 +90,13 @@ async fn open_panel(ctx: ToolCtx, a: Value) -> ToolResult {
                     json!({"chatId": ctx.caller_chat_id, "path": path}),
                 )
                 .await?;
+            if let Some(paths) = r["paths"].as_array() {
+                let paths: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+                return Err(ToolError::refused(format!(
+                    "Several files have that name. Give one in full: {}",
+                    paths.join(", ")
+                )));
+            }
             let Some(abs) = r["path"].as_str() else {
                 return Err(ToolError::refused("That path could not be resolved."));
             };

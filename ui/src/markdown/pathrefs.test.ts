@@ -29,10 +29,12 @@ test('inline code: whole tokens that look like paths', () => {
     ['package.json', 'package.json'],
     ['app.ts:12', 'app.ts'],
     ['Dockerfile', 'Dockerfile'],
+    ['Trips/Winter plan.md:4', 'Trips/Winter plan.md'],
+    ['Who is who.md', 'Who is who.md'],
   ] as const) {
     assert.equal(pathInCode(code)?.path, path, code);
   }
-  for (const code of ['/api/health', '/admin/products/x', 'npm test', 'const x = 1', 'https://a.example/b.ts', 'www.x.com/a.js', '1.2.3', '2026/10/17', '1/2', 'foo', 'a|b.ts', 'C:', 'repo@main:src/a.ts', 'mailto:a@b.co', 'x\ny/z.ts']) {
+  for (const code of ['/api/health', '/admin/products/x', 'npm test', 'const x = 1', 'https://a.example/b.ts', 'www.x.com/a.js', '1.2.3', '2026/10/17', '1/2', 'foo', 'a|b.ts', 'C:', 'repo@main:src/a.ts', 'mailto:a@b.co', 'x\ny/z.ts', 'cat src/a.ts', 'node scripts/build.mjs', 'Get-Content notes.txt', 'Copy-Item a/b.txt c.txt', 'git diff -- a.ts']) {
     assert.equal(pathInCode(code), null, code);
   }
 });

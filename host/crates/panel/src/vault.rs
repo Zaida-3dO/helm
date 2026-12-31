@@ -552,7 +552,7 @@ pub fn open_url(_url: &str) -> std::io::Result<()> {
 pub fn instructions(vaults: &[VaultInfo]) -> String {
     let mut s = String::from(
         "Helm shows your links in a side panel. When you mention a file, write its path in inline code, \
-         absolute where you can, with an optional line or range: `C:\\path\\to\\file.ts:42` or \
+         as the full path unless it is in the chat's folder, with an optional line or range: `C:\\path\\to\\file.ts:42` or \
          `src/app.ts:10-20`.",
     );
     if !vaults.is_empty() {

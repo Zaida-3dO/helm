@@ -130,11 +130,10 @@ function scanFolders(text: string): string[] {
   return out;
 }
 
-/** A written path is a bare name — one word, no separator, no `~` and no drive — when the host
- *  looks for it under the folders the message names. A path that spells out its own place never
- *  needs them, so only a bare name's link carries them. */
-function isBareName(href: string): boolean {
-  return !href.includes('/') && !href.includes('\\') && !href.startsWith('~') && !/^[A-Za-z]:/.test(href);
+/** A relative path (no drive, no `~`, no root) is one the host may have to search for, so its link
+ *  carries the paths the message names. */
+function isRelative(href: string): boolean {
+  return !/^([\\/~]|[A-Za-z]:)/.test(href);
 }
 
 /** A boundary before a prose path: start of text, whitespace or an opening bracket or quote. */
@@ -165,7 +164,7 @@ const pathref: TokenizerAndRendererExtension = {
   },
   renderer(token) {
     const t = token as unknown as { lead: string; text: string };
-    // A prose path always spells out its place, so it never carries the message's folders.
+    // Prose paths carry no folders: the host reads the stored message for them anyway.
     return `${escapeHtml(t.lead)}${anchor({ kind: 'path', href: t.text }, escapeHtml(t.text), 'md-path')}`;
   },
 };
@@ -362,11 +361,14 @@ md.use({
     // Inline code that is a whole file path is also a `path` link.
     codespan(token: Tokens.Codespan) {
       const code = `<code>${escapeHtml(token.text)}</code>`;
-      if (!pathInCode(token.text)) return code;
-      const href = token.text.trim();
-      // Only a bare name is looked for under the folders the message names; a written path names
-      // its own place and the host never consults them for it.
-      return anchor({ kind: 'path', href, folders: isBareName(href) ? ctx.folders : undefined }, code, 'md-path');
+      // A path wrapped over two lines reads as one: Markdown turns the break into a space, which
+      // beside a separator is never part of the path.
+      const written = token.raw.includes('\n')
+        ? token.raw.replace(/^`+|`+$/g, '').replace(/([\\/])[ \t]*\r?\n[ \t>]*|[ \t]*\r?\n[ \t>]*(?=[\\/])/g, '$1')
+        : token.text;
+      const href = written.trim();
+      if (!pathInCode(href)) return code;
+      return anchor({ kind: 'path', href, folders: isRelative(href) ? ctx.folders : undefined }, code, 'md-path');
     },
 
     // Never an <img> with a remote or relative src: the app fetches nothing it was not asked to.

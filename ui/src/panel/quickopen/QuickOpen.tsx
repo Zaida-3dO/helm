@@ -10,7 +10,7 @@ import { panelOps } from '../../api/panel.ts';
 import { Button, Dialog, EmptyState, GroupHead, Item, ItemList, Tile, useBinding, useLayer } from '../../ui/index.ts';
 import { IconFileText, IconFolderOpen } from '../../ui/icons.tsx';
 import { ReloadIcon } from '../icons.tsx';
-import { onQuickOpenRequest } from '../links.ts';
+import { onQuickOpenRequest, type QuickOpenRequest } from '../links.ts';
 import { openInPanel, panelStore } from '../registry.ts';
 import { basename, displayPath, matchSegments, pathKey } from '../viewer/paths.ts';
 import { DoubleShift, useDoubleShift } from './doubleShift.ts';
@@ -20,7 +20,7 @@ const MAX_ROWS = 50;
 const DEBOUNCE_MS = 60;
 
 interface Row {
-  group: 'Open tabs' | 'Recent files' | 'In folder' | 'Project files';
+  group: 'Matches' | 'Open tabs' | 'Recent files' | 'In folder' | 'Project files';
   path: string;
   label: string;
   detail: string;
@@ -48,11 +48,11 @@ function Marked({ text, query, as }: { text: string; query: string; as: 'letters
   );
 }
 
-function openPath(path: string, chatId: string | null) {
+function openPath(path: string, chatId: string | null, at: { line?: number; endLine?: number; column?: number } = {}) {
   const p = displayPath(path);
   addRecent(p);
-  if (!openInPanel('file', pathKey(p), { path: p }, { intent: 'user', chatId })) {
-    panelStore.openModal(p, { chatId });
+  if (!openInPanel('file', pathKey(p), { path: p, ...at }, { intent: 'user', chatId })) {
+    panelStore.openModal(p, { ...at, chatId });
   }
 }
 
@@ -79,25 +79,26 @@ export function QuickOpen({ chatId }: { chatId: string | null }) {
       window.removeEventListener('mousedown', reset, true);
     };
   }, [doubleShift]);
-  // A path link that missed opens the dialog on its name. A new request is a new open, even while open.
-  const [preset, setPreset] = useState({ query: '', nonce: 0 });
+  // A clicked name that matched nothing, or several files, opens the dialog on it. A new request is
+  // a new open, even while open.
+  const [preset, setPreset] = useState<{ query: string; nonce: number; request: QuickOpenRequest }>({ query: '', nonce: 0, request: {} });
   useEffect(
     () =>
-      onQuickOpenRequest((query) => {
-        setPreset((p) => ({ query, nonce: p.nonce + 1 }));
+      onQuickOpenRequest((query, request) => {
+        setPreset((p) => ({ query, nonce: p.nonce + 1, request }));
         setOpen(true);
       }),
     [],
   );
   // Closing forgets the name, so Ctrl+P opens empty again.
   useEffect(() => {
-    if (!open) setPreset((p) => (p.query ? { query: '', nonce: p.nonce } : p));
+    if (!open) setPreset((p) => (p.query ? { query: '', nonce: p.nonce, request: {} } : p));
   }, [open]);
   if (!open || !panelStore.api) return null;
-  return <QuickOpenDialog key={preset.nonce} initialQuery={preset.query} chatId={chatId} onClose={() => setOpen(false)} />;
+  return <QuickOpenDialog key={preset.nonce} initialQuery={preset.query} request={preset.request} chatId={chatId} onClose={() => setOpen(false)} />;
 }
 
-function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | null; initialQuery: string; onClose: () => void }) {
+function QuickOpenDialog({ chatId, initialQuery, request, onClose }: { chatId: string | null; initialQuery: string; request: QuickOpenRequest; onClose: () => void }) {
   const ops = useMemo(() => panelOps(panelStore.api!), []);
   const [query, setQuery] = useState(initialQuery);
   const [remote, setRemote] = useState<{ q: string; items: QuickItem[]; mode: string; partial: boolean } | null>(null);
@@ -145,6 +146,11 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
       seen.add(k);
       out.push(r);
     };
+    // What the clicked name matched stands alone until the query is changed.
+    if (request.matches && query === initialQuery) {
+      for (const p of request.matches) push({ group: 'Matches', path: p, label: basename(p), detail: displayPath(p), kind: 'file' });
+      return out;
+    }
     const tabs = panelStore.model.displayed(chatId).filter((t) => t.kind === 'file');
     for (const t of tabs) {
       const p = (t.data as { current?: string; path: string }).current ?? (t.data as { path: string }).path;
@@ -167,7 +173,8 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
       }
     }
     return out;
-  }, [query, remote, chatId]);
+  }, [query, remote, chatId, request, initialQuery]);
+  const note = query === initialQuery ? request.note : undefined;
 
   useEffect(() => setSelected(0), [query]);
   const current = rows[Math.min(selected, rows.length - 1)];
@@ -180,7 +187,7 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
       return;
     }
     onClose();
-    openPath(row.path, chatId);
+    openPath(row.path, chatId, row.group === 'Matches' ? { line: request.line, endLine: request.endLine, column: request.column } : {});
   };
 
   const pathMode = looksLikePath(query);
@@ -237,8 +244,8 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
             <kbd className="qo-esc">esc</kbd>
           </div>
           <div className="qo-status">
-            {error ? (
-              <span className="qo-error">{error}</span>
+            {error || note ? (
+              <span className={error ? 'qo-error' : undefined}>{error ?? note}</span>
             ) : (
               <span>
                 {rows.length} results{remote?.partial ? ' · Showing part of this project' : ''}

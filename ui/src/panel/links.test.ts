@@ -57,7 +57,7 @@ test('malformed or relative file links are refused', () => {
   assert.equal(gateTarget(url('file:///C:/x#y')).action, 'refuse');
   assert.equal(gateTarget(url('file:///C:/%E0%A4%A')).action, 'refuse');
   assert.equal(gateTarget(url('file:///C:/a%00b')).action, 'refuse');
-  assert.deepEqual(gateTarget(url('src/a.ts')), { action: 'refuse', reason: REFUSED.relative });
+  assert.deepEqual(gateTarget(url('src/My%20notes.txt#L3')), { action: 'path', path: 'src/My notes.txt', line: 3 });
   assert.deepEqual(gateTarget(url('/rooted/a.ts')), { action: 'refuse', reason: REFUSED.relative });
   assert.deepEqual(gateTarget(url('file:///relative.txt')), { action: 'refuse', reason: REFUSED.relative });
   assert.equal(gateTarget(url('C:/a\u0007b')).action, 'refuse');
@@ -245,19 +245,26 @@ test('a written path the host cannot find opens Go to file on its name, with no 
   const notices: string[] = [];
   configureLinks({ notify: (m) => void notices.push(m) });
   const asked: string[] = [];
-  let answer: boolean | string | { notFound: true; message: string } = { notFound: true, message: 'Not found: src/income' };
+  let answer: boolean | string | { notFound: true; message: string } | { choose: string[] } = { notFound: true, message: 'Not found: src/income' };
   const off = registerLinkRoute('path', () => answer);
   const click = () => handleLink({ kind: 'path', href: 'src/old/income.ts:12' }, { chatId: null });
   // Nothing listening yet: the host's words are shown instead.
   assert.deepEqual(await click(), { ok: false, reason: 'Not found: src/income' });
   assert.deepEqual(notices, ['Not found: src/income']);
   notices.length = 0;
-  const unlisten = onQuickOpenRequest((q) => void asked.push(q));
+  const requests: unknown[] = [];
+  const unlisten = onQuickOpenRequest((q, r) => void (asked.push(q), requests.push(r)));
   assert.deepEqual(await click(), { ok: false, reason: 'Not found: src/income' });
   assert.deepEqual([asked, notices], [['income.ts'], []]);
   answer = 'That folder is not readable.';
   assert.deepEqual(await click(), { ok: false, reason: 'That folder is not readable.' });
   assert.deepEqual([asked.length, notices], [1, ['That folder is not readable.']]);
+  answer = { choose: ['C:/a/income.ts', 'C:/b/income.ts'] };
+  assert.deepEqual(await click(), { ok: true, action: 'path' });
+  assert.deepEqual(requests, [
+    { note: 'Not found: src/income' },
+    { matches: ['C:/a/income.ts', 'C:/b/income.ts'], line: 12, endLine: undefined, column: undefined },
+  ]);
   unlisten();
   off();
 });

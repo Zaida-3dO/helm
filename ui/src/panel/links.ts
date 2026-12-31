@@ -22,8 +22,8 @@ export type GateResult =
   | { action: 'external'; url: string }
   | { action: 'file'; path: string; line?: number; endLine?: number; column?: number }
   /** A path written in a reply that the host must resolve (`~`, chat-relative, Git Bash `/c/`).
-   *  `folders` are the absolute folders named in the same message: the host looks for a bare name
-   *  under each before the chat's own folder. */
+   *  `folders` are the absolute paths named in the same message: the host looks near them for a
+   *  relative path the chat's folder does not hold. */
   | { action: 'path'; path: string; line?: number; endLine?: number; column?: number; folders?: string[] }
   | { action: 'vault'; note: string; heading?: string; block?: string; vault?: string }
   | { action: 'anchor'; heading?: string; block?: string }
@@ -155,8 +155,12 @@ export function gateTarget(target: unknown): GateResult {
       return typeof r === 'string' ? refuse(r) : { action: 'file', ...r };
     }
     if (scheme) return refuse(REFUSED.scheme);
-    // A path with no scheme and no drive: relative (or rooted on the current drive).
-    return refuse(REFUSED.relative);
+    // A relative link to a file (`[report](data/report.txt)`) is a written path like any other.
+    if (/^[\\/]/.test(href) || href.includes('?')) return refuse(REFUSED.relative);
+    const { path: written, line, endLine } = splitPathSuffix(href);
+    const path = decodeStrict(written);
+    if (path === null || CONTROL.test(path) || isRemoteOrDevicePath(path) || driveForm(path) === 'relative') return refuse(REFUSED.malformed);
+    return { action: 'path', path, ...(line === undefined ? {} : { line }), ...(endLine === undefined ? {} : { endLine }) };
   }
 
   if (t.kind === 'chat') {
@@ -264,7 +268,12 @@ export interface PathMiss {
   notFound: true;
   message: string;
 }
-type PathRoute = (req: Extract<GateResult, { action: 'path' }>, ctx: LinkContext) => Promise<boolean | string | PathMiss> | boolean | string | PathMiss;
+/** What a path route answers when several files match: the user picks one. */
+export interface PathChoice {
+  choose: string[];
+}
+type PathAnswer = boolean | string | PathMiss | PathChoice;
+type PathRoute = (req: Extract<GateResult, { action: 'path' }>, ctx: LinkContext) => Promise<PathAnswer> | PathAnswer;
 type VaultRoute = (
   req: Extract<GateResult, { action: 'vault' | 'anchor' }>,
   ctx: LinkContext,
@@ -324,10 +333,22 @@ export function registerWebRoute<T>(match: (url: string) => T | null, open: (mat
   };
 }
 
-const quickOpenListeners = new Set<(query: string) => void>();
+/** What Go to file is opened with besides a name. */
+export interface QuickOpenRequest {
+  /** Why it opened: shown until the query is changed. */
+  note?: string;
+  /** The files a clicked name matched, listed alone until the query is changed. */
+  matches?: string[];
+  line?: number;
+  endLine?: number;
+  column?: number;
+}
+type QuickOpenListener = (query: string, request: QuickOpenRequest) => void;
+
+const quickOpenListeners = new Set<QuickOpenListener>();
 
 /** Quick-open listens here (while the panel is mounted); a path link that missed asks it to open on the name. */
-export function onQuickOpenRequest(listener: (query: string) => void): () => void {
+export function onQuickOpenRequest(listener: QuickOpenListener): () => void {
   quickOpenListeners.add(listener);
   return () => {
     quickOpenListeners.delete(listener);
@@ -335,8 +356,8 @@ export function onQuickOpenRequest(listener: (query: string) => void): () => voi
 }
 
 /** Asks Go to file to open with `query` filled in. False when nothing is listening. */
-export function requestQuickOpen(query: string): boolean {
-  for (const l of [...quickOpenListeners]) l(query);
+export function requestQuickOpen(query: string, request: QuickOpenRequest = {}): boolean {
+  for (const l of [...quickOpenListeners]) l(query, request);
   return quickOpenListeners.size > 0;
 }
 
@@ -381,8 +402,13 @@ export async function handleLink(target: LinkTarget, ctx: LinkContext, opts: { s
         const r = await route(gate, ctx);
         if (r === true) return { ok: true, action: 'path' };
         // A miss is not an error: the name is probably close, so Go to file offers the nearest files.
+        if (typeof r === 'object' && 'choose' in r) {
+          const { line, endLine, column } = gate;
+          if (requestQuickOpen(lastSegment(gate.path), { matches: r.choose, line, endLine, column })) return { ok: true, action: 'path' };
+          return fail(`Several files match: ${r.choose.join(', ')}`);
+        }
         if (typeof r === 'object') {
-          if (requestQuickOpen(lastSegment(gate.path))) return { ok: false, reason: r.message };
+          if (requestQuickOpen(lastSegment(gate.path), { note: r.message })) return { ok: false, reason: r.message };
           return fail(r.message);
         }
         return fail(typeof r === 'string' ? r : 'The file could not be opened.');

@@ -2144,19 +2144,31 @@ impl ChatPort for HostPort {
                     folder.clone()?;
                 }
             }
-            let out = self.op(a.local_op, args).await?;
+            let mut out = self.op(a.local_op, args).await.map_err(|e| {
+                // A miss lists the folders looked in, some outside what a watcher may see.
+                if a.local_op == "path_resolve" && e.code == code::NOT_FOUND {
+                    WireError::new(code::NOT_FOUND, "Not found.")
+                } else {
+                    e
+                }
+            })?;
             // A resolved path must still be inside the folder: the op knows `~` and drives,
             // a watcher does not get to look past the chat's own project.
             if a.local_op == "path_resolve" {
-                let resolved = out
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let resolved = std::path::Path::new(&resolved);
-                let held = folder.as_ref().is_ok_and(|f| inside(f, resolved));
-                let shown = || self.was_shown(&chat_id, resolved);
-                if !(held || shown()) || secrets::secret_path(resolved) {
+                let may_see = |resolved: &str| {
+                    let resolved = std::path::Path::new(resolved);
+                    let held = folder.as_ref().is_ok_and(|f| inside(f, resolved));
+                    let shown = || self.was_shown(&chat_id, resolved);
+                    (held || shown()) && !secrets::secret_path(resolved)
+                };
+                let seen = match out.get_mut("paths").and_then(Value::as_array_mut) {
+                    Some(paths) => {
+                        paths.retain(|p| p.as_str().is_some_and(may_see));
+                        !paths.is_empty()
+                    }
+                    None => may_see(out.get("path").and_then(Value::as_str).unwrap_or_default()),
+                };
+                if !seen {
                     return Err(WireError::new(code::NOT_FOUND, "Not found."));
                 }
             }
