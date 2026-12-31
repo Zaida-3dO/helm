@@ -97,10 +97,14 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     const chatId = id.replace(/^fake-(allow|staged)-/, '');
     return id.startsWith('fake-staged-') ? stagedCard(chatId) : card(chatId);
   };
-  // Two sample changes so Settings → General has something to show and undo.
+  // Sample changes so Settings → General has something to show and undo: one with the host's
+  // words and a chat that is only archived, one older row without them, and one whose chat is
+  // gone altogether.
   const changes = [
-    { changeId: 2, chatId: 'fake', key: 'compactSidebar', name: 'Compact sidebar', before: null, after: true, at: Date.now() - 3_600_000, undone: false },
-    { changeId: 1, chatId: 'fake', key: 'zoomLevel', name: 'Zoom level', before: 100, after: 120, at: Date.now() - 86_400_000, undone: false },
+    { changeId: 4, chatId: 'fake-archived', key: 'knowledge', name: 'Knowledge', summary: "Added the rule 'Tea'.", chatTitle: 'Weekend plan', before: null, after: null, at: Date.now() - 1_800_000, undone: false },
+    { changeId: 3, chatId: 'fake', key: 'schedulePrograms', name: 'Schedule programs', summary: "Set the program of 'Morning list'.", chatTitle: 'Overnight board cleanup', before: null, after: null, at: Date.now() - 3_600_000, undone: false },
+    { changeId: 2, chatId: 'fake', key: 'compactSidebar', name: 'Compact sidebar', before: null, after: true, at: Date.now() - 7_200_000, undone: false },
+    { changeId: 1, chatId: 'fake-gone', key: 'zoomLevel', name: 'Zoom level', before: 100, after: 120, at: Date.now() - 86_400_000, undone: false },
   ];
   const handler: FakeOpHandler = (op, args, ctx) => {
     emitLive = ctx.emit;

@@ -22,6 +22,8 @@ pub type Load = dyn Fn(&Transaction<'_>, Option<&str>) -> Result<Value, String> 
 /// Checks a whole new value, stores it, and answers what was stored.
 /// The card's own lines for a staged value, from the host's records.
 pub type CardFn = dyn Fn(&Transaction<'_>, &str, &Value) -> Vec<String> + Send + Sync;
+/// One readable sentence about a single change, for the change list, from the host's records.
+pub type SummaryFn = dyn Fn(&Transaction<'_>, &Value, &Value) -> Option<String> + Send + Sync;
 pub type Save =
     dyn Fn(&Transaction<'_>, Option<&str>, &Value) -> Result<Value, String> + Send + Sync;
 
@@ -37,6 +39,7 @@ pub struct JsonKey {
     restore: Option<Arc<Save>>,
     after: Option<Arc<dyn Fn() + Send + Sync>>,
     card: Option<Arc<CardFn>>,
+    summary: Option<Arc<SummaryFn>>,
     undoable: bool,
     per_person: bool,
     per_chat: bool,
@@ -68,6 +71,7 @@ impl JsonKey {
             restore: None,
             after: None,
             card: None,
+            summary: None,
             undoable: true,
             per_person: false,
             per_chat: false,
@@ -113,6 +117,16 @@ impl JsonKey {
         f: impl Fn(&Transaction<'_>, &str, &Value) -> Vec<String> + Send + Sync + 'static,
     ) -> Self {
         self.card = Some(Arc::new(f));
+        self
+    }
+
+    /// One readable sentence for a single change in the change list, written from the host's own
+    /// records: which item the change was about, so the row never has to show raw values.
+    pub fn summarizing(
+        mut self,
+        f: impl Fn(&Transaction<'_>, &Value, &Value) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.summary = Some(Arc::new(f));
         self
     }
 
@@ -199,6 +213,17 @@ impl SettingsExtension for JsonKey {
     fn restore(&self, tx: &Transaction<'_>, _key: &str, value: &Value) -> Result<(), String> {
         let f = self.restore.as_ref().unwrap_or(&self.save);
         f(tx, self.who(), value).map(|_| ())
+    }
+
+    fn change_summary(
+        &self,
+        tx: &Transaction<'_>,
+        _key: &str,
+        before: &Value,
+        after: &Value,
+    ) -> Option<String> {
+        let f = self.summary.as_ref()?;
+        f(tx, before, after)
     }
 
     fn for_chat(&self, tx: &Transaction<'_>, chat: &str) -> Option<Arc<dyn SettingsExtension>> {

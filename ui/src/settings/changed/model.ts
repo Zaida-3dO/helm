@@ -6,6 +6,10 @@ export interface SettingChange {
   key: string;
   /** The name the setting goes by, from the host. */
   name: string;
+  /** What changed in words, from the host, where the key's owner can say it: the row's title. */
+  summary?: string;
+  /** The chat's title as it was when the change was made: names it even once it is archived. */
+  chatTitle?: string;
   before: unknown;
   after: unknown;
   at: number;
@@ -19,8 +23,19 @@ export function parseChanges(v: unknown): SettingChange[] {
   return list.flatMap((c): SettingChange[] => {
     const r = c as Partial<SettingChange> | null;
     if (!r || typeof r.changeId !== 'number' || typeof r.key !== 'string' || typeof r.at !== 'number') return [];
-    return [{ changeId: r.changeId, chatId: String(r.chatId ?? ''), key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key, before: r.before ?? null, after: r.after ?? null, at: r.at, undone: r.undone === true }];
+    return [{ changeId: r.changeId, chatId: String(r.chatId ?? ''), key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key, summary: typeof r.summary === 'string' && r.summary ? r.summary : undefined, chatTitle: typeof r.chatTitle === 'string' && r.chatTitle ? r.chatTitle : undefined, before: r.before ?? null, after: r.after ?? null, at: r.at, undone: r.undone === true }];
   });
+}
+
+/** A title with control and direction characters removed: a title cannot pose as anything else. */
+export function cleanTitle(title: string): string {
+  // eslint-disable-next-line no-control-regex
+  return title.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+}
+
+/** What the row stands for: the change in words when the host has them, else the setting's name. */
+export function changeTitle(c: SettingChange): string {
+  return c.summary ?? c.name;
 }
 
 /** One value in a sentence: `null` is the default in use, an object is cut short. */
@@ -82,14 +97,16 @@ export function changeText(c: SettingChange): string {
 
 /**
  * Who made a change, for the list: the chat's title with control and direction characters removed
- * and cut at 64 characters, so a title cannot pose as anything else. A chat that is no longer
- * listed (archived or deleted) reads as "a chat that is gone".
+ * and cut at 64 characters, so a title cannot pose as anything else. The title kept with the
+ * change names the chat even once it is archived and out of every list; only a chat that is gone
+ * altogether reads as "a chat that is gone".
  */
-export function changedBy(chatId: string, chats: { id: string; title: string }[]): { text: string; known: boolean } {
-  const chat = chats.find((c) => c.id === chatId);
-  if (!chat) return { text: 'a chat that is gone', known: false };
-  // eslint-disable-next-line no-control-regex
-  const clean = chat.title.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+export function changedBy(c: SettingChange, chats: { id: string; title: string }[]): { text: string; known: boolean } {
+  const live = chats.find((x) => x.id === c.chatId);
+  // The title kept with the change names the chat once it is out of every list; a chat that is
+  // gone altogether, and one whose title is nothing at all, read as they always did.
+  const clean = cleanTitle(live?.title ?? c.chatTitle ?? '');
+  if (clean === '' && !live) return { text: 'a chat that is gone', known: false };
   const cut = clean.length > 64 ? `${clean.slice(0, 63)}\u2026` : clean;
   return { text: cut === '' ? 'an untitled chat' : cut, known: true };
 }

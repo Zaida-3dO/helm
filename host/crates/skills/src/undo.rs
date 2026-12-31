@@ -240,13 +240,40 @@ pub fn revert(profile_dir: &Path, restore: &Restore) -> io::Result<()> {
     Ok(())
 }
 
-/// The change-ring pair for a change: `before` carries what Undo restores, `after` just the digest
-/// the layers must still have.
-pub fn ring_values(before_digest: &str, restore: &Restore, after_digest: &str) -> (Value, Value) {
+/// The change-ring pair for a change: `before` carries what Undo restores, `after` the digest the
+/// layers must still have and what was done to the item (`saved`, `added` or `removed`), so the
+/// change list can say it in words.
+pub fn ring_values(
+    before_digest: &str,
+    restore: &Restore,
+    after_digest: &str,
+    did: &str,
+) -> (Value, Value) {
     (
         json!({"digest": before_digest, "restore": restore.to_json()}),
-        json!({"digest": after_digest}),
+        json!({"digest": after_digest, "did": did}),
     )
+}
+
+/// One sentence for a knowledge change, for the change list: which rule, skill or agent, and what
+/// was done to it. `None` when the record carries no item to name (an old entry).
+pub fn change_summary(before: &Value, after: &Value) -> Option<String> {
+    let restore = Restore::from_json(before.get("restore")?)?;
+    let did = after
+        .get("did")
+        .and_then(Value::as_str)
+        .unwrap_or("changed");
+    let verb = match did {
+        "added" => "Added",
+        "removed" => "Removed",
+        _ => "Changed",
+    };
+    Some(format!(
+        "{} the {} '{}'.",
+        verb,
+        restore.kind.key(),
+        restore.name
+    ))
 }
 
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry: it lets the ring
@@ -303,5 +330,47 @@ impl SettingsExtension for Knowledge {
 
     fn changed_event(&self, _key: &str) -> AppEvent {
         AppEvent::new("knowledge-changed")
+    }
+
+    fn change_summary(
+        &self,
+        _tx: &Transaction<'_>,
+        _key: &str,
+        before: &Value,
+        after: &Value,
+    ) -> Option<String> {
+        change_summary(before, after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_knowledge_change_says_which_item_and_what_happened() {
+        let restore = Restore {
+            layer: Layer::Everyone,
+            kind: Kind::Rule,
+            name: "Tea".into(),
+            trash: None,
+        };
+        let (before, after) = ring_values("d1", &restore, "d2", "added");
+        assert_eq!(
+            change_summary(&before, &after).as_deref(),
+            Some("Added the rule 'Tea'.")
+        );
+        let (before, after) = ring_values("d1", &restore, "d2", "changed");
+        assert_eq!(
+            change_summary(&before, &after).as_deref(),
+            Some("Changed the rule 'Tea'.")
+        );
+        let (before, after) = ring_values("d1", &restore, "d2", "removed");
+        assert_eq!(
+            change_summary(&before, &after).as_deref(),
+            Some("Removed the rule 'Tea'.")
+        );
+        // A record with no item in it names nothing rather than guessing.
+        assert_eq!(change_summary(&json!({}), &after), None);
     }
 }

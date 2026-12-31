@@ -48,10 +48,13 @@ test('changes by chats are read leniently and described in plain words', () => {
   assert.equal(list[0]!.name, 'compactSidebar', 'the key stands in where the host names nothing');
   assert.deepEqual(parseChanges(undefined), []);
   const chats = [{ id: 'c', title: 'Fix\u202e it\n' + 'x'.repeat(80) }, { id: 'd', title: ' ' }];
-  const who = changedBy('c', chats);
+  const who = changedBy(optIn({}, {}), chats);
   assert.ok(who.known && who.text.startsWith('Fix it') && !who.text.includes('\u202e') && who.text.length === 64);
-  assert.deepEqual(changedBy('d', chats), { text: 'an untitled chat', known: true });
-  assert.deepEqual(changedBy('gone', chats), { text: 'a chat that is gone', known: false });
+  assert.deepEqual(changedBy({ ...optIn({}, {}), chatId: 'd' }, chats), { text: 'an untitled chat', known: true });
+  assert.deepEqual(changedBy({ ...optIn({}, {}), chatId: 'gone' }, chats), { text: 'a chat that is gone', known: false });
+  // The title kept with the change names an archived chat, and a live chat's own title wins.
+  assert.deepEqual(changedBy({ ...optIn({}, {}), chatId: 'gone', chatTitle: 'Weekend plan' }, chats), { text: 'Weekend plan', known: true });
+  assert.ok(changedBy({ ...optIn({}, {}), chatTitle: 'Old title' }, chats).text.startsWith('Fix it'));
 });
 
 test('name lists and zoom steps stay in range', () => {
