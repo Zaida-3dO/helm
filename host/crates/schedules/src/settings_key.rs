@@ -119,11 +119,15 @@ fn summarize(tx: &rusqlite::Transaction<'_>, before: &Value, after: &Value) -> O
 }
 
 /// The Approve card's lines for a staged change: each schedule by its name, then exactly what
-/// Helm would run.
+/// Helm would run. An entry in any other shape that saving accepts (a list) gives no lines at all,
+/// so the card falls back to showing the whole value.
 fn card(tx: &rusqlite::Transaction<'_>, wanted: &Value) -> Vec<String> {
     let all = store::list(tx, true).unwrap_or_default();
     let mut lines = Vec::new();
     for (id, programs) in wanted.as_object().into_iter().flatten() {
+        if !programs.is_object() && !programs.is_null() {
+            return Vec::new();
+        }
         let name = all
             .iter()
             .find(|s| &s.id == id)
@@ -208,6 +212,11 @@ mod tests {
                 "Remove the programs of \u{201c}a schedule\u{201d}",
             ]
         );
+        let mixed = json!({"s1": {"script": "a"}, "s2": ["hidden", null]});
+        assert!(db
+            .snapshot(|tx| -> Result<Vec<String>, store::SErr> { Ok(card(tx, &mixed)) })
+            .unwrap()
+            .is_empty());
         let removed = json!({});
         let got = db
             .snapshot(|tx| -> Result<Option<String>, store::SErr> {

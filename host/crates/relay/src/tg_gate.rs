@@ -1569,7 +1569,7 @@ fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
         tg_sent::record_joined(tx, &ch.profile_id, None, kind, &text, &parts, false, now)
     });
     if let Err(e) = wrote {
-        log::warn!("relay: an direct Telegram send could not be marked: {e}");
+        log::warn!("relay: a direct Telegram send could not be marked: {e}");
     }
     notify::record_sent(Some(&env.rt), ch, "Helm", &text, None, None);
 }
@@ -1679,7 +1679,7 @@ fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str,
             now,
         )
     }) {
-        log::warn!("relay: an direct Telegram send could not be marked: {e}");
+        log::warn!("relay: a direct Telegram send could not be marked: {e}");
     }
     let from = if row.from_title.trim().is_empty() {
         "Helm"
