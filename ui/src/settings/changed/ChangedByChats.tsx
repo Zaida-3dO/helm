@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { Button, Dialog, SettingRow, toast } from '../../ui/index.ts';
-import { changedBy, changeText, parseChanges, type SettingChange } from './model.ts';
+import { changeTitle, changedBy, changeText, parseChanges, type SettingChange } from './model.ts';
 
 export function ChangedByChats() {
   const shell = useShell();
@@ -59,13 +59,13 @@ function ChangedList({ changes, onReload }: { changes: SettingChange[]; onReload
   return (
     <div data-testid="changed-by-chats-list">
       {changes.map((c) => {
-        const by = changedBy(c.chatId, shell.store.chatList());
+        const by = changedBy(c, shell.store.chatList());
         return (
           <SettingRow
             key={c.changeId}
             testId={`changed-${c.changeId}`}
-            title={c.name}
-            description={`${changeText(c)} · by ${by.text} · ${new Date(c.at).toLocaleString()}`}
+            title={changeTitle(c)}
+            description={`${c.summary ? c.name : changeText(c)} · by ${by.text} · ${new Date(c.at).toLocaleString()}`}
           >
             {by.known && (
               <Button variant="text" onClick={() => (shell.chooseChat(c.chatId), shell.closeDialog())} data-testid={`changed-open-${c.changeId}`}>

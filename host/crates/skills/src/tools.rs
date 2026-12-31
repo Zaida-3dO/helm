@@ -134,9 +134,10 @@ pub(crate) fn file_change(
     data: &Path,
     before_digest: &str,
     restore: &Restore,
+    did: &str,
 ) -> Option<&'static str> {
     changed(ctx, &restore.layer);
-    let (before, after) = undo::ring_values(before_digest, restore, &undo::digest(data));
+    let (before, after) = undo::ring_values(before_digest, restore, &undo::digest(data), did);
     match helm_hosttools::settings::record_external_change(ctx, undo::KEY, before, after) {
         Ok(_) => Some(UNDO_NOTE),
         Err(e) => {
@@ -343,7 +344,12 @@ fn save_rule(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         trash: None,
     });
     let mut out = json!({"path": entry.path, "scope": label, "title": entry.title, "always": entry.always, "helpers": entry.helpers, "off": entry.off});
-    if let Some(note) = file_change(ctx, &data, &before, &restore) {
+    let did = if restore.trash.is_some() {
+        "changed"
+    } else {
+        "added"
+    };
+    if let Some(note) = file_change(ctx, &data, &before, &restore, did) {
         out["undo"] = json!(note);
     }
     Ok(out)
@@ -377,7 +383,7 @@ fn remove_rule(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         return Err(io_error(e));
     }
     let mut out = json!({"removed": path, "scope": label});
-    if let Some(note) = file_change(ctx, &data, &before, &restore) {
+    if let Some(note) = file_change(ctx, &data, &before, &restore, "removed") {
         out["undo"] = json!(note);
     }
     Ok(out)
@@ -407,7 +413,7 @@ fn add_skill(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         trash: None,
     };
     let mut out = json!({"name": added.name, "scope": label, "description": added.description});
-    if let Some(note) = file_change(ctx, &data, &before, &restore) {
+    if let Some(note) = file_change(ctx, &data, &before, &restore, "added") {
         out["undo"] = json!(note);
     }
     Ok(out)
@@ -429,7 +435,7 @@ fn remove_skill(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         return Err(io_error(e));
     }
     let mut out = json!({"removed": name, "scope": label});
-    if let Some(note) = file_change(ctx, &data, &before, &restore) {
+    if let Some(note) = file_change(ctx, &data, &before, &restore, "removed") {
         out["undo"] = json!(note);
     }
     Ok(out)

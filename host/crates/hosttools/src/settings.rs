@@ -41,17 +41,23 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              after     TEXT,
              at        INTEGER NOT NULL,
              undone    INTEGER NOT NULL DEFAULT 0,
-             person    TEXT
+             person    TEXT,
+             chat_title TEXT
          );",
     )?;
-    // A table made before changes could name a person gains the column.
-    let has: bool = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('settings_changes') WHERE name = 'person'",
-        [],
-        |r| r.get::<_, i64>(0).map(|n| n > 0),
-    )?;
-    if !has {
-        tx.execute_batch("ALTER TABLE settings_changes ADD COLUMN person TEXT;")?;
+    // A table made before changes could name a person gains that column, and one from before the
+    // chat's title was kept gains that: the list names the chat even once it is archived.
+    for column in ["person", "chat_title"] {
+        let has: bool = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('settings_changes') WHERE name = ?1",
+            [column],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !has {
+            tx.execute_batch(&format!(
+                "ALTER TABLE settings_changes ADD COLUMN {column} TEXT;"
+            ))?;
+        }
     }
     Ok(())
 }
@@ -667,16 +673,26 @@ fn insert_change(
     after: Option<&Value>,
     now: i64,
 ) -> rusqlite::Result<i64> {
+    // The chat's title as it was then: the list names the chat by it even once the chat is
+    // archived and no longer in anyone's list. A chat already gone leaves it out.
+    let chat_title: Option<String> = tx
+        .query_row("SELECT title FROM chats WHERE id = ?1", [chat], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .ok()
+        .flatten()
+        .filter(|t| !t.trim().is_empty());
     tx.execute(
-        "INSERT INTO settings_changes(chat_id, key, before, after, at, person)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO settings_changes(chat_id, key, before, after, at, person, chat_title)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             chat,
             key,
             before.map(Value::to_string),
             after.map(Value::to_string),
             now,
-            person
+            person,
+            chat_title
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -722,23 +738,32 @@ fn parse_json(s: Option<String>) -> Value {
 
 pub(crate) fn changes_list(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     let db = ctx.services.need::<Database>()?;
+    let ext = extensions(&ctx.services);
     db.snapshot(|tx| {
         let mut st = tx.prepare(
-            "SELECT id, chat_id, key, before, after, at, undone, person FROM settings_changes ORDER BY id DESC",
+            "SELECT id, chat_id, key, before, after, at, undone, person, chat_title FROM settings_changes ORDER BY id DESC",
         )?;
         let rows = st
             .query_map([], |r| {
                 let key = r.get::<_, String>(2)?;
+                let before = parse_json(r.get(3)?);
+                let after = parse_json(r.get(4)?);
+                // The key's owner says in words what changed, where it can; the row then reads as
+                // the sentence instead of the values.
+                let summary =
+                    ext.owner(&key).and_then(|x| x.change_summary(tx, &key, &before, &after));
                 Ok(json!({
                     "changeId": r.get::<_, i64>(0)?,
                     "chatId": r.get::<_, String>(1)?,
                     "name": crate::settings_allow::name(&key),
                     "key": key,
-                    "before": parse_json(r.get(3)?),
-                    "after": parse_json(r.get(4)?),
+                    "before": before,
+                    "after": after,
                     "at": r.get::<_, i64>(5)?,
                     "undone": r.get::<_, bool>(6)?,
                     "person": r.get::<_, Option<String>>(7)?,
+                    "chatTitle": r.get::<_, Option<String>>(8)?,
+                    "summary": summary,
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1777,5 +1802,81 @@ mod tests {
         }
         let list = changes_list(&op(&e), json!({})).unwrap();
         assert_eq!(list["changes"].as_array().unwrap().len(), 100);
+    }
+
+    /// A stand-in that can say, in words, what one of its changes did.
+    struct Talker;
+    impl crate::SettingsExtension for Talker {
+        fn staged_parts(&self, _key: &str) -> &'static [crate::StagedPart] {
+            &[]
+        }
+        fn keys(&self) -> Vec<&'static str> {
+            vec!["talked"]
+        }
+        fn describe(&self, key: &str) -> Option<Value> {
+            (key == "talked").then(|| json!({"type": "object"}))
+        }
+        fn read(&self, _tx: &Transaction<'_>, _key: &str) -> Value {
+            json!({})
+        }
+        fn apply(
+            &self,
+            _tx: &Transaction<'_>,
+            _key: &str,
+            value: &Value,
+        ) -> Result<(Value, Value), String> {
+            Ok((json!({}), value.clone()))
+        }
+        fn restore(&self, _tx: &Transaction<'_>, _key: &str, _value: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        fn changed_event(&self, _key: &str) -> AppEvent {
+            AppEvent::new("talked")
+        }
+        fn change_summary(
+            &self,
+            _tx: &Transaction<'_>,
+            _key: &str,
+            _before: &Value,
+            _after: &Value,
+        ) -> Option<String> {
+            Some("Talked about it.".to_owned())
+        }
+    }
+
+    #[test]
+    fn the_list_names_the_chat_and_says_in_words_what_changed() {
+        let e = env();
+        // The calling chat is not in the chats table, and no extension can speak: a record from
+        // before both carries no title and no words.
+        let id =
+            record_external_change(&ctx(&e), "silent", json!({"a": 1}), json!({"b": 2})).unwrap();
+        assert!(id > 0);
+        e.db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO projects (id, kind, name, created_at) VALUES ('p1', 'folder', 'P', 0);
+                 INSERT INTO chats (id, project_id, title, created_at, updated_at)
+                 VALUES ('chat-1', 'p1', 'Weekend plan', 0, 0);",
+            )
+        })
+        .unwrap();
+        record_external_change(&ctx(&e), "talked", json!({"a": 1}), json!({"b": 2})).unwrap();
+        // The list, with an extension that can say what its change did in words.
+        let mut s = Services::new();
+        s.insert(e.db.clone());
+        s.insert(Arc::new(SettingsExtensions(vec![Arc::new(Talker)])));
+        let o = OpCtx {
+            services: Arc::new(s),
+            events: e.sink.clone(),
+        };
+        let list = changes_list(&o, json!({})).unwrap();
+        let rows = list["changes"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let newest = &rows[0];
+        assert_eq!(newest["chatTitle"], json!("Weekend plan"));
+        assert_eq!(newest["summary"], json!("Talked about it."));
+        let older = &rows[1];
+        assert_eq!(older["chatTitle"], Value::Null);
+        assert!(older["summary"].is_null());
     }
 }

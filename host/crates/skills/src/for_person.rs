@@ -772,7 +772,12 @@ fn apply_staged(
         "knowledge for another person: chat {chat_id} saved {path} into profile {}",
         s.profile_id
     );
-    let undo = tools::file_change(&ctx, &data, &before, &restore)
+    let did = if restore.trash.is_some() {
+        "changed"
+    } else {
+        "added"
+    };
+    let undo = tools::file_change(&ctx, &data, &before, &restore, did)
         .map(|_| " The user was shown a notice with Undo.")
         .unwrap_or("");
     let sync = if s.linked {

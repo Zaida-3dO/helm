@@ -62,6 +62,62 @@ fn save(tx: &rusqlite::Transaction<'_>, wanted: &Value) -> Result<Value, String>
     load(tx)
 }
 
+/// One sentence about a schedule's programs moving, by its name: what was set, changed or removed.
+/// The change list shows this instead of the whole map before and after.
+fn summarize(tx: &rusqlite::Transaction<'_>, before: &Value, after: &Value) -> Option<String> {
+    let was = before.as_object()?;
+    let now = after.as_object()?;
+    let all = store::list(tx, true).ok()?;
+    let title = |id: &str| {
+        all.iter()
+            .find(|s| s.id == id)
+            .map(|s| s.definition.title.as_str())
+            .unwrap_or("a schedule")
+    };
+    let mut ids: Vec<&String> = now.keys().collect();
+    ids.extend(was.keys().filter(|k| !now.contains_key(*k)));
+    ids.sort();
+    let mut parts: Vec<String> = Vec::new();
+    for id in ids {
+        let a = now.get(id);
+        let b = was.get(id);
+        let name = title(id);
+        for (field, was_p, now_p) in [
+            (
+                "program",
+                b.and_then(|v| v.get("script")).filter(|v| !v.is_null()),
+                a.and_then(|v| v.get("script")).filter(|v| !v.is_null()),
+            ),
+            (
+                "end check",
+                b.and_then(|v| v.get("endScript")).filter(|v| !v.is_null()),
+                a.and_then(|v| v.get("endScript")).filter(|v| !v.is_null()),
+            ),
+        ] {
+            match (was_p, now_p) {
+                (Some(w), Some(n)) if w != n => {
+                    parts.push(format!("changed the {field} of '{name}'"))
+                }
+                (None, Some(_)) => parts.push(format!("set the {field} of '{name}'")),
+                (Some(_), None) => parts.push(format!("removed the {field} of '{name}'")),
+                _ => {}
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let text = parts.join("; ");
+    let mut chars = text.chars();
+    let mut out = String::with_capacity(text.len() + 2);
+    if let Some(c) = chars.next() {
+        out.extend(c.to_uppercase());
+    }
+    out.push_str(chars.as_str());
+    out.push('.');
+    Some(out)
+}
+
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry.
 pub fn settings_extension() -> Arc<dyn SettingsExtension> {
     let about = json!({
@@ -79,5 +135,49 @@ pub fn settings_extension() -> Arc<dyn SettingsExtension> {
         |tx, _, v| save(tx, v),
     )
     .staged(STAGED)
+    .summarizing(summarize)
     .extension()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The summary says what happened to each program; with no schedule to name it says "a
+    /// schedule", and a change that moved nothing says nothing.
+    #[test]
+    fn the_summary_says_what_happened_to_each_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        reg.initializer("schedules-programs", store::init);
+        let db = helm_core::db::Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        let before = json!({"s1": {"script": "a"}});
+        let after = json!({"s1": {"script": "b", "endScript": "check"}});
+        let got = db
+            .snapshot(|tx| -> Result<Option<String>, store::SErr> {
+                Ok(summarize(tx, &before, &after))
+            })
+            .unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some("Changed the program of 'a schedule'; set the end check of 'a schedule'.")
+        );
+        assert_eq!(
+            db.snapshot(|tx| -> Result<Option<String>, store::SErr> {
+                Ok(summarize(tx, &before, &before))
+            })
+            .unwrap(),
+            None
+        );
+        let removed = json!({});
+        let got = db
+            .snapshot(|tx| -> Result<Option<String>, store::SErr> {
+                Ok(summarize(tx, &after, &removed))
+            })
+            .unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some("Removed the program of 'a schedule'; removed the end check of 'a schedule'.")
+        );
+    }
 }

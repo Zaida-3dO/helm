@@ -221,6 +221,19 @@ pub trait SettingsExtension: Send + Sync {
         None
     }
 
+    /// One readable sentence about a single change, for the change list: what changed, in words a
+    /// person reads — which rule or skill, which schedule — where the owner can say it. `None`
+    /// leaves the list to its own reading of the values.
+    fn change_summary(
+        &self,
+        _tx: &Transaction<'_>,
+        _key: &str,
+        _before: &Value,
+        _after: &Value,
+    ) -> Option<String> {
+        None
+    }
+
     /// The event that tells the interface this key changed.
     fn changed_event(&self, key: &str) -> AppEvent;
 
