@@ -693,7 +693,8 @@ fn vote_row_of(r: &rusqlite::Row<'_>) -> R<VoteRow> {
     })
 }
 
-/// Store (or change) the reader's vote on one section of a lesson.
+/// Store (or change) the reader's vote on one section of a lesson. A changed vote is new to the
+/// review again, so it is no longer handled.
 #[allow(clippy::too_many_arguments)]
 pub fn vote_put(
     tx: &Transaction<'_>,
@@ -717,7 +718,8 @@ pub fn vote_put(
          ON CONFLICT(lesson_id, section) DO UPDATE SET
              up = excluded.up, reasons = excluded.reasons, note = excluded.note,
              section_json = excluded.section_json, model = excluded.model,
-             guide_version = excluded.guide_version, created_at = excluded.created_at",
+             guide_version = excluded.guide_version, created_at = excluded.created_at,
+             handled = 0",
         params![
             profile,
             lesson_id,
@@ -736,13 +738,21 @@ pub fn vote_put(
     Ok(())
 }
 
-/// The votes of one reader at or after `since`, oldest first.
-pub fn votes_since(conn: &Connection, profile: &str, since: i64, limit: i64) -> R<Vec<VoteRow>> {
+/// The votes of one reader at or after `since`, oldest first: those no review has handled yet, or
+/// all of them with `handled_too`.
+pub fn votes_since(
+    conn: &Connection,
+    profile: &str,
+    since: i64,
+    limit: i64,
+    handled_too: bool,
+) -> R<Vec<VoteRow>> {
     let mut st = conn.prepare(&format!(
         "SELECT {VOTE_COLUMNS} FROM es_vote
-         WHERE profile_id = ?1 AND created_at >= ?2 ORDER BY created_at, id LIMIT ?3"
+         WHERE profile_id = ?1 AND created_at >= ?2 AND (?4 OR handled = 0)
+         ORDER BY created_at, id LIMIT ?3"
     ))?;
-    let rows = st.query_map(params![profile, since, limit], vote_row_of)?;
+    let rows = st.query_map(params![profile, since, limit, handled_too], vote_row_of)?;
     rows.collect()
 }
 

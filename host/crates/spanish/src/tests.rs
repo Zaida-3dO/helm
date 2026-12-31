@@ -790,7 +790,9 @@ fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
             "INSERT INTO projects (id, name, created_at) VALUES ('p', 'P', 0);
              INSERT INTO chats (id, project_id, created_at, updated_at, host_device_id) VALUES
                ('c1', 'p', 0, 0, '{this}'), ('c-on', 'p', 0, 0, '{this}'),
-               ('c-off', 'p', 0, 0, '{this}'), ('c-remote', 'p', 0, 0, 'another-device');"
+               ('c-off', 'p', 0, 0, '{this}'), ('c-remote', 'p', 0, 0, 'another-device'),
+               ('c-carried', 'p', 0, 0, '{this}');
+             INSERT INTO es_chat (chat_id, mode) VALUES ('c-carried', 'off');"
         ))
     })
     .unwrap();
@@ -849,6 +851,13 @@ fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
             false,
         ),
         ("on when it arrived", "p", "c1", hour(3), true),
+        (
+            "a switch carried over from the session before holds from the chat's start",
+            "p",
+            "c-carried",
+            hour(3),
+            false,
+        ),
         (
             "the record in force at the moment is what counts",
             "p",

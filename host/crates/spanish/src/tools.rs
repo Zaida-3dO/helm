@@ -8,6 +8,7 @@ use crate::learner::viewer_of;
 use crate::render::lesson;
 use crate::render::schema;
 use helm_core::db::Database;
+use helm_hosttools::settings_ext::chat_profile;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use serde_json::{json, Value};
 
@@ -67,11 +68,20 @@ fn votes(ctx: &ToolCtx, a: Value) -> ToolResult {
         .and_then(Value::as_i64)
         .unwrap_or(100)
         .clamp(1, 200);
+    let handled_too = a
+        .get("includeHandled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let profile = db
-        .snapshot(|tx| Ok::<_, rusqlite::Error>(viewer_of(tx)))
+        .snapshot(|tx| {
+            // The person the calling chat belongs to, not whoever the sidebar shows right now.
+            Ok::<_, rusqlite::Error>(
+                chat_profile(tx, &ctx.caller_chat_id).unwrap_or_else(|| viewer_of(tx)),
+            )
+        })
         .map_err(|e| ToolError::maybe(e.to_string()))?;
     let rows = db
-        .snapshot(|tx| schema::votes_since(tx, &profile, since, limit))
+        .snapshot(|tx| schema::votes_since(tx, &profile, since, limit, handled_too))
         .map_err(|e| ToolError::maybe(e.to_string()))?;
     let marked = match a.get("markHandled") {
         Some(Value::Array(ids)) => {
@@ -112,14 +122,15 @@ fn votes(ctx: &ToolCtx, a: Value) -> ToolResult {
 
 pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
-        ToolSpec::read(
+        ToolSpec::write(
             "app_spanish_votes",
-            "The lesson votes of the person this chat belongs to: what they thought of each section of a \"Learn more\" lesson, up or down, with the reasons, the selection, the sentence, the whole section, the model that made it and the grammar guide's version. Use it for a scheduled review of the lessons: read the votes since a date, find the patterns, improve the extra guidance file it names (bump its version line), then mark the votes you acted on as handled. A vote changes when the person changes it, so read fresh before acting.",
+            "What the person this chat belongs to thought of each section of their \"Learn more\" Spanish lessons: up or down, with the reasons, the selection, the sentence, the section, the model and the guide version. For a scheduled review: read the votes no review has handled yet, find the patterns, improve the guidance file the answer names (and bump its version line), then mark the votes you acted on as handled.",
             json!({
                 "type": "object",
                 "properties": {
                     "since": {"type": ["string", "integer"], "description": "Only the votes at or after this moment: a time in milliseconds since 1970, or a date as YYYY-MM-DD (that day at midnight UTC). Left out: all of them."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "At most this many votes, oldest first. Default 100."},
+                    "includeHandled": {"type": "boolean", "description": "Also the votes an earlier review handled. Default false."},
                     "markHandled": {"type": "array", "items": {"type": "integer"}, "description": "The ids of the votes you acted on, to mark them handled so the next review does not read them again."}
                 },
                 "additionalProperties": false

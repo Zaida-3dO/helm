@@ -249,6 +249,10 @@ const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
         "the draft's place among that session's queued messages",
     ),
     ("entries", "that session's history"),
+    (
+        "es_chat_hist",
+        "the switch is carried in es_chat, and holds from the new session's start",
+    ),
     ("es_event", "where a Spanish word was practised"),
     ("es_phone", "which message of that session a phone was sent"),
     ("es_rendering", "the Spanish of that session's messages"),
@@ -372,6 +376,10 @@ const TABLES_NOT_MOVED: &[(&str, &str)] = &[
     ),
     ("draft_queue_slots", "the draft's place in this PC's queue"),
     ("entries", "the session log goes as a file"),
+    (
+        "es_chat_hist",
+        "the switch is carried in es_chat, and holds from the start there",
+    ),
     ("es_event", "this PC's learner history"),
     ("es_phone", "about this PC"),
     ("es_rendering", "this PC's cache of Spanish text"),

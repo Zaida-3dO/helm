@@ -245,11 +245,17 @@ fn settings_at(conn: &Connection, profile: &str, at: i64) -> Option<EsSettings> 
     .map(|v| parse(&v, false).unwrap_or_default())
 }
 
-/// A chat's switch in force at `at`: the newest change at or before it, follow when there is none.
+/// A chat's switch in force at `at`: the newest change at or before it, follow when every change
+/// came later. A chat with no history at all (one that carried its switch over from the session or
+/// the PC before it) has had today's switch from its start.
 fn chat_mode_at(conn: &Connection, chat_id: &str, at: i64) -> EsChatMode {
     conn.query_row(
-        "SELECT mode FROM es_chat_hist WHERE chat_id = ?1 AND at <= ?2
-         ORDER BY at DESC, rowid DESC LIMIT 1",
+        "SELECT COALESCE(
+             (SELECT mode FROM es_chat_hist WHERE chat_id = ?1 AND at <= ?2
+              ORDER BY at DESC, rowid DESC LIMIT 1),
+             (SELECT mode FROM es_chat WHERE chat_id = ?1
+              AND NOT EXISTS (SELECT 1 FROM es_chat_hist WHERE chat_id = ?1)),
+             'follow')",
         params![chat_id, at],
         |r| r.get::<_, String>(0),
     )

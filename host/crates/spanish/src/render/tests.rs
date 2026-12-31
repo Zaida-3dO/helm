@@ -2079,7 +2079,7 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     )
     .unwrap();
     let rows =
-        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10))
+        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10, true))
             .unwrap();
     assert_eq!(rows.len(), 1, "a changed vote is one row");
     let v = &rows[0];
@@ -2101,9 +2101,47 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
             .unwrap();
     assert_eq!(n, 1);
     let rows =
-        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10))
+        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10, true))
             .unwrap();
     assert!(rows[0].handled);
+    // The review's own tool leaves the handled ones out, unless asked for them.
+    let mut services = helm_ipc::Services::new();
+    services.insert(w.db.clone());
+    let ctx = helm_hosttools::ToolCtx {
+        caller_chat_id: "c1".into(),
+        is_child: false,
+        tool_call_id: None,
+        origin: helm_hosttools::CallOrigin::Agent,
+        services: Arc::new(services),
+        events: Arc::new(RecordingSink::default()),
+        ops: None,
+    };
+    let mut tools = helm_hosttools::HostToolRegistry::new();
+    crate::tools::register_host_tools(&mut tools);
+    let helm_hosttools::ToolHandler::Blocking(read) =
+        tools.get("app_spanish_votes").unwrap().handler.clone()
+    else {
+        panic!("blocking tool")
+    };
+    assert_eq!(read(&ctx, json!({})).unwrap()["count"], 0);
+    assert_eq!(
+        read(&ctx, json!({"includeHandled": true})).unwrap()["count"],
+        1
+    );
+    // Changing a handled vote makes it new again.
+    w.r.vote(&w.pid, id, 0, false, &["wrong".to_owned()], None)
+        .unwrap();
+    let again = read(&ctx, json!({})).unwrap();
+    assert_eq!(again["count"], 1);
+    assert_eq!(again["votes"][0]["handled"], false);
+    // The votes are those of the chat's own person, whoever the sidebar shows.
+    w.db.write(|tx| {
+        let other = helm_profiles::store::create(tx, "Other", None, None, 0).unwrap();
+        helm_profiles::store::set_active(tx, Some(&other.id)).unwrap();
+        tx.execute("UPDATE chats SET profile_id = ?1 WHERE id = 'c1'", [&w.pid])
+    })
+    .unwrap();
+    assert_eq!(read(&ctx, json!({})).unwrap()["count"], 1);
     // A reason nobody wrote, a missing section and a missing lesson are refused.
     assert!(w
         .r

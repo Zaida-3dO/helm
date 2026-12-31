@@ -150,6 +150,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_settings", Class::Denied(SETTINGS)),
     ("app_show_images", Class::Denied(LOCAL)),
     ("app_show_library_items", Class::Denied(LIBRARY)),
+    ("app_spanish_votes", Class::Denied(LOCAL)),
     ("app_stage_settings", Class::Denied(CONSENT)),
     ("app_startup_done", Class::Denied(LOCAL)),
     ("app_startup_turn_end", Class::Denied(CONSENT)),
