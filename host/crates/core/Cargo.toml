@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 # Tests only: `now_ms` follows the test runtime's clock, which a test can pause and move.
 test-clock = []
+# Tests only: named share links pass through uncaught, to show that a test can find one.
+test-uncaught = []
 
 [dependencies]
 helm-platform.workspace = true

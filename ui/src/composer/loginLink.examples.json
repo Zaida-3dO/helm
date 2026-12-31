@@ -1,0 +1,145 @@
+{
+  "placeholder": "[login link kept by Helm]",
+  "matches": [
+    {
+      "name": "alone",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "surrounded by text",
+      "text": "here it is: https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef thanks",
+      "redacted": "here it is: [login link kept by Helm] thanks",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "upper case",
+      "text": "HTTPS://Share.Dashlane.COM/00000000-1111-2222-3333-444444444444#0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+      ]
+    },
+    {
+      "name": "percent-encoded hash",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444%230123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "line break in the key",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123\n456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "windows line break and indent in the address",
+      "text": "https://share.dashla\r\n  ne.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.",
+      "redacted": "[login link kept by Helm].",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "line break before the hash",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444\n#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "two in one message",
+      "text": "first https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsecond https://share.dashlane.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee#fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "redacted": "first [login link kept by Helm]\nsecond [login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "https://share.dashlane.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee#fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+      ]
+    },
+    {
+      "name": "same link twice",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm] [login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "in angle brackets",
+      "text": "<https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef>",
+      "redacted": "<[login link kept by Helm]>",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "in a markdown link",
+      "text": "[the login](https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)",
+      "redacted": "[the login]([login link kept by Helm])",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "non-ascii around",
+      "text": "café → https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ←",
+      "redacted": "café → [login link kept by Helm] ←",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    }
+  ],
+  "misses": [
+    {
+      "name": "key one short",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde"
+    },
+    {
+      "name": "key one short, then words",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde end"
+    },
+    {
+      "name": "address one short",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-44444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "no key",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444"
+    },
+    {
+      "name": "plain http",
+      "text": "http://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "another host",
+      "text": "https://share.dashlane.com.example/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "another subdomain",
+      "text": "https://app.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "a space inside",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123 456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "not hex in the key",
+      "text": "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdzz"
+    },
+    {
+      "name": "the site alone",
+      "text": "see https://share.dashlane.com/ for details"
+    }
+  ]
+}

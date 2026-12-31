@@ -9,6 +9,7 @@
 //! | [`drafts`] | `draft_revision` compare-and-set |
 //! | [`hidden`] | invisible and direction-changing characters, screened out of labels and shortcuts |
 //! | [`secrets`] | the check for text that looks like a credential |
+//! | [`share_link`] | a password share link caught in text, before anything else reads it |
 //! | [`hostlog`] | the host's own log in a rolling file, for release builds without a console |
 //! | [`prefs`] | the preference registry and its classes |
 //! | [`credentials`] | AES-256-GCM envelopes; key in Credential Manager |
@@ -34,6 +35,7 @@ pub mod recovery;
 pub mod revisions;
 pub mod scope;
 pub mod secrets;
+pub mod share_link;
 pub mod shown_files;
 pub mod trail;
 
