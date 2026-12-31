@@ -220,6 +220,19 @@ pub fn save(tx: &Transaction<'_>, profile: &str, s: &EsSettings) -> R<()> {
     Ok(())
 }
 
+/// Keep the newest records of each person. A message older than them all counts as not on.
+pub fn prune_hist(tx: &Transaction<'_>) -> R<()> {
+    tx.execute(
+        "DELETE FROM es_settings_hist WHERE rowid IN (
+             SELECT rowid FROM (
+                 SELECT rowid, ROW_NUMBER() OVER (PARTITION BY profile_id
+                     ORDER BY at DESC, rowid DESC) AS n
+                 FROM es_settings_hist) WHERE n > 500)",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Write a record into the history as in force from now.
 fn remember(tx: &Transaction<'_>, profile: &str, s: &EsSettings) -> R<()> {
     tx.execute(

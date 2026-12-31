@@ -129,6 +129,7 @@ export function installSelectionCard(): () => void {
       lines: lines.length ? lines : [snapped.getBoundingClientRect()],
       sentence: whole ? undefined : sentence?.text,
       english: store.englishFor(row) ?? null,
+      chatId: store.chatOfRow(row),
       whole,
       keep: () => undefined,
     });

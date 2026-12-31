@@ -10,6 +10,7 @@ use crate::render::schema;
 use helm_core::db::Database;
 use helm_hosttools::settings_ext::chat_profile;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 /// `since` as milliseconds: a number passes through, a `YYYY-MM-DD` date is that day at midnight
@@ -72,17 +73,28 @@ fn votes(ctx: &ToolCtx, a: Value) -> ToolResult {
         .get("includeHandled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let who = a
+        .get("person")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|w| !w.is_empty());
     let profile = db
-        .snapshot(|tx| {
+        .snapshot(|tx| match who {
+            Some(who) => tx
+                .query_row(
+                    "SELECT id FROM profiles WHERE id = ?1 OR name = ?1 COLLATE NOCASE LIMIT 1",
+                    [who],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional(),
             // The person the calling chat belongs to, not whoever the sidebar shows right now.
-            Ok::<_, rusqlite::Error>(
+            None => Ok::<_, rusqlite::Error>(Some(
                 chat_profile(tx, &ctx.caller_chat_id).unwrap_or_else(|| viewer_of(tx)),
-            )
+            )),
         })
-        .map_err(|e| ToolError::maybe(e.to_string()))?;
-    let rows = db
-        .snapshot(|tx| schema::votes_since(tx, &profile, since, limit, handled_too))
-        .map_err(|e| ToolError::maybe(e.to_string()))?;
+        .map_err(|e| ToolError::maybe(e.to_string()))?
+        .ok_or_else(|| ToolError::refused("No person here has that name or id."))?;
+    // Marked before the read, so a vote changed since the last read comes back unmarked.
     let marked = match a.get("markHandled") {
         Some(Value::Array(ids)) => {
             let ids: Vec<i64> = ids.iter().filter_map(Value::as_i64).collect();
@@ -91,11 +103,20 @@ fn votes(ctx: &ToolCtx, a: Value) -> ToolResult {
         }
         _ => 0,
     };
+    let rows = db
+        .write(|tx| {
+            let rows = schema::votes_since(tx, &profile, since, limit, handled_too)?;
+            let ids: Vec<i64> = rows.iter().map(|v| v.id).collect();
+            schema::votes_mark_read(tx, &ids, helm_core::now_ms())?;
+            Ok::<_, rusqlite::Error>(rows)
+        })
+        .map_err(|e| ToolError::maybe(e.to_string()))?;
     let guidance = ctx.services.get::<helm_core::profile::Profile>().map(|p| {
         let path = p.dir.join(lesson::GUIDANCE_FILE);
         let version = lesson::extra_guidance(&p.dir).map(|(_, v)| v);
         json!({
-            "path": path.to_string_lossy(),
+            // Without Windows' verbatim prefix, which would only confuse the reader.
+            "path": path.to_string_lossy().trim_start_matches(r"\\?\"),
             "version": version,
             "note": "Change this file to guide future lessons; put your new version number on its version: line.",
         })
@@ -124,14 +145,15 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
             "app_spanish_votes",
-            "What the person this chat belongs to thought of each section of their \"Learn more\" Spanish lessons: up or down, with the reasons, the selection, the sentence, the section, the model and the guide version. For a scheduled review: read the votes no review has handled yet, find the patterns, improve the guidance file the answer names (and bump its version line), then mark the votes you acted on as handled.",
+            "What the person this chat belongs to (or `person`) thought of each section of their \"Learn more\" Spanish lessons: up or down, with the reasons, the selection, the sentence, the section, the model and the guide version. For a scheduled review: read the votes no review has handled yet, find the patterns, improve the guidance file the answer names (and bump its version line), then mark the votes you acted on as handled.",
             json!({
                 "type": "object",
                 "properties": {
                     "since": {"type": ["string", "integer"], "description": "Only the votes at or after this moment: a time in milliseconds since 1970, or a date as YYYY-MM-DD (that day at midnight UTC). Left out: all of them."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "At most this many votes, oldest first. Default 100."},
+                    "person": {"type": "string", "maxLength": 64, "description": "A profile name or id: that person's votes."},
                     "includeHandled": {"type": "boolean", "description": "Also the votes an earlier review handled. Default false."},
-                    "markHandled": {"type": "array", "items": {"type": "integer"}, "description": "The ids of the votes you acted on, to mark them handled so the next review does not read them again."}
+                    "markHandled": {"type": "array", "items": {"type": "integer"}, "description": "The ids of the votes you acted on, to mark them handled so the next review does not read them again. One changed since you read it stays."}
                 },
                 "additionalProperties": false
             }),

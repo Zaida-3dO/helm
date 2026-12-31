@@ -122,7 +122,13 @@ pub fn register_ops(reg: &mut OpRegistry) {
         }
         let words: Vec<String> = a.words.iter().take(40).cloned().collect();
         let answer = r
-            .word_meaning(&who, &a.sentence, &words, a.english.as_deref())
+            .word_meaning(
+                &who,
+                &a.sentence,
+                &words,
+                a.english.as_deref(),
+                a.chat_id.as_deref(),
+            )
             .map_err(ApiError::bad_args)?;
         to_value(&answer)
     })
@@ -136,6 +142,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
                 a.sentence.as_deref(),
                 a.english.as_deref(),
                 a.again.unwrap_or(false),
+                a.chat_id.as_deref(),
             )
             .map_err(ApiError::bad_args)?;
         to_value(&answer)
@@ -226,6 +233,8 @@ struct WordArgs {
     english: Option<String>,
     #[serde(default)]
     again: Option<bool>,
+    #[serde(default, rename = "chatId")]
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +263,8 @@ struct LessonArgs {
     english: Option<String>,
     #[serde(default)]
     again: Option<bool>,
+    #[serde(default, rename = "chatId")]
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]

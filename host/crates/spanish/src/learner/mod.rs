@@ -226,7 +226,12 @@ impl Learner {
                     let all = span.len() <= 3;
                     for l in span {
                         // A long selection only teaches the words that were weak.
-                        if !all && !view.weak_at_view.iter().any(|w| w.eq_ignore_ascii_case(&l)) {
+                        if !all
+                            && !view
+                                .weak_at_view
+                                .iter()
+                                .any(|w| w.to_lowercase() == l.to_lowercase())
+                        {
                             continue;
                         }
                         if spanned.insert(l.clone()) {

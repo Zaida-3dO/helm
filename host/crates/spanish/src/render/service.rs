@@ -102,6 +102,8 @@ pub(crate) struct RenderJob {
     lang: Lang,
     again: bool,
     rerender: bool,
+    /// The reader asked for it, so it is made although the layer is off for the chat.
+    asked: bool,
     chat_id: Option<String>,
     message_id: Option<i64>,
     source: Source,
@@ -131,6 +133,8 @@ pub(crate) struct WordJob {
     words: Vec<String>,
     /// Prepared behind a finished translation, so a hover is instant: behind everything else.
     prepared: bool,
+    /// The chat the sentence was read in: its answer is forgotten with it.
+    chat_id: Option<String>,
 }
 
 pub(crate) struct LessonJob {
@@ -142,6 +146,7 @@ pub(crate) struct LessonJob {
     english: Option<String>,
     /// "Make it again": the stored parts and sections are left behind and it is all made anew.
     again: bool,
+    chat_id: Option<String>,
 }
 
 pub(crate) enum Work {
@@ -157,6 +162,7 @@ impl Job for Work {
             (Work::Render(a), Work::Render(b)) => {
                 a.again |= b.again;
                 a.rerender |= b.rerender;
+                a.asked |= b.asked;
                 for t in b.targets {
                     if !a.targets.contains(&t) {
                         a.targets.push(t);
@@ -176,6 +182,7 @@ impl Job for Work {
                 }
             }
             (Work::Word(a), Work::Word(b)) => {
+                a.prepared &= b.prepared;
                 for w in &b.words {
                     if !a.words.contains(w) {
                         a.words.push(w.clone());
@@ -219,6 +226,8 @@ pub struct Renderer {
     /// there, where an agent may change it without a release.
     guidance: Mutex<Option<PathBuf>>,
     pauses: Mutex<HashMap<String, Pause>>,
+    /// Sentences a card asked about while their prepared job was running: it stops waiting.
+    looked_at: Mutex<HashSet<String>>,
     snapshots: Mutex<HashMap<String, (i64, Snapshot)>>,
     cfg: Config,
     me: Weak<Renderer>,
@@ -226,6 +235,11 @@ pub struct Renderer {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether two words are the same but for their capitals, accented ones included.
+fn same_word(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 fn render_key(profile: &str, kind: Kind, mode: EsMode, sha: &str) -> String {
@@ -294,6 +308,7 @@ impl Renderer {
             phone: Mutex::new(None),
             guidance: Mutex::new(None),
             pauses: Mutex::new(HashMap::new()),
+            looked_at: Mutex::default(),
             snapshots: Mutex::new(HashMap::new()),
             cfg,
             me: me.clone(),
@@ -311,7 +326,10 @@ impl Renderer {
             }
         }));
         let now = helm_core::now_ms();
-        let _ = self.db.write(|tx| schema::prune(tx, now));
+        let _ = self.db.write(|tx| {
+            schema::prune(tx, now)?;
+            settings::prune_hist(tx)
+        });
     }
 
     pub(crate) fn db(&self) -> &Arc<Database> {
@@ -571,7 +589,8 @@ impl Renderer {
                 } else {
                     Class::Reply
                 };
-                let job = self.render_job(profile, &plan, chat_id, id, opts.again, false);
+                let mut job = self.render_job(profile, &plan, chat_id, id, opts.again, false);
+                job.asked = opts.force || opts.again;
                 self.enqueue(job, class, now);
                 stand_in(EsRenderState::Pending, None)
             }
@@ -615,6 +634,7 @@ impl Renderer {
             lang: plan.lang,
             again,
             rerender,
+            asked: false,
             chat_id: Some(chat_id.to_owned()),
             message_id: Some(id),
             source: Source::Desktop,
@@ -820,7 +840,7 @@ impl Renderer {
             .filter(|l| counted.iter().any(|t| &t.lemma == *l && t.weak))
             .cloned()
             .collect();
-        let in_message = |l: &str| lemmas.iter().any(|m| m.eq_ignore_ascii_case(l));
+        let in_message = |l: &str| lemmas.iter().any(|m| same_word(m, l));
         let hovered: Vec<String> = hovered
             .iter()
             .map(|h| h.trim().to_lowercase())
@@ -983,12 +1003,18 @@ impl Renderer {
     /// Wait until the local server can take a message translation: a free slot where the server
     /// says, else no local chat mid-turn. False when it stayed busy too long.
     fn wait_quiet(&self, route: &Value) -> bool {
+        self.wait_quiet_or(route, || false)
+    }
+
+    /// [`wait_quiet`](Self::wait_quiet), ended early once the job is `wanted` now.
+    fn wait_quiet_or(&self, route: &Value, wanted: impl Fn() -> bool) -> bool {
         let start = Instant::now();
-        while !self
-            .translator
-            .free_slots(route)
-            .map(|idle| idle > 0)
-            .unwrap_or_else(|| !self.busy())
+        while !wanted()
+            && !self
+                .translator
+                .free_slots(route)
+                .map(|idle| idle > 0)
+                .unwrap_or_else(|| !self.busy())
         {
             if start.elapsed() >= self.cfg.busy_max {
                 return false;
@@ -1061,8 +1087,20 @@ impl Renderer {
         }
     }
 
+    /// Whether Spanish is still shown in one of these chats: work nobody asked for is left out
+    /// once it was switched off while the job waited.
+    fn still_on<'a>(&self, profile: &str, mut chats: impl Iterator<Item = &'a str>) -> bool {
+        let now = helm_core::now_ms();
+        chats.any(|c| self.active(profile, Some(c), now).active)
+    }
+
     fn run_render(&self, job: RenderJob) {
         let now = helm_core::now_ms();
+        let on_its_own = !job.asked && job.source == Source::Desktop && job.phones.is_empty();
+        if on_its_own && !self.still_on(&job.profile, job.targets.iter().map(|(c, _)| c.as_str())) {
+            self.emit_rendering(&job.targets);
+            return;
+        }
         let key = render_key(&job.profile, job.kind, job.mode, &job.sha);
         let done = self.make_rendering(&job, now);
         match &done {
@@ -1078,7 +1116,7 @@ impl Renderer {
             // The marked words of it get their in-sentence answers prepared behind this job.
             if self.cfg.prepare {
                 let english = (job.kind == Kind::Reply).then_some(job.text.as_str());
-                self.prepare_words(&job.profile, row, english, now);
+                self.prepare_words(&job.profile, job.chat_id.as_deref(), row, english, now);
             }
         }
     }
@@ -1613,6 +1651,7 @@ impl Renderer {
             lang,
             again: false,
             rerender: false,
+            asked: true,
             chat_id: chat_here.map(str::to_owned),
             message_id,
             source: Source::Phone,
@@ -1756,6 +1795,7 @@ impl Renderer {
         sentence: &str,
         words: &[String],
         english: Option<&str>,
+        chat_id: Option<&str>,
     ) -> Result<EsWordMeaning, String> {
         let text = sentence.trim();
         if text.is_empty() || words.is_empty() {
@@ -1770,7 +1810,7 @@ impl Renderer {
         let missing: Vec<String> = words
             .iter()
             .map(|w| w.trim().to_owned())
-            .filter(|w| !w.is_empty() && !stored.iter().any(|u| u.key.eq_ignore_ascii_case(w)))
+            .filter(|w| !w.is_empty() && !stored.iter().any(|u| same_word(&u.key, w)))
             .collect();
         if missing.is_empty() {
             return Ok(EsWordMeaning {
@@ -1782,6 +1822,7 @@ impl Renderer {
         }
         let key = word_key(&sha);
         if self.queue.is_running(&key) {
+            lock(&self.looked_at).insert(key);
             return Ok(EsWordMeaning {
                 sha,
                 state: EsRenderState::Pending,
@@ -1806,6 +1847,7 @@ impl Renderer {
             english: english.map(str::to_owned),
             words: missing,
             prepared: false,
+            chat_id: chat_id.map(str::to_owned),
         };
         self.push_word(job);
         Ok(EsWordMeaning {
@@ -1843,6 +1885,28 @@ impl Renderer {
 
     fn run_word(&self, job: WordJob) {
         let key = word_key(&job.sha);
+        if job.prepared {
+            let chat = job.chat_id.as_deref();
+            if chat.is_some() && !self.still_on(&job.profile, chat.into_iter()) {
+                return;
+            }
+            // Prepared answers wait for room like a message translation; one left out is asked
+            // when a card wants it.
+            let preferred = self
+                .db
+                .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
+                .unwrap_or_default();
+            let quiet = self
+                .translator
+                .route(preferred.as_deref())
+                .is_ok_and(|route| {
+                    self.wait_quiet_or(&route, || lock(&self.looked_at).contains(&key))
+                });
+            lock(&self.looked_at).remove(&key);
+            if !quiet {
+                return;
+            }
+        }
         let outcome: Result<Vec<EsWordUnit>, (EsRenderState, String)> = (|| {
             let preferred = self
                 .db
@@ -1883,12 +1947,18 @@ impl Renderer {
                         .map(|(r, _)| serde_json::from_str(&r).unwrap_or_default())
                         .unwrap_or_default();
                     for u in units {
-                        if !all.iter().any(|s| s.key.eq_ignore_ascii_case(&u.key)) {
+                        if !all.iter().any(|s| same_word(&s.key, &u.key)) {
                             all.push(u);
                         }
                     }
                     let kept = serde_json::to_string(&all).unwrap_or_default();
-                    schema::word_put(tx, &job.sha, &kept, helm_core::now_ms())
+                    schema::word_put(
+                        tx,
+                        &job.sha,
+                        &kept,
+                        job.chat_id.as_deref(),
+                        helm_core::now_ms(),
+                    )
                 });
                 self.unpause(&key);
             }
@@ -1906,7 +1976,14 @@ impl Renderer {
 
     /// The marked words of a finished translation get their in-sentence answers prepared, one call
     /// per sentence, behind everything else in the line: a hover is then instant. A sentence already stored is not asked about again.
-    fn prepare_words(&self, profile: &str, row: &Row, english: Option<&str>, now: i64) {
+    fn prepare_words(
+        &self,
+        profile: &str,
+        chat_id: Option<&str>,
+        row: &Row,
+        english: Option<&str>,
+        now: i64,
+    ) {
         let analysis = match self.analyse_row(profile, row, now) {
             Ok(a) => a,
             Err(_) => return,
@@ -1936,7 +2013,7 @@ impl Renderer {
             let stored = self.stored_units(&sha);
             let missing: Vec<String> = asked
                 .into_iter()
-                .filter(|w| !stored.iter().any(|u| u.key.eq_ignore_ascii_case(w)))
+                .filter(|w| !stored.iter().any(|u| same_word(&u.key, w)))
                 .collect();
             if missing.is_empty() {
                 continue;
@@ -1949,6 +2026,7 @@ impl Renderer {
                 english: english.map(str::to_owned),
                 words: missing,
                 prepared: true,
+                chat_id: chat_id.map(str::to_owned),
             });
         }
     }
@@ -1967,6 +2045,7 @@ impl Renderer {
         sentence: Option<&str>,
         english: Option<&str>,
         again: bool,
+        chat_id: Option<&str>,
     ) -> Result<EsLessonAnswer, String> {
         let selection = selection.trim();
         let n = selection.chars().count();
@@ -2025,6 +2104,7 @@ impl Renderer {
                     selection,
                     sentence,
                     english,
+                    chat_id,
                     now,
                 )
             })
@@ -2038,6 +2118,7 @@ impl Renderer {
                 sentence: sentence.map(str::to_owned),
                 english: english.map(str::to_owned),
                 again,
+                chat_id: chat_id.map(str::to_owned),
             }),
             now,
         );
@@ -2173,6 +2254,7 @@ impl Renderer {
                     &job.selection,
                     job.sentence.as_deref(),
                     job.english.as_deref(),
+                    job.chat_id.as_deref(),
                     helm_core::now_ms(),
                 )
             });

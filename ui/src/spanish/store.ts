@@ -329,6 +329,10 @@ export class SpanishStore {
   // ---- The reader's choices ----
 
   /** The reader translated a selection that touches these rows: their views carry it. */
+  chatOfRow(rowId: number): string | undefined {
+    return this.rowChat.get(rowId);
+  }
+
   noteSpan(rowIds: number[], text: string): void {
     for (const id of rowIds) {
       const chat = this.rowChat.get(id);
@@ -426,14 +430,14 @@ export class SpanishStore {
 
   /** What a sentence's words mean in it: the stored answer when every word is there, else a call.
    * The card looks again while it is open, so a `pending` answer fills in without a button. */
-  askWord(sentence: string, words: string[], english?: string | null, again?: boolean): Promise<EsWordMeaning | null> {
+  askWord(sentence: string, words: string[], english?: string | null, again?: boolean, chatId?: string): Promise<EsWordMeaning | null> {
     const cached = this.meanings.get(sentence);
     if (cached && !again) {
       const missing = words.filter((w) => !cached.units.some((u) => u.key.toLowerCase() === w.trim().toLowerCase()));
       if (missing.length === 0) return Promise.resolve(cached);
     }
     return this.ops
-      .word({ sentence, words, english: english ?? null, ...(again ? { again: true } : {}) })
+      .word({ sentence, words, english: english ?? null, ...(again ? { again: true } : {}), ...(chatId ? { chatId } : {}) })
       .then((m) => {
         this.meanings.set(sentence, m);
         this.bump();

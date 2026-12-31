@@ -92,7 +92,7 @@ export function esOps(api: Api) {
       api<{ rows: EsWordInfoRow[] }>('es_word_info', { words }).then((r) => r.rows),
     /** What the asked-about words mean in one sentence: the stored entries when every word is
      * there, else `pending`; `again` asks past a refusal. */
-    word: (req: { sentence: string; words: string[]; english?: string | null; again?: boolean }) =>
+    word: (req: { sentence: string; words: string[]; english?: string | null; again?: boolean; chatId?: string }) =>
       api<EsWordMeaning>('es_word', { ...req }),
     /** Whether this computer has the voice service, and the voice the card would use. */
     speechState: () => api<EsSpeechState>('es_speech_state', {}),
@@ -100,7 +100,7 @@ export function esOps(api: Api) {
     speak: (text: string) => api<{ bytes: string }>('es_speak', { text }),
     /** A "Learn more" lesson about a selection: the stored one when it is ready, `pending` while
      * it is being made (look again while it is), `again` is "Make it again". */
-    lesson: (req: { selection: string; sentence?: string | null; english?: string | null; again?: boolean }) =>
+    lesson: (req: { selection: string; sentence?: string | null; english?: string | null; again?: boolean; chatId?: string }) =>
       api<EsLessonAnswer>('es_lesson', { ...req }),
     /** The reader's up or down on one section of a lesson, with the reasons and their own words. */
     lessonVote: (req: { lessonId: number; section: number; up: boolean; reasons?: string[]; note?: string | null }) =>

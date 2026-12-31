@@ -28,6 +28,8 @@ pub const KEEP_PHONE: i64 = 2_000;
 pub const KEEP_LESSONS: i64 = 2_000;
 /// Selections older than this are removed when the service starts.
 const KEEP_SPAN_DAYS: i64 = 30;
+/// The most sentences whose word answers are kept.
+const KEEP_WORDS: i64 = 20_000;
 
 type R<T> = rusqlite::Result<T>;
 
@@ -127,6 +129,30 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
              handled       INTEGER NOT NULL DEFAULT 0,
              UNIQUE (lesson_id, section, section_json)
          );",
+    )?;
+    // `read_at`: a review marks handled only what it has read. `chat_id`: an answer about a
+    // chat's sentence goes when the chat does.
+    let chat = "TEXT REFERENCES chats(id) ON DELETE CASCADE";
+    for (table, column, definition) in [
+        ("es_vote", "read_at", "INTEGER"),
+        ("es_word", "chat_id", chat),
+        ("es_lesson", "chat_id", chat),
+    ] {
+        let there: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, column],
+            |r| r.get(0),
+        )?;
+        if !there {
+            tx.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+                [],
+            )?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS es_word_by_chat ON es_word(chat_id);
+         CREATE INDEX IF NOT EXISTS es_lesson_by_chat ON es_lesson(chat_id);",
     )
 }
 
@@ -141,11 +167,20 @@ pub fn word_find(tx: &Transaction<'_>, sha: &str) -> R<Option<(String, i64)>> {
 }
 
 /// Keep a sentence's entries: the asked-about words already stored stay, the new ones join them.
-pub fn word_put(tx: &Transaction<'_>, sha: &str, result: &str, now: i64) -> R<()> {
+pub fn word_put(
+    tx: &Transaction<'_>,
+    sha: &str,
+    result: &str,
+    chat_id: Option<&str>,
+    now: i64,
+) -> R<()> {
+    // A chat on another PC has no row here, so its answer is tied to none.
     tx.execute(
-        "INSERT INTO es_word (text_sha, result, created_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(text_sha) DO UPDATE SET result = excluded.result, created_at = excluded.created_at",
-        params![sha, result, now],
+        "INSERT INTO es_word (text_sha, result, created_at, chat_id)
+         VALUES (?1, ?2, ?3, (SELECT id FROM chats WHERE id = ?4))
+         ON CONFLICT(text_sha) DO UPDATE SET result = excluded.result,
+             created_at = excluded.created_at, chat_id = COALESCE(es_word.chat_id, excluded.chat_id)",
+        params![sha, result, now, chat_id],
     )?;
     Ok(())
 }
@@ -166,6 +201,11 @@ pub fn prune(tx: &Transaction<'_>, now: i64) -> R<()> {
                  SELECT rowid, ROW_NUMBER() OVER (PARTITION BY profile_id ORDER BY rowid DESC) AS n
                  FROM es_phone) WHERE n > ?1)",
         [KEEP_PHONE],
+    )?;
+    tx.execute(
+        "DELETE FROM es_word WHERE text_sha IN (
+             SELECT text_sha FROM es_word ORDER BY created_at DESC LIMIT -1 OFFSET ?1)",
+        [KEEP_WORDS],
     )?;
     tx.execute(
         "DELETE FROM es_span WHERE created_at < ?1",
@@ -575,15 +615,18 @@ pub fn lesson_start(
     selection: &str,
     sentence: Option<&str>,
     english: Option<&str>,
+    chat_id: Option<&str>,
     now: i64,
 ) -> R<()> {
     tx.execute(
         "INSERT INTO es_lesson (profile_id, text_sha, sentence_sha, state, selection, sentence,
-                                    english, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?7)
+                                    english, created_at, updated_at, chat_id)
+         VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?7,
+                 (SELECT id FROM chats WHERE id = ?8))
          ON CONFLICT(profile_id, text_sha, sentence_sha) DO UPDATE SET
              state = 'pending', parts = NULL, sections = NULL, reason = NULL,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at,
+             chat_id = COALESCE(es_lesson.chat_id, excluded.chat_id)",
         params![
             profile,
             text_sha,
@@ -591,7 +634,8 @@ pub fn lesson_start(
             selection,
             sentence,
             english,
-            now
+            now,
+            chat_id
         ],
     )?;
     Ok(())
@@ -720,7 +764,7 @@ pub fn vote_put(
          ON CONFLICT(lesson_id, section, section_json) DO UPDATE SET
              up = excluded.up, reasons = excluded.reasons, note = excluded.note, model = excluded.model,
              guide_version = excluded.guide_version, created_at = excluded.created_at,
-             handled = 0",
+             handled = 0, read_at = NULL",
         params![
             profile,
             lesson_id,
@@ -757,12 +801,25 @@ pub fn votes_since(
     rows.collect()
 }
 
-/// Mark votes as handled; answers how many there were.
+/// Note that a review has read these votes.
+pub fn votes_mark_read(tx: &Transaction<'_>, ids: &[i64], now: i64) -> R<()> {
+    for id in ids {
+        tx.execute(
+            "UPDATE es_vote SET read_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+    }
+    Ok(())
+}
+
+/// Mark votes as handled; answers how many there were. One changed since it was read, or never
+/// read, stays for the next review.
 pub fn votes_mark_handled(tx: &Transaction<'_>, profile: &str, ids: &[i64]) -> R<u32> {
     let mut n = 0;
     for id in ids {
         n += tx.execute(
-            "UPDATE es_vote SET handled = 1 WHERE id = ?1 AND profile_id = ?2",
+            "UPDATE es_vote SET handled = 1
+             WHERE id = ?1 AND profile_id = ?2 AND read_at IS NOT NULL",
             params![id, profile],
         )? as u32;
     }

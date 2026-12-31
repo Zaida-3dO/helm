@@ -161,6 +161,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
       lines: [box],
       sentence: written ?? drawn ?? r.spanish ?? null,
       english: store.englishFor(row.id) ?? null,
+      chatId: row.chatId,
       keep: hold,
     });
   };

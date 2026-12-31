@@ -47,6 +47,8 @@ export interface CardPayload {
   /** The sentence the head sits in, and the English original of the message: the model's context. */
   sentence?: string | null;
   english?: string | null;
+  /** The chat it was read in: the model's answers about it are forgotten with it. */
+  chatId?: string;
   /** The selection is a whole sentence or several: the translation is the main thing, and the
    * sentence is not drawn again. */
   whole?: boolean;
@@ -163,7 +165,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
       const sentence = at.sentence;
       store.wordInfoFor([at.head]);
       const ask = (again: boolean) =>
-        void store.askWord(sentence, [at.head], at.english ?? null, again).then((m) => {
+        void store.askWord(sentence, [at.head], at.english ?? null, again, at.chatId).then((m) => {
           if (!live || !m) return;
           setMeaning(m);
           if (m.state === 'pending') later(() => ask(false));
@@ -354,6 +356,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
                 selection: at.whole ? head : heading,
                 sentence: at.sentence ?? null,
                 english: at.english ?? null,
+                chatId: at.chatId,
                 translation: answer ?? null,
               })
             }

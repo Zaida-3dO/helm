@@ -1317,6 +1317,17 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
         (EsRenderState::Ready, Some("Hola, gracias."))
     );
     assert_eq!(w.history(), history);
+
+    // Switched off while messages wait in the line: only the one already being made is.
+    let [.., his_english, his_spanish] = w.ids;
+    let calls = w.script.calls().len();
+    *w.script.free.lock().unwrap() = Some(0);
+    assert_eq!(w.render(his_english, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(his_spanish, opts).state, EsRenderState::Pending);
+    set_chat(EsChatMode::Off);
+    *w.script.free.lock().unwrap() = Some(1);
+    assert!(w.wait());
+    assert!(w.script.calls().len() <= calls + 1);
 }
 
 #[test]
@@ -1479,6 +1490,7 @@ fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_aske
             "El psicólogo habló.",
             std::slice::from_ref(&word.surface),
             None,
+            None,
         )
         .unwrap();
     assert_eq!(got.state, EsRenderState::Ready);
@@ -1490,6 +1502,7 @@ fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_aske
             "El psicólogo habló.",
             std::slice::from_ref(&word.surface),
             None,
+            None,
         )
         .unwrap();
     assert_eq!(again.state, EsRenderState::Ready);
@@ -1500,8 +1513,14 @@ fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_aske
     );
     // A word the answer does not carry is asked about, and the stored entry stays.
     let other =
-        w.r.word_meaning(&w.pid, "El psicólogo habló.", &["habló".to_owned()], None)
-            .unwrap();
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            &["habló".to_owned()],
+            None,
+            None,
+        )
+        .unwrap();
     assert_eq!(other.state, EsRenderState::Pending);
     assert!(w.wait());
     let both =
@@ -1510,10 +1529,16 @@ fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_aske
             "El psicólogo habló.",
             &["psicólogo".to_owned(), "habló".to_owned()],
             None,
+            None,
         )
         .unwrap();
     assert_eq!(both.state, EsRenderState::Ready);
     assert_eq!(both.units.len(), 2, "the new entry joins the stored one");
+    // A deleted chat takes the answers about its sentences with it.
+    assert!(w.count("SELECT COUNT(*) FROM es_word") > 0);
+    w.db.write(|tx| tx.execute("DELETE FROM chats WHERE id = 'c1'", []))
+        .unwrap();
+    assert_eq!(w.count("SELECT COUNT(*) FROM es_word"), 0);
 }
 
 #[test]
@@ -1938,6 +1963,7 @@ fn a_lesson_is_made_stored_and_asked_for_again() {
             Some("Se me ha olvidado la llave."),
             Some("I forgot the key."),
             again,
+            None,
         )
         .unwrap()
     };
@@ -1980,10 +2006,14 @@ fn a_lesson_is_made_stored_and_asked_for_again() {
         .all(|(s, p)| s.heading == p.text));
     assert!(w.script.calls().len() > calls);
     // A single word is its own lesson: one part, no chips.
-    let one = w.r.lesson(&w.pid, "olvidado", None, None, false).unwrap();
+    let one =
+        w.r.lesson(&w.pid, "olvidado", None, None, false, None)
+            .unwrap();
     assert_eq!(one.state, EsRenderState::Pending);
     assert!(w.wait());
-    let one = w.r.lesson(&w.pid, "olvidado", None, None, false).unwrap();
+    let one =
+        w.r.lesson(&w.pid, "olvidado", None, None, false, None)
+            .unwrap();
     assert_eq!(one.state, EsRenderState::Ready);
     assert_eq!(one.parts.len(), 1);
     assert_eq!(one.sections.len(), 1);
@@ -1994,12 +2024,12 @@ fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
     let w = world();
     // The table's word is not in the word list: it is left out, and one bad block asks nothing.
     let first =
-        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false)
+        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false, None)
             .unwrap();
     assert_eq!(first.state, EsRenderState::Pending);
     assert!(w.wait());
     let after =
-        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false)
+        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false, None)
             .unwrap();
     assert_eq!(after.state, EsRenderState::Ready, "{:?}", after.reason);
     let section = &after.sections[0];
@@ -2021,19 +2051,23 @@ fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
 
     // Parts that never come leave the selection as one part, not a failed lesson.
     let sel = "NOPARTS por favor y gracias";
-    w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    w.r.lesson(&w.pid, sel, None, None, false, None).unwrap();
     assert!(w.wait());
-    let whole = w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    let whole = w.r.lesson(&w.pid, sel, None, None, false, None).unwrap();
     assert_eq!(whole.state, EsRenderState::Ready, "{:?}", whole.reason);
     assert_eq!(whole.parts.len(), 1);
     assert_eq!(sections(&w).len(), 2);
 
     // Examples that never use the phrase: asked once more with the reasons, then the block goes
     // and the meaning stays.
-    let noex = w.r.lesson(&w.pid, "NOEX favor", None, None, false).unwrap();
+    let noex =
+        w.r.lesson(&w.pid, "NOEX favor", None, None, false, None)
+            .unwrap();
     assert_eq!(noex.state, EsRenderState::Pending);
     assert!(w.wait());
-    let noex = w.r.lesson(&w.pid, "NOEX favor", None, None, false).unwrap();
+    let noex =
+        w.r.lesson(&w.pid, "NOEX favor", None, None, false, None)
+            .unwrap();
     assert_eq!(noex.state, EsRenderState::Ready, "{:?}", noex.reason);
     assert!(noex.sections[0]
         .blocks
@@ -2053,12 +2087,12 @@ fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
 fn the_votes_are_stored_with_everything_an_agent_reads() {
     let w = world();
     let lesson =
-        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false, None)
             .unwrap();
     assert_eq!(lesson.state, EsRenderState::Pending);
     assert!(w.wait());
     let lesson =
-        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false, None)
             .unwrap();
     assert_eq!(lesson.state, EsRenderState::Ready);
     let id = lesson.id;
@@ -2095,7 +2129,13 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     // The section as plain text, for the review to read.
     let text = super::lesson::section_text(&v.section.heading, &v.section.blocks);
     assert!(text.contains(&v.section.heading));
-    // Marked handled, and only the ones named.
+    // Marked handled, and only the ones named that a review has read.
+    let n =
+        w.db.write(|tx| super::schema::votes_mark_handled(tx, &w.pid, &[v.id]))
+            .unwrap();
+    assert_eq!(n, 0, "never read");
+    w.db.write(|tx| super::schema::votes_mark_read(tx, &[v.id], 1))
+        .unwrap();
     let n =
         w.db.write(|tx| super::schema::votes_mark_handled(tx, &w.pid, &[v.id]))
             .unwrap();
@@ -2134,6 +2174,15 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     let again = read(&ctx, json!({})).unwrap();
     assert_eq!(again["count"], 1);
     assert_eq!(again["votes"][0]["handled"], false);
+    // Changed again after that read: marking it leaves it for the next review.
+    let id_read = again["votes"][0]["id"].clone();
+    w.r.vote(&w.pid, id, 0, false, &["too_long".to_owned()], None)
+        .unwrap();
+    let kept = read(&ctx, json!({ "markHandled": [id_read] })).unwrap();
+    assert_eq!((&kept["marked"], &kept["count"]), (&json!(0), &json!(1)));
+    // Another person's are read by naming them.
+    assert_eq!(read(&ctx, json!({"person": w.pid})).unwrap()["count"], 1);
+    assert!(read(&ctx, json!({"person": "nobody"})).is_err());
     // The votes are those of the chat's own person, whoever the sidebar shows.
     w.db.write(|tx| {
         let other = helm_profiles::store::create(tx, "Other", None, None, 0).unwrap();
@@ -2151,7 +2200,7 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     assert!(w.r.vote(&w.pid, id + 999, 0, true, &[], None).is_err());
     // The answer carries the vote, so the dialog draws it.
     let answer =
-        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false, None)
             .unwrap();
     assert_eq!(
         answer.votes,
@@ -2171,7 +2220,7 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     .unwrap();
     w.r.vote(&w.pid, id, 0, true, &[], None).unwrap();
     let answer =
-        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false, None)
             .unwrap();
     assert_eq!((answer.votes.len(), answer.votes[0].up), (1, true));
     let kept =

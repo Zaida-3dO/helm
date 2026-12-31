@@ -45,6 +45,8 @@ export interface LessonPayload {
   english?: string | null;
   /** The translation the card already had, shown at once. */
   translation?: string | null;
+  /** The chat it was read in: the lesson is forgotten with it. */
+  chatId?: string;
 }
 
 /** One dialog at a time, in a root of its own. */
@@ -122,6 +124,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
           selection: at.selection,
           sentence: at.sentence ?? null,
           english: at.english ?? null,
+          chatId: at.chatId,
           ...(again ? { again: true } : {}),
         })
         .then((a) => setAnswer(a))
@@ -140,7 +143,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         // A refused call is looked at again too: the lesson may be there a moment later. Three
         // in a row and the dialog says it could not read the lesson, rather than spin for ever.
         const a = await store.ops
-          .lesson({ selection: at.selection, sentence: at.sentence ?? null, english: at.english ?? null })
+          .lesson({ selection: at.selection, sentence: at.sentence ?? null, english: at.english ?? null, chatId: at.chatId })
           .catch(() => undefined);
         if (!live) return;
         if (a) {
@@ -243,12 +246,19 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         lines: Array.from(el.getClientRects()),
         sentence: el.closest('[data-es-sentence]')?.getAttribute('data-es-sentence') ?? null,
         english: null,
+        chatId: at.chatId,
         noLesson: true,
         keep: () => undefined,
       });
     },
-    [store],
+    [store, at],
   );
+
+  // The pointer's rest on a word before its card opens; left early, or the dialog closed, it
+  // opens nothing.
+  const dwell = useRef<number | undefined>(undefined);
+  const stopDwell = useCallback(() => window.clearTimeout(dwell.current), []);
+  useEffect(() => stopDwell, [stopDwell]);
 
   const onOver = useCallback(
     (e: MouseEvent) => {
@@ -256,9 +266,10 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
       if (!el || !body.current?.contains(el)) return;
       // A nudge of the pointer on the same word leaves the card be.
       if (store.cardState()?.head === (el.textContent ?? '')) return;
-      window.setTimeout(() => openWordCard(el), WORD_DWELL_MS);
+      stopDwell();
+      dwell.current = window.setTimeout(() => openWordCard(el), WORD_DWELL_MS);
     },
-    [openWordCard, store],
+    [openWordCard, store, stopDwell],
   );
 
   const speak = (text: string) => {
@@ -381,6 +392,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         data-es-lesson=""
         ref={body}
         onMouseOver={onOver}
+        onMouseOut={stopDwell}
         onFocus={(e) => {
           const el = (e.target as Element | null)?.closest?.('.es-w') as HTMLElement | null;
           if (el) openWordCard(el);
