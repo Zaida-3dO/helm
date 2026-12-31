@@ -8,6 +8,7 @@ import type {
   EsChatMode,
   EsImportCandidate,
   EsImportResult,
+  EsLessonAnswer,
   EsRenderAnswer,
   EsRendering,
   EsSettings,
@@ -97,6 +98,13 @@ export function esOps(api: Api) {
     speechState: () => api<EsSpeechState>('es_speech_state', {}),
     /** The sound of `text`, base64 wav, or a refusal in the error. */
     speak: (text: string) => api<{ bytes: string }>('es_speak', { text }),
+    /** A "Learn more" lesson about a selection: the stored one when it is ready, `pending` while
+     * it is being made (look again while it is), `again` is "Make it again". */
+    lesson: (req: { selection: string; sentence?: string | null; english?: string | null; again?: boolean }) =>
+      api<EsLessonAnswer>('es_lesson', { ...req }),
+    /** The reader's up or down on one section of a lesson, with the reasons and their own words. */
+    lessonVote: (req: { lessonId: number; section: number; up: boolean; reasons?: string[]; note?: string | null }) =>
+      api<Record<string, never>>('es_lesson_vote', { ...req }),
   };
 }
 
@@ -119,4 +127,13 @@ export type SpanishEvent =
   | { kind: 'spanish'; what: 'words' }
   | { kind: 'spanish'; what: 'rendering'; chatId: string; ids: number[] }
   | { kind: 'spanish'; what: 'span'; id: number }
-  | { kind: 'spanish'; what: 'word'; sha: string };
+  | { kind: 'spanish'; what: 'word'; sha: string }
+  | {
+      kind: 'spanish';
+      what: 'lesson';
+      id: number;
+      sha: string;
+      /** `chips`: the parts are in; `section`: one more section arrived; `done`: the lesson is
+       * ready; `failed`: it did not work out. */
+      stage: 'chips' | 'section' | 'done' | 'failed';
+    };

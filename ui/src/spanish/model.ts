@@ -227,3 +227,22 @@ export function otherMeanings(meaning: string, modelOther: string[], senses: str
   }
   return out;
 }
+
+// ---- The lesson ----
+
+/** A table form split at its changing ending: the part it shares with the dictionary form, and
+ * the part that changes (the interface highlights the second). Case and accents aside. */
+export function endingSplit(lemma: string, form: string): [string, string] {
+  const l = lemma.toLocaleLowerCase('es');
+  const f = form.toLocaleLowerCase('es');
+  let i = 0;
+  while (i < l.length && i < f.length && l[i] === f[i]) i += 1;
+  return [form.slice(0, i), form.slice(i)];
+}
+
+/** The vote reasons a thumbs down offers, all optional. */
+export const VOTE_REASONS: Array<{ value: string; label: string }> = [
+  { value: 'wrong', label: 'Wrong' },
+  { value: 'confusing', label: 'Confusing' },
+  { value: 'too_long', label: 'Too long' },
+];

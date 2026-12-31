@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { checkPrompt, renderPrompt, spanPrompt, wordPrompt } from "../src/prompt.ts";
-import { parseCheck, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
+import { checkPrompt, lessonPartsPrompt, lessonSectionPrompt, renderPrompt, SCENE_ICONS, spanPrompt, wordPrompt } from "../src/prompt.ts";
+import { parseCheck, parseLessonParts, parseLessonSection, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
 
 /** A stand-in claude: answers each run with the next entry of a script (the last one repeats). */
 function fakeClaude(answers: string[]): { command: string; commandArgs: string[]; runs: () => number } {
@@ -207,4 +207,103 @@ test("the word prompt says the unit must carry the word and gives examples", () 
   assert.match(p, /<english_original>\nIt is windy in autumn\.\n<\/english_original>/);
   assert.match(wordPrompt("x.", null, ["x"], true), /only the JSON/);
   assert.equal(wordPrompt("x.", null, ["x"], false).includes("<english_original>"), false);
+});
+
+test("the lesson parts and section answers are read leniently", () => {
+  const parts = parseLessonParts(
+    JSON.stringify({
+      parts: [
+        { text: "se me ha olvidado", kind: "unit" },
+        { text: "Se me ha olvidado", kind: "word" },
+        { text: "  ", kind: "word" },
+        { text: "la llave", kind: "nonsense" },
+      ],
+    }),
+  );
+  assert.deepEqual(parts, {
+    parts: [
+      { text: "se me ha olvidado", kind: "unit" },
+      { text: "la llave", kind: "phrase" },
+    ],
+  });
+  assert.equal(parseLessonParts('{"parts": "no"}'), null);
+  assert.equal(parseLessonParts("nothing here"), null);
+  // Chatter around the JSON is dropped; an answer with no blocks is no answer.
+  assert.deepEqual(parseLessonSection('chatter {"blocks":[{"kind":"meaning","text":"x"}]} trailing'), {
+    blocks: [{ kind: "meaning", text: "x" }],
+  });
+  assert.equal(parseLessonSection('{"blocks":[]}'), null);
+  assert.equal(parseLessonSection("no json"), null);
+});
+
+test("a lesson job runs through the lesson tasks", async () => {
+  const parts = fakeClaude(['{"parts":[{"text":"se me ha olvidado","kind":"unit"}]}']);
+  const r = await translate(
+    job({
+      task: "lesson_parts",
+      text: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      english: "I forgot the key.",
+      command: parts.command,
+      commandArgs: parts.commandArgs,
+    }),
+  );
+  assert.deepEqual(r, { parts: [{ text: "se me ha olvidado", kind: "unit" }] });
+  assert.equal(parts.runs(), 1);
+
+  const sec = fakeClaude(['{"blocks":[{"kind":"meaning","text":"It slipped your mind."}]}']);
+  const s = await translate(
+    job({
+      task: "lesson_section",
+      text: "se me ha olvidado",
+      selection: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      dictionary: "olvidar — olvidar, verb: to forget",
+      grammar: "## se\n- one unit with the verb.",
+      band: "A1",
+      dialectRules: "Spain Spanish",
+      maxWords: 85,
+      command: sec.command,
+      commandArgs: sec.commandArgs,
+    }),
+  );
+  assert.deepEqual(s, { blocks: [{ kind: "meaning", text: "It slipped your mind." }] });
+  assert.equal(sec.runs(), 1);
+});
+
+test("the lesson prompts carry the blocks, the pictures and the retry reasons", () => {
+  const p = lessonPartsPrompt("Se me ha olvidado la llave.", "Se me ha olvidado la llave.", "I forgot the key.", false);
+  assert.match(p, /<selection>\nSe me ha olvidado la llave\.\n<\/selection>/);
+  assert.match(p, /At most 6 parts/);
+  assert.match(lessonPartsPrompt("casa", null, null, true), /only the JSON/);
+
+  const s = lessonSectionPrompt(
+    {
+      part: "se me ha olvidado",
+      selection: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      english: "I forgot the key.",
+      dictionary: "olvidar — olvidar, verb: to forget",
+      grammar: "## se\n- one unit with the verb.",
+      band: "A1",
+      dialectRules: "Spain Spanish",
+      maxWords: 85,
+    },
+    null,
+    false,
+  );
+  assert.match(s, /meaning first, always/);
+  assert.match(s, /"kind":"table"/);
+  for (const icon of SCENE_ICONS) assert.ok(s.includes(icon), `the scene set names ${icon}`);
+  assert.match(s, /Keep the whole section under 85 words/);
+  assert.match(s, /Grammar guide entries that match/);
+
+  const retry = lessonSectionPrompt(
+    { part: "x", selection: "x", sentence: null, english: null, dictionary: "", grammar: "", band: "A1", dialectRules: "Spain Spanish", maxWords: 60 },
+    { dropped: ["A form of the table is not in the word list."], tooLong: 60 },
+    true,
+  );
+  assert.match(retry, /blocks that were dropped: A form of the table is not in the word list\./);
+  assert.match(retry, /keep it under 60 words/);
+  assert.match(retry, /only the JSON/);
 });

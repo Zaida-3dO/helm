@@ -21,6 +21,7 @@ mod ops;
 pub mod render;
 pub mod settings;
 pub mod settings_key;
+mod tools;
 
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,11 @@ use std::sync::Arc;
 pub fn register_ops(reg: &mut OpRegistry) {
     ops::register_ops(reg);
     render::register_ops(reg);
+}
+
+/// The lesson votes, for the scheduled review that reads them and improves the guidance.
+pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
+    tools::register_host_tools(r);
 }
 
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {

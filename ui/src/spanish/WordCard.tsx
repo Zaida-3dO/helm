@@ -2,15 +2,17 @@
 // It replaces the one-line hover tooltip and the selection popover inside Spanish text. The shape
 // follows the reference card Duolingo shows its learners, in Helm's own look: the heading (the unit, not just
 // the word), the translation that fits this sentence with its place reserved from the start, the
-// other meanings quieter under it, then the sentence with the unit marked and its English. "Learn
-// more" belongs to PR 3; nothing is drawn for it here, and the speaker's corner is its own.
+// other meanings quieter under it, then the sentence with the unit marked and its English, and
+// "Learn more" for the lesson. A card inside a lesson does not offer another lesson.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import type { EsSpeechState, EsWordMeaning } from './api.ts';
-import { currentSpanishStore, type SpanishStore } from './store.ts';
+import { openLesson } from './LessonDialog.tsx';
 import { enParts, formLine, otherMeanings, unitParts } from './model.ts';
+import { fetchSound } from './speak.ts';
+import { currentSpanishStore, type SpanishStore } from './store.ts';
 import './spanish.css';
 
 /** How long a pending answer waits before the card says the local model is busy. */
@@ -36,6 +38,8 @@ export interface CardPayload {
   whole?: boolean;
   /** The rendering's own gloss, when the bundled table has nothing for the word. */
   gloss?: string | null;
+  /** A card inside a lesson: it does not offer another lesson. */
+  noLesson?: boolean;
   /** The pointer moved into the card: hold it open. */
   keep: () => void;
 }
@@ -44,9 +48,6 @@ export interface CardPayload {
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 let overlay: HTMLElement | null = null;
-
-/** The sound already fetched this session, by text and voice: a word is fetched once. */
-const sounds = new Map<string, string>();
 
 export function closeCard(): void {
   root?.unmount();
@@ -192,25 +193,16 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
       return;
     }
     const text = at.kind === 'span' && at.whole ? at.head : heading;
-    const play = (data: string) => {
-      sound.current?.pause();
-      const a = new Audio(data);
-      a.playbackRate = slow ? 0.75 : 1;
-      a.onplay = () => setPlaying(true);
-      a.onpause = () => setPlaying(false);
-      a.onended = () => setPlaying(false);
-      sound.current = a;
-      void a.play().catch(() => setSpeakError('The voice service answer could not be played.'));
-    };
-    const key = `${speech?.voice ?? ''} ${slow ? 'slow' : ''} ${text}`;
-    const known = sounds.get(key);
-    if (known) return play(known);
-    store.ops
-      .speak(text)
-      .then((r) => {
-        const data = `data:audio/wav;base64,${r.bytes}`;
-        sounds.set(key, data);
-        play(data);
+    void fetchSound(store.ops, speech?.voice, text, slow)
+      .then((data) => {
+        sound.current?.pause();
+        const a = new Audio(data);
+        a.playbackRate = slow ? 0.75 : 1;
+        a.onplay = () => setPlaying(true);
+        a.onpause = () => setPlaying(false);
+        a.onended = () => setPlaying(false);
+        sound.current = a;
+        void a.play().catch(() => setSpeakError('The voice service answer could not be played.'));
       })
       .catch((e: unknown) => setSpeakError(String((e as Error)?.message ?? e)));
   };
@@ -305,7 +297,23 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
           )}
         </div>
       )}
-      {/* "Learn more" goes here in PR 3; the card's bottom padding is the room it needs. */}
+      {!at.noLesson && at.kind !== 'fix' && (
+        <button
+          type="button"
+          className="es-card-btn es-card-learn"
+          data-testid="es-card-learn"
+          onClick={() =>
+            openLesson(store, {
+              selection: heading,
+              sentence: at.sentence ?? null,
+              english: at.english ?? null,
+              translation: entry?.meaning ?? spanText ?? null,
+            })
+          }
+        >
+          Learn more
+        </button>
+      )}
     </div>,
     document.body,
   );

@@ -119,6 +119,8 @@ import {
   Star,
   Sun,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   Trash,
   TriangleAlert,
   Undo2,
@@ -161,6 +163,9 @@ export const IconExternalLink = kitIcon(ExternalLink, 'external-link');
 export const IconArrowUpRight = kitIcon(ArrowUpRight, 'arrow-up-right');
 export const IconLink = kitIcon(Link, 'link');
 export const IconTrash = kitIcon(Trash, 'trash');
+/** A lesson vote: up or down. */
+export const IconThumbsUp = kitIcon(ThumbsUp, 'thumbs-up');
+export const IconThumbsDown = kitIcon(ThumbsDown, 'thumbs-down');
 export const IconGrip = kitIcon(GripVertical, 'grip-vertical');
 export const IconSliders = kitIcon(SlidersHorizontal, 'sliders-horizontal');
 /** An envelope: mail. */

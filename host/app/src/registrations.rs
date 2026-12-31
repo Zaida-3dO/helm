@@ -411,6 +411,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_desktop::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
     helm_projects::startup::register_host_tools(&mut reg);
+    helm_spanish::register_host_tools(&mut reg);
     // Last: groups, the core list, merged tools, short descriptions and app_help.
     helm_hosttools::surface::apply(&mut reg);
     reg

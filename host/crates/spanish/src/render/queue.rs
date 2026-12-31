@@ -14,6 +14,9 @@ pub const MAX_WAITING: usize = 30;
 pub enum Class {
     /// A selection the reader asked to translate.
     Span,
+    /// A lesson the reader asked for: the dialog is open and waiting on it, so it goes ahead of
+    /// the queued message translations too.
+    Lesson,
     /// A word card's in-sentence answer: someone is looking at it now, so it goes ahead of the
     /// queued message translations.
     Word,
@@ -103,13 +106,14 @@ impl<J: Job> Queue<J> {
         let mut pushed = Pushed::Queued;
         // A full line drops the least wanted job, the oldest among equals: a newer rendering of
         // a message that has one first, then a reply, then the reader's own message. Never a
-        // selection, and never a phone message: nothing on screen would ask for either again.
+        // selection, never a lesson, and never a phone message: nothing on screen would ask for
+        // either again.
         if g.waiting.len() > MAX_WAITING {
             let drop = g
                 .waiting
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| !matches!(e.class, Class::Span | Class::Phone))
+                .filter(|(_, e)| !matches!(e.class, Class::Span | Class::Lesson | Class::Phone))
                 .max_by_key(|(_, e)| (e.class, std::cmp::Reverse(e.seq)))
                 .map(|(i, _)| i);
             if let Some(i) = drop {

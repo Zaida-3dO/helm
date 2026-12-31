@@ -1,0 +1,114 @@
+# A short grammar guide for lessons
+
+version: 1
+
+A few lines on each topic, picked by simple matching against what the reader selected. The model
+is told the matching entries, so it does not have to guess. Nothing here is a rule to memorise:
+it is what a lesson says when it explains.
+
+## se
+
+- "se" is often reflexive: "se lava" = he washes himself.
+- In "se me ha olvidado" the thing forgotten is the subject and "me" says it slipped from me: the
+  verb agrees with the thing, not the person ("se me olvidó la llave", "se me olvidaron las
+  llaves"). It is one unit with the verb; never translate "se" word for word.
+- Pronominal verbs carry the pronoun as part of their meaning: "darse cuenta (de)" = to realize,
+  "llamarse" = to be called, "acordarse (de)" = to remember, "levantarse" = to get up.
+- "se" can also be impersonal ("se habla aquí" = people speak here) or passive ("se venden casas").
+
+## ser and estar
+
+- "ser" is what something is: job, origin, material, time, identity ("soy ingeniero", "son las
+  tres", "es de España").
+- "estar" is how or where something is right now: state, location, result ("estoy cansado",
+  "está en casa", "la puerta está abierta").
+- The same adjective changes meaning: "es listo" (clever by nature), "está listo" (ready now);
+  "es rico" (rich), "está rico" (tastes good).
+- "estar + participle" is a result or a passive: "está roto" (it is broken), "fue escrito por…".
+
+## por and para
+
+- "por": motion through or around ("camino por el parque"), cause ("gracias por la ayuda"),
+  exchange ("pagué diez euros por él"), duration ("estuvimos por dos días"), in some expressions
+  ("por favor", "por la mañana").
+- "para": destination and purpose ("estudio para aprender"), recipient ("es para ti"), deadline
+  ("lo necesito para el lunes"), opinion ("para mí es fácil").
+- "porque" answers why; "por qué" asks why; "por que" apart is rare and formal.
+
+## gustar-type verbs
+
+- "gustar" literally means "to be pleasing to": "me gustan los perros" = dogs are pleasing to me.
+  The thing liked is the subject, so the verb agrees with it: "me gusta el café", "me gustan las
+  casas"; with an infinitive it stays singular ("me gusta bailar").
+- The same family: encantar, molestar, importar, doler ("me duele la cabeza"), faltar.
+- "gustar de" + infinitive is liking something as a habit: "me gusta de bailar".
+
+## the personal "a"
+
+- Before a direct object that is a specific person (or a pet), add "a": "veo a María", "busco a
+  mi hermano". Things take no "a": "veo la casa".
+- "a" + person can repeat or clarify the indirect object: "le doy el libro a María".
+- After "ir a" (going to) the "a" is a preposition of destination, not the personal "a":
+  "voy a comer".
+
+## object pronouns and their order
+
+- With two pronouns the indirect goes first, and "le/les" becomes "se" before "lo/la/los/las":
+  "me lo da", "se lo doy" (I give it to him/her/you).
+- Reflexive pronouns go before the conjugated verb or attach to the infinitive or gerund:
+  "me lavo", "voy a lavarme", "estoy lavándome".
+- "lo" can be him, her, it or you (formal); "la" her or you (formal); the context or an
+  "a + person" says which.
+
+## past tenses
+
+- Preterite: completed actions and what happened ("hablé, hablaste, habló, hablamos, hablaron";
+  "comí, comiste, comió…").
+- Imperfect: background, habits, things in progress ("hablaba, comía, vivía": "cuando era niño…").
+- Perfect ("he hablado"): past connected to now, "have/has" + participle.
+- "fui a + infinitive" / "iba a + infinitive": what happened (was going to happen) next.
+
+## subjunctive triggers
+
+- Triggers: wishes and wants ("quiero que…"), emotions ("me alegra que…"), impersonal expressions
+  ("es importante que…"), recommendations ("recomiendo que…"), doubt ("dudo que…"), "ojalá".
+- Also: "cuando" with a future meaning ("cuando llegue"), "antes de que", "para que",
+  "a menos que", "sin que".
+- "creer/pensar que" with belief takes the indicative; "no creer/no pensar que" takes the
+  subjunctive.
+- "si" unreal takes the imperfect subjunctive ("si tuviera dinero, viajaría"); "si" real takes the
+  indicative ("si tengo dinero, viajaré").
+
+## agreement
+
+- Adjectives agree in gender and number with the noun: "la casa grande", "las casas grandes".
+- "mucho", "todo", "cada" agree too: "muchas casas", "todos los días".
+- A participle with "haber" never agrees ("han llegado"); with "estar" or "ser" it does
+  ("están casadas", "son conocidas").
+- A few adjectives shorten before a singular noun: "grande" → "gran" ("una gran casa"), "bueno" →
+  "buen" ("buenos días"), "malo" → "mal" ("un mal día").
+
+## tener phrases
+
+- "tener que + infinitive" = must, have to: "tengo que irme".
+- Many states English says with "be" Spanish says with "tener": "tengo hambre" (I am hungry),
+  "tengo sueño" (sleepy), "tengo calor / frío" (hot / cold), "tengo prisa" (in a hurry),
+  "tengo ganas de" (feel like), "tengo 30 años" (I am 30).
+- "hay que + infinitive" = one must, impersonally: "hay que estudiar".
+
+## hace with time and weather
+
+- "hace + time" = ago: "llegó hace dos días".
+- "hace + time + que + present" = for (and still): "hace dos años que vivo aquí".
+- Weather: "hace calor / frío / viento / sol / mal tiempo / buen tiempo" (it is hot / cold /
+  windy / sunny / bad / good weather). Here "hace" is not "makes".
+
+## false friends
+
+- "éxito" = success, not exit (that is "salida").
+- "librería" = bookshop, not library (that is "biblioteca").
+- "actual" / "actualmente" = current / currently, not "actual" in the sense of real or genuine.
+- "sensato" = sensible; "simpático" = nice, likable (not necessarily "sympathetic" in the deep
+  sense).
+- "sin embargo" = however; "embargo" alone is a seizure, rarely meant in conversation.
+- "rato" = a short while ("un ratito"), not a rat.

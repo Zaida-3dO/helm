@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, enParts, formLine, nextFourAm, noteFor, NO_FLAGS, otherMeanings, rowMenuIds, sentenceAt, showsSpanish, snapOffsets, splitSentences, unitParts, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, endingSplit, enParts, formLine, nextFourAm, noteFor, NO_FLAGS, otherMeanings, rowMenuIds, sentenceAt, showsSpanish, snapOffsets, splitSentences, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -47,6 +47,7 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   longReplies: 'summary',
   phone: true,
   model: null,
+  lessonModel: null,
   ...over,
 });
 
@@ -401,4 +402,16 @@ test('a selection inside one sentence sends that sentence, one across two does n
   assert.ok(last);
   const [ws, we] = snapOffsets(text, last.start, last.end);
   assert.equal(text.slice(ws, we).trim(), last.text.trim());
+});
+
+test('a table form splits at its changing ending', () => {
+  // The part the form shares with the dictionary form, and the part that changes.
+  assert.deepEqual(endingSplit('olvidar', 'olvidé'), ['olvid', 'é']);
+  assert.deepEqual(endingSplit('casa', 'casas'), ['casa', 's']);
+  assert.deepEqual(endingSplit('casa', 'casa'), ['casa', '']);
+  // Case and accents aside: the same letters, the form's own kept for drawing.
+  assert.deepEqual(endingSplit('Olvidar', 'OLVIDÓ'), ['OLVID', 'Ó']);
+  assert.deepEqual(endingSplit('hacer', 'haré'), ['ha', 'ré']);
+  // The vote reasons a thumbs down offers.
+  assert.deepEqual(VOTE_REASONS.map((r) => r.value), ['wrong', 'confusing', 'too_long']);
 });

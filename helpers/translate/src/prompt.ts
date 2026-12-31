@@ -162,6 +162,117 @@ export function spanPrompt(text: string, to: "en" | "es", band: string, strict: 
   return parts.join("\n\n");
 }
 
+// ---- The lesson ("Learn more") ----
+
+/** The pictures a `scene` block may use, and no others. The host checks against the same set. */
+export const SCENE_ICONS = [
+  "🏠", "🚗", "🌬", "☀", "🌧", "👤", "👥", "🔑", "📄", "💬", "🙏", "⚠", "❌", "✅", "⏰", "💰",
+  "🍽", "📱", "✈", "🛒",
+];
+
+/** Why the last section's answer was not good enough, for the one retry. */
+export interface LessonFeedback {
+  /** The blocks the host dropped from the last answer, and why. */
+  dropped?: string[];
+  /** The word bound the last section went over. */
+  tooLong?: number;
+}
+
+/** What the host knows about one section: the part, its context, the dictionary and the guide. */
+export interface LessonSectionInput {
+  part: string;
+  selection: string;
+  sentence: string | null;
+  english: string | null;
+  dictionary: string;
+  grammar: string;
+  band: string;
+  dialectRules: string;
+  maxWords: number;
+}
+
+/** The "lesson_parts" call: what the selection splits into, the parts a lesson will explain. */
+export function lessonPartsPrompt(
+  selection: string,
+  sentence: string | null,
+  english: string | null,
+  strict: boolean,
+): string {
+  const parts = [
+    "You split a Spanish selection into the parts a lesson will explain, for one learner. You do not answer the message and you add nothing.",
+    `<selection>\n${selection}\n</selection>`,
+    sentence ? `<sentence>\n${sentence}\n</sentence>` : "",
+    english ? `<english_original>\n${english}\n</english_original>` : "",
+    [
+      "- A part is a word, a unit or a turn of phrase; for several sentences, a sentence or the phrase in it that needs explaining.",
+      "- At most 6 parts, the ones worth explaining, in the order they appear in the selection.",
+      "- Every part is written exactly as it appears in the selection, accents kept.",
+      "- A single word, or a unit that stands alone, is one part.",
+    ].join("\n"),
+    [
+      "Answer only JSON, no other text:",
+      '{"parts":[{"text": the part as written, "kind": "word"|"unit"|"phrase"|"sentence"}]}',
+    ].join("\n"),
+  ];
+  if (strict) parts.push("Answer only the JSON asked for: nothing before it, nothing after it.");
+  return parts.filter(Boolean).join("\n\n");
+}
+
+/** The "lesson_section" call: one section of the lesson about one part, in the fixed blocks. */
+export function lessonSectionPrompt(
+  inp: LessonSectionInput,
+  feedback: LessonFeedback | null,
+  strict: boolean,
+): string {
+  const parts = [
+    "You write one short section of a Spanish lesson for one learner: what the selected part means here, how it is built, and how it differs from English. You do not answer the message and you add nothing.",
+    `<selection>\n${inp.selection}\n</selection>`,
+    inp.sentence ? `<sentence>\n${inp.sentence}\n</sentence>` : "",
+    inp.english ? `<english_original>\n${inp.english}\n</english_original>` : "",
+    `The part this section explains: ${inp.part}`,
+    `The reader's level: ${inp.band}. Dialect: ${inp.dialectRules}.`,
+    `Keep the whole section under ${inp.maxWords} words.`,
+  ];
+  if (inp.dictionary) parts.push(`Dictionary data for the part's words:\n${inp.dictionary}`);
+  if (inp.grammar) parts.push(`Grammar guide entries that match:\n${inp.grammar}`);
+  parts.push(
+    [
+      "The section is made of blocks. Pick the ones that help, in this order: meaning first, always; then any of pieces, compare, roles, table, scene, watch_out, examples. At least one drawn block (pieces, compare, roles, table or scene) in every section where it helps. Never any HTML, SVG or Markdown inside the values.",
+      "Block formats (JSON):",
+      '- {"kind":"meaning","text": one or two sentences saying what the part means here}',
+      '- {"kind":"pieces","parts":[{"es": a Spanish piece, "en": its English}]} — how it is built: the Spanish pieces in a row, the English of each under it, joined up',
+      '- {"kind":"compare","rows":[{"es": a Spanish line, "en": the English line that matches it, "matched": true or false}]} — Spanish and English one above the other, so the different order or the missing word is visible; at least one row matched',
+      '- {"kind":"roles","nodes":[{"es": a Spanish piece, "en": its English}]} — a small arrow drawing of who does what to whom ("the keys" → "slipped away" → "from me")',
+      "- {\"kind\":\"table\",\"lemma\": the dictionary form, \"forms\":[{\"form\": a real form, \"marked\": true for the reader's own form when the selection shows one}]} — a few forms with the changing ending highlighted; every form must be a real form of the word in the bundled word list",
+      `{"kind":"scene","icons":[...]} — up to three simple pictures from this set only: ${SCENE_ICONS.join(" ")}. Only when they help.`,
+      '- {"kind":"watch_out","text": the gotcha, or how English misleads}',
+      '- {"kind":"examples","items":[{"es": a Spanish sentence using the part or a form of it, "en": the English, quieter under it}]} — two or three; every one uses the part',
+    ].join("\n"),
+  );
+  parts.push(
+    [
+      "One good example of the answer, for the part \"se me ha olvidado\" in \"Se me ha olvidado la llave.\" (English: \"I forgot the key.\"):",
+      '{"blocks":[{"kind":"meaning","text":"You forgot the key — it slipped from your mind. In Spanish the thing forgotten is the subject, and \\"me\\" says it slipped from you."},{"kind":"pieces","parts":[{"es":"se","en":"(here: from me)"},{"es":"me","en":"to me"},{"es":"ha olvidado","en":"has forgotten"}]},{"kind":"compare","rows":[{"es":"Se me ha olvidado","en":"I forgot","matched":true},{"es":"la llave","en":"the key","matched":true}]},{"kind":"examples","items":[{"es":"Se me ha olvidado el ordenador.","en":"I forgot the computer."},{"es":"Se me han olvidado las llaves.","en":"I forgot the keys."}]}]}',
+    ].join("\n"),
+  );
+  if (feedback) {
+    const notes: string[] = [];
+    if (feedback.dropped && feedback.dropped.length > 0) {
+      notes.push(`Your last answer had blocks that were dropped: ${feedback.dropped.join("; ")}. Do not send them again.`);
+    }
+    if (feedback.tooLong) notes.push(`Your last section was too long: keep it under ${feedback.tooLong} words.`);
+    if (notes.length > 0) parts.push(notes.join(" "));
+  }
+  parts.push(
+    [
+      "Answer only JSON, no other text:",
+      '{"blocks":[ ...the blocks that help, meaning first... ]}',
+    ].join("\n"),
+  );
+  if (strict) parts.push("Answer only the JSON asked for: nothing before it, nothing after it.");
+  return parts.filter(Boolean).join("\n\n");
+}
+
 function pitchOf(job: PromptJob): Pitch {
   return {
     band: job.band ?? "A1",

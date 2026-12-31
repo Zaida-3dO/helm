@@ -244,6 +244,9 @@ pub struct EsSettings {
     pub phone: bool,
     /// A local model id (`local/<server>/<model>`); `null`: picked automatically.
     pub model: Option<String>,
+    /// The local model that makes the lessons (`local/<server>/<model>`); `null`: the same
+    /// automatic pick as the renderings. Lessons think, so a person may prefer another model.
+    pub lesson_model: Option<String>,
 }
 
 impl Default for EsSettings {
@@ -261,6 +264,7 @@ impl Default for EsSettings {
             long_replies: LongReplies::Summary,
             phone: true,
             model: None,
+            lesson_model: None,
         }
     }
 }

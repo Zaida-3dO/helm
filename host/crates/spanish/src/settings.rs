@@ -112,7 +112,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
             Ok(d)
         };
     };
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "enabled",
         "window",
         "offUntil",
@@ -122,6 +122,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         "longReplies",
         "phone",
         "model",
+        "lessonModel",
     ];
     if strict {
         if let Some(k) = o.keys().find(|k| !FIELDS.contains(&k.as_str())) {
@@ -177,6 +178,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         })?,
         phone: field(o, "phone", strict, d.phone, |v| bool_of(v, "phone"))?,
         model: field(o, "model", strict, d.model.clone(), model_of)?,
+        lesson_model: field(o, "lessonModel", strict, d.lesson_model.clone(), model_of)?,
     })
 }
 

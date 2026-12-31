@@ -14,11 +14,25 @@
 //   ignored, list lines with odd separators or missing parts skipped.
 
 import { askClaude, type TitleJob } from "../../titles/src/title.ts";
-import { checkPrompt, renderPrompt, spanPrompt, wordPrompt, type Feedback, type PromptJob, type RenderMode, type TargetWord } from "./prompt.ts";
+import {
+  checkPrompt,
+  lessonPartsPrompt,
+  lessonSectionPrompt,
+  renderPrompt,
+  spanPrompt,
+  wordPrompt,
+  type Feedback,
+  type LessonFeedback,
+  type LessonSectionInput,
+  type PromptJob,
+  type RenderMode,
+  type TargetWord,
+} from "./prompt.ts";
 
 export interface TranslateJob {
-  task: "render" | "check" | "span" | "word";
-  /** The text: the message with placeholders, the learner's Spanish, or the selection. */
+  task: "render" | "check" | "span" | "word" | "lesson_parts" | "lesson_section";
+  /** The text: the message with placeholders, the learner's Spanish, the selection, or the part
+   * a lesson section explains. */
   text: string;
   /** For a word card: the sentence the word sits in, the English original of the message when
    * there is one, and the words the card is asked about. */
@@ -36,7 +50,12 @@ export interface TranslateJob {
   nextGrammar?: string;
   known?: string[];
   targets?: TargetWord[];
-  feedback?: Feedback | null;
+  feedback?: Feedback | LessonFeedback | null;
+  /** For a lesson section: the whole selection, the dictionary data for the part's words, and the
+   * word bound the section stays under. */
+  selection?: string;
+  dictionary?: string;
+  maxWords?: number;
   /** Milliseconds per attempt; the default depends on the task. */
   timeoutMs?: number;
   /** The model and the local route; the host always sets them. */
@@ -73,7 +92,22 @@ export interface WordUnit {
   en: string | null;
 }
 export type WordAnswer = { words: WordUnit[] };
-export type Answer = RenderAnswer | CheckAnswer | SpanAnswer | WordAnswer | { error: string };
+/** The parts a selection splits into: the chips on top of a lesson. */
+export interface LessonPart {
+  text: string;
+  kind: "word" | "unit" | "phrase" | "sentence";
+}
+export type LessonPartsAnswer = { parts: LessonPart[] };
+/** One section of a lesson: the blocks, as the model wrote them. The host checks them. */
+export type LessonSectionAnswer = { blocks: unknown[] };
+export type Answer =
+  | RenderAnswer
+  | CheckAnswer
+  | SpanAnswer
+  | WordAnswer
+  | LessonPartsAnswer
+  | LessonSectionAnswer
+  | { error: string };
 
 /** The tenses and forms the check may report. */
 export const GRAMMAR_FEATURES = [
@@ -89,7 +123,16 @@ export const GRAMMAR_FEATURES = [
   "reflexive",
 ];
 
-export const TIMEOUTS: Record<TranslateJob["task"], number> = { render: 35_000, check: 25_000, span: 20_000, word: 20_000 };
+export const TIMEOUTS: Record<TranslateJob["task"], number> = {
+  render: 35_000,
+  check: 25_000,
+  span: 20_000,
+  word: 20_000,
+  // A lesson section thinks (the quick parts call does not): measured at 25 s on "se me ha
+  // olvidado", with room for a busy server.
+  lesson_parts: 20_000,
+  lesson_section: 60_000,
+};
 
 /** Longest text the helper will send on. */
 export const MAX_TEXT_CHARS = 60_000;
@@ -221,6 +264,48 @@ export function parseSpan(raw: string): SpanAnswer | null {
   return t ? { text: t } : null;
 }
 
+/** The JSON object in a model's answer: the first `{` to the last `}`, chatter dropped. The host
+ * does the checking; this only gets the object out. */
+export function jsonIn(raw: string): unknown | null {
+  const t = withoutThinking(raw).trim();
+  const open = t.indexOf("{");
+  const close = t.lastIndexOf("}");
+  if (open < 0 || close <= open) return null;
+  try {
+    return JSON.parse(t.slice(open, close + 1));
+  } catch {
+    return null;
+  }
+}
+
+/** The lesson parts call's answer: the parts asked for, with a kind; an answer with none is not
+ * an answer. */
+export function parseLessonParts(raw: string): LessonPartsAnswer | null {
+  const j = jsonIn(raw) as { parts?: unknown } | null;
+  if (!j || !Array.isArray(j.parts)) return null;
+  const parts: LessonPart[] = [];
+  for (const p of j.parts) {
+    if (typeof p !== "object" || p === null) continue;
+    const o = p as Record<string, unknown>;
+    const text = typeof o.text === "string" ? o.text.trim() : "";
+    if (!text) continue;
+    const kind =
+      o.kind === "word" || o.kind === "unit" || o.kind === "sentence" ? (o.kind as LessonPart["kind"]) : "phrase";
+    if (!parts.some((x) => x.text.toLocaleLowerCase() === text.toLocaleLowerCase())) {
+      parts.push({ text, kind });
+    }
+  }
+  return parts.length ? { parts } : null;
+}
+
+/** The lesson section call's answer: the blocks, as the model wrote them. An answer with no
+ * blocks is not an answer. */
+export function parseLessonSection(raw: string): LessonSectionAnswer | null {
+  const j = jsonIn(raw) as { blocks?: unknown } | null;
+  if (!j || !Array.isArray(j.blocks) || j.blocks.length === 0) return null;
+  return { blocks: j.blocks };
+}
+
 /** Ask the model, then once more with a stricter ask when the answer was not in the form asked. */
 export async function translate(job: TranslateJob): Promise<Answer> {
   try {
@@ -231,18 +316,45 @@ export async function translate(job: TranslateJob): Promise<Answer> {
     if (typeof job.text !== "string" || !job.text.trim()) return { error: "there is nothing to translate" };
     if (job.text.length > MAX_TEXT_CHARS) return { error: "the text is too long to translate" };
     const task = job.task;
-    if (task !== "render" && task !== "check" && task !== "span" && task !== "word") return { error: "unknown task" };
+    if (
+      task !== "render" &&
+      task !== "check" &&
+      task !== "span" &&
+      task !== "word" &&
+      task !== "lesson_parts" &&
+      task !== "lesson_section"
+    )
+      return { error: "unknown task" };
     const asked = { ...job, timeoutMs: job.timeoutMs ?? TIMEOUTS[task] } as TranslateJob;
     const prompt = (strict: boolean): string => {
       if (task === "check") return checkPrompt(job.text, strict);
       if (task === "span") return spanPrompt(job.text, job.to === "en" ? "en" : "es", job.band ?? "A1", strict);
       if (task === "word") return wordPrompt(asked.sentence ?? asked.text, asked.english ?? null, asked.words ?? [], strict);
+      if (task === "lesson_parts") return lessonPartsPrompt(asked.text, asked.sentence ?? null, asked.english ?? null, strict);
+      if (task === "lesson_section") {
+        const inp: LessonSectionInput = {
+          part: asked.text,
+          selection: asked.selection ?? asked.text,
+          sentence: asked.sentence ?? null,
+          english: asked.english ?? null,
+          dictionary: asked.dictionary ?? "",
+          grammar: asked.grammar ?? "",
+          band: asked.band ?? "A1",
+          dialectRules: asked.dialectRules ?? "Spain Spanish",
+          maxWords: asked.maxWords ?? 85,
+        };
+        return lessonSectionPrompt(inp, (asked.feedback as LessonFeedback | null) ?? null, strict);
+      }
       return renderPrompt(job as PromptJob, strict);
     };
     let last = "the answer was not in the form asked";
     for (const strict of [false, true]) {
       try {
-        const raw = await askClaude(asked as unknown as TitleJob, prompt(strict));
+        // A lesson section thinks: without it the model said "se" stands in for "le", which is
+        // wrong. The quick parts call does not.
+        const raw = await askClaude(asked as unknown as TitleJob, prompt(strict), {
+          think: task === "lesson_section",
+        });
         const parsed =
           task === "render"
             ? parseRender(raw)
@@ -250,7 +362,11 @@ export async function translate(job: TranslateJob): Promise<Answer> {
               ? parseCheck(raw)
               : task === "span"
                 ? parseSpan(raw)
-                : parseWord(raw, asked.words ?? []);
+                : task === "word"
+                  ? parseWord(raw, asked.words ?? [])
+                  : task === "lesson_parts"
+                    ? parseLessonParts(raw)
+                    : parseLessonSection(raw);
         if (parsed) return parsed;
       } catch (e) {
         last = e instanceof Error ? e.message : String(e);

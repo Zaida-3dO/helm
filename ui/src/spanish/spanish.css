@@ -235,3 +235,342 @@
   background: var(--accent-bg);
   border-radius: 3px;
 }
+
+/* ---- The lesson ("Learn more") ---- */
+
+/* "Learn more" on the card: the bottom of it, quiet until the pointer is there. */
+.es-card-learn {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 5px 4px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  text-align: center;
+}
+
+.es-lesson-body {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.es-lesson-translate {
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 10px;
+}
+.es-lesson-error {
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+/* The parts on top: a chip each, the one being explained filled. */
+.es-lesson-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.es-lesson-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--secondary);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.es-lesson-chip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.es-lesson-chip.on {
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+  color: var(--text);
+}
+
+/* While it is being made: a quiet line and the outline filling in. */
+.es-lesson-loading p {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.es-lesson-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.es-lesson-skeleton span {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--hover);
+  animation: es-lesson-pulse 1.6s ease-in-out infinite;
+}
+.es-lesson-skeleton span:nth-child(2) {
+  width: 82%;
+  animation-delay: 0.2s;
+}
+.es-lesson-skeleton span:nth-child(3) {
+  width: 64%;
+  animation-delay: 0.4s;
+}
+@keyframes es-lesson-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .es-lesson-skeleton span {
+    animation: none;
+  }
+}
+
+.es-lesson-more {
+  font-size: 12px;
+  margin-top: 10px;
+}
+
+/* One section at a time. */
+.es-lesson-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.es-lesson-nav .muted {
+  font-size: 12px;
+}
+.es-lesson-section {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.es-lesson-meaning {
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+
+/* How it is built: the Spanish pieces in a row, the English of each under it. */
+.es-lesson-pieces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 12px;
+}
+.es-lesson-piece {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.es-lesson-piece .es-es {
+  font-weight: 600;
+}
+.es-lesson-piece .es-en {
+  font-size: 12px;
+}
+
+/* Spanish and English one above the other; the matched lines are joined. */
+.es-lesson-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.es-lesson-crow {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 8px;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+}
+.es-lesson-crow.matched {
+  border-left-color: var(--accent, var(--line));
+  background: var(--hover);
+}
+.es-lesson-crow .es-en {
+  font-size: 12px;
+}
+
+/* Who does what to whom: a row of nodes with arrows between them. */
+.es-lesson-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.es-lesson-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.es-lesson-arrow {
+  color: var(--muted);
+}
+.es-lesson-role-node {
+  display: inline-flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 8px;
+}
+.es-lesson-role-node .es-en {
+  font-size: 11px;
+}
+
+/* A few forms with the changing ending highlighted; the reader's own marked. */
+.es-lesson-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.es-lesson-lemma {
+  font-size: 12px;
+  color: var(--muted);
+}
+.es-lesson-forms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.es-lesson-form {
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.es-lesson-form.marked {
+  border-color: var(--line);
+  background: var(--hover);
+}
+.es-lesson-ending {
+  background: var(--accent-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
+/* Up to three simple pictures from the bundled set. */
+.es-lesson-scene {
+  display: flex;
+  gap: 14px;
+  font-size: 30px;
+  line-height: 1.2;
+  margin-bottom: 12px;
+}
+
+/* The gotcha, or how English misleads. */
+.es-lesson-watch {
+  border-left: 3px solid var(--warning, var(--error));
+  background: var(--hover);
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+/* Two or three examples: the Spanish with a speaker, the English quieter under it. */
+.es-lesson-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.es-lesson-example {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 0 6px;
+}
+.es-lesson-example .es-es {
+  font-weight: 500;
+}
+.es-lesson-example .es-en {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+.es-lesson-say {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 6px;
+  display: inline-flex;
+}
+.es-lesson-say:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* The vote on the section, and "Make it again". */
+.es-lesson-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.es-lesson-votes {
+  display: inline-flex;
+  gap: 4px;
+}
+.es-lesson-thumb {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--secondary);
+  border-radius: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+  display: inline-flex;
+}
+.es-lesson-thumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.es-lesson-thumb.on {
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+  color: var(--text);
+}
+
+/* The reasons a thumbs down offers, all optional. */
+.es-lesson-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.es-lesson-reason {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--secondary);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.es-lesson-reason.on {
+  background: var(--accent-bg);
+  border-color: var(--accent-bg);
+  color: var(--text);
+}
+.es-lesson-reasons .ui-input {
+  flex: 1;
+  min-width: 160px;
+  font-size: 12px;
+}
+
+/* It did not work out: why, and a way to try again. */
+.es-lesson-failed p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--secondary);
+}

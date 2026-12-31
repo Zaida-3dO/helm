@@ -193,6 +193,185 @@ pub struct EsSpanAnswer {
     pub reason: Option<String>,
 }
 
+// ---- The lesson ("Learn more") ----
+
+/// What kind of part a selection splits into: a word, a unit that belongs together, a turn of
+/// phrase, or a sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum EsLessonPartKind {
+    Word,
+    Unit,
+    Phrase,
+    Sentence,
+}
+
+/// One part of a selection: a chip on top of the lesson, and the section below it explains it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonPart {
+    /// The part as written in the selection.
+    pub text: String,
+    pub kind: EsLessonPartKind,
+}
+
+/// One Spanish piece with its English under it (`pieces`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonPiece {
+    pub es: String,
+    pub en: String,
+}
+
+/// One Spanish line with the English line that matches it (`compare`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonCompareRow {
+    pub es: String,
+    pub en: String,
+    /// True when this line matches the English one, so the different order or the missing word
+    /// shows.
+    pub matched: bool,
+}
+
+/// One node of a small arrow drawing of who does what to whom (`roles`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonRoleNode {
+    pub es: String,
+    pub en: String,
+}
+
+/// One form of a table, with the changing ending highlighted by the interface; `marked` is the
+/// reader's own form when the selection shows one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonForm {
+    pub form: String,
+    pub marked: bool,
+}
+
+/// One example: the Spanish with a speaker, the English quieter under it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonExample {
+    pub es: String,
+    pub en: String,
+}
+
+/// One block of a section, as the model filled it in and the checks let it through. The model picks
+/// from these fixed shapes and fills them in as data; the interface draws them. Never any HTML or
+/// SVG the model wrote.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EsLessonBlock {
+    /// What the part means here. Always first.
+    Meaning { text: String },
+    /// How it is built: Spanish pieces in a row, the English of each under it.
+    Pieces { parts: Vec<EsLessonPiece> },
+    /// Spanish and English one above the other, lines between the matching parts.
+    Compare { rows: Vec<EsLessonCompareRow> },
+    /// A small arrow drawing of who does what to whom.
+    Roles { nodes: Vec<EsLessonRoleNode> },
+    /// A few forms with the changing ending highlighted.
+    Table {
+        lemma: String,
+        forms: Vec<EsLessonForm>,
+    },
+    /// Up to three simple pictures from the bundled set, only when they help.
+    Scene { icons: Vec<String> },
+    /// The gotcha, or how English misleads.
+    WatchOut { text: String },
+    /// Two or three examples with a speaker.
+    Examples { items: Vec<EsLessonExample> },
+}
+
+impl EsLessonBlock {
+    /// Whether the block draws something (pieces, compare, roles, table or scene): every section
+    /// where one helps has at least one.
+    pub fn drawn(&self) -> bool {
+        matches!(
+            self,
+            EsLessonBlock::Pieces { .. }
+                | EsLessonBlock::Compare { .. }
+                | EsLessonBlock::Roles { .. }
+                | EsLessonBlock::Table { .. }
+                | EsLessonBlock::Scene { .. }
+        )
+    }
+
+    /// The block's words, counted for the length bounds.
+    pub fn words(&self) -> usize {
+        let count = |s: &str| s.split_whitespace().count();
+        match self {
+            EsLessonBlock::Meaning { text } => count(text),
+            EsLessonBlock::Pieces { parts } => {
+                parts.iter().map(|p| count(&p.es) + count(&p.en)).sum()
+            }
+            EsLessonBlock::Compare { rows } => {
+                rows.iter().map(|r| count(&r.es) + count(&r.en)).sum()
+            }
+            EsLessonBlock::Roles { nodes } => {
+                nodes.iter().map(|n| count(&n.es) + count(&n.en)).sum()
+            }
+            EsLessonBlock::Table { lemma, forms } => {
+                count(lemma) + forms.iter().map(|f| count(&f.form)).sum::<usize>()
+            }
+            EsLessonBlock::Scene { icons } => icons.len(),
+            EsLessonBlock::WatchOut { text } => count(text),
+            EsLessonBlock::Examples { items } => {
+                items.iter().map(|i| count(&i.es) + count(&i.en)).sum()
+            }
+        }
+    }
+}
+
+/// One section of a lesson: one part of the selection, explained in blocks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonSection {
+    /// The part this section explains, as written.
+    pub heading: String,
+    pub blocks: Vec<EsLessonBlock>,
+}
+
+/// The reader's vote on one section: up or down, changed at most once per section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonVote {
+    /// Which section of the lesson (its place among the sections).
+    #[ts(type = "number")]
+    pub section: i64,
+    pub up: bool,
+}
+
+/// The answer to `es_lesson`: the stored lesson when there is one, `pending` while it is being
+/// made, and an event says when each part of it arrives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsLessonAnswer {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub state: EsRenderState,
+    /// One plain sentence saying why there is no lesson, when there is none yet.
+    pub reason: Option<String>,
+    pub selection: String,
+    pub sentence: Option<String>,
+    /// The parts (chips) once they are in; empty while they are being made.
+    pub parts: Vec<EsLessonPart>,
+    /// How many parts the lesson will explain: the chips' count once they are in, 0 before.
+    pub parts_total: usize,
+    /// The sections made so far, in order; more arrive while the lesson is pending.
+    pub sections: Vec<EsLessonSection>,
+    /// The reader's vote on each section so far.
+    pub votes: Vec<EsLessonVote>,
+    /// The model that made it, and the grammar guide's version beside it.
+    pub model: Option<String>,
+    pub guide_version: Option<String>,
+    #[ts(type = "number")]
+    pub created_at: i64,
+}
+
 /// Write the rendering bindings into `dir`. Returns the file names written.
 pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     EsRenderAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
@@ -200,9 +379,21 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     // Nothing else references these, so their files are written by name.
     EsWordMeaning::export_all_to(dir).map_err(|e| e.to_string())?;
     crate::render::speech::EsSpeechState::export_all_to(dir).map_err(|e| e.to_string())?;
+    EsLessonAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
     Ok([
         EsCheck::ident(),
         EsFix::ident(),
+        EsLessonAnswer::ident(),
+        EsLessonBlock::ident(),
+        EsLessonCompareRow::ident(),
+        EsLessonExample::ident(),
+        EsLessonForm::ident(),
+        EsLessonPart::ident(),
+        EsLessonPartKind::ident(),
+        EsLessonPiece::ident(),
+        EsLessonRoleNode::ident(),
+        EsLessonSection::ident(),
+        EsLessonVote::ident(),
         EsMode::ident(),
         EsRenderAnswer::ident(),
         EsRenderState::ident(),

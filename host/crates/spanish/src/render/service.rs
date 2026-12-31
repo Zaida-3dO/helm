@@ -6,6 +6,7 @@
 //! once, anything else is queued and answered `pending`, and an event says when it is done.
 
 use super::check::{self, Aim, Facts, Verdict};
+use super::lesson;
 use super::phone::PhoneOut;
 use super::plan::{self, Kind, Plan};
 use super::protect::{self, protect};
@@ -13,8 +14,8 @@ use super::queue::{Class, Job, Pushed, Queue};
 use super::schema::{self, Row, SpanRow};
 use super::translator::Translator;
 use super::types::{
-    EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord, EsWordMeaning,
-    EsWordUnit,
+    EsCheck, EsFix, EsLessonAnswer, EsLessonSection, EsLessonVote, EsMode, EsRenderState,
+    EsRendering, EsSpanAnswer, EsWord, EsWordMeaning, EsWordUnit,
 };
 use crate::learner::types::{
     Analysis, Band, Glossed, Lang, LongReplies, Snapshot, Source, View, Writing,
@@ -27,6 +28,7 @@ use helm_ipc::{AppEvent, EventSink};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -128,10 +130,22 @@ pub(crate) struct WordJob {
     prepared: bool,
 }
 
+pub(crate) struct LessonJob {
+    profile: String,
+    selection: String,
+    /// The sentence the selection sits in, when it does.
+    sentence: Option<String>,
+    /// The English original of the message, when there is one.
+    english: Option<String>,
+    /// "Make it again": the stored parts and sections are left behind and it is all made anew.
+    again: bool,
+}
+
 pub(crate) enum Work {
     Render(RenderJob),
     Span(SpanJob),
     Word(WordJob),
+    Lesson(LessonJob),
 }
 
 impl Job for Work {
@@ -165,6 +179,9 @@ impl Job for Work {
                     }
                 }
             }
+            (Work::Lesson(a), Work::Lesson(b)) => {
+                a.again |= b.again;
+            }
             _ => {}
         }
     }
@@ -195,6 +212,9 @@ pub struct Renderer {
     queue: Arc<Queue<Work>>,
     started: AtomicBool,
     phone: Mutex<Option<Arc<dyn PhoneOut>>>,
+    /// The reader's profile folder: the extra lesson guidance beside the built-in guide lives
+    /// there, where an agent may change it without a release.
+    guidance: Mutex<Option<PathBuf>>,
     pauses: Mutex<HashMap<String, Pause>>,
     snapshots: Mutex<HashMap<String, (i64, Snapshot)>>,
     cfg: Config,
@@ -260,6 +280,7 @@ impl Renderer {
             queue: Arc::new(Queue::new()),
             started: AtomicBool::new(false),
             phone: Mutex::new(None),
+            guidance: Mutex::new(None),
             pauses: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             cfg,
@@ -287,6 +308,15 @@ impl Renderer {
 
     pub fn set_phone_out(&self, out: Arc<dyn PhoneOut>) {
         *lock(&self.phone) = Some(out);
+    }
+
+    /// Where the extra lesson guidance lives: the reader's profile folder.
+    pub fn set_guidance_dir(&self, dir: PathBuf) {
+        *lock(&self.guidance) = Some(dir);
+    }
+
+    fn guidance_dir(&self) -> Option<PathBuf> {
+        lock(&self.guidance).clone()
     }
 
     fn phone_out(&self) -> Option<Arc<dyn PhoneOut>> {
@@ -909,6 +939,7 @@ impl Renderer {
             Work::Render(j) => self.run_render(j),
             Work::Span(j) => self.run_span(j),
             Work::Word(j) => self.run_word(j),
+            Work::Lesson(j) => self.run_lesson(j),
         }
     }
 
@@ -1888,6 +1919,471 @@ impl Renderer {
                 prepared: true,
             });
         }
+    }
+
+    // ---- The lesson ("Learn more") ----
+
+    /// The lesson about a selection: the stored one at once when it is ready, `pending` while it
+    /// is being made, and a `spanish` event (what `lesson`) says when each part of it arrives.
+    /// Never waits on a model: the dialog is open and waiting on it, so it goes ahead of the
+    /// queued message translations. `again` is "Make it again": the stored lesson is left behind
+    /// and it is all made anew.
+    pub fn lesson(
+        &self,
+        profile: &str,
+        selection: &str,
+        sentence: Option<&str>,
+        english: Option<&str>,
+        again: bool,
+    ) -> Result<EsLessonAnswer, String> {
+        let selection = selection.trim();
+        let n = selection.chars().count();
+        if n == 0 || n > lesson::MAX_SELECTION_CHARS {
+            return Err(format!(
+                "A selection is 1 to {} characters.",
+                lesson::MAX_SELECTION_CHARS
+            ));
+        }
+        let sentence = sentence.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(s) = sentence {
+            if s.chars().count() > MAX_SENTENCE_CHARS {
+                return Err("That sentence is too long to ask about.".into());
+            }
+        }
+        let english = english.map(str::trim).filter(|s| !s.is_empty());
+        let now = helm_core::now_ms();
+        let text_sha = plan::sha_of(selection);
+        let sentence_sha = plan::sha_of(sentence.unwrap_or(""));
+        let found = self
+            .db
+            .snapshot(|tx| schema::lesson_find(tx, profile, &text_sha, &sentence_sha))
+            .map_err(|e| e.to_string())?;
+        if let Some(r) = &found {
+            // A ready lesson is answered at once; a refusal is kept for a while, and "Make it
+            // again" is the way past it.
+            if r.state == "ready" && !again {
+                return self.lesson_answer(r);
+            }
+            if r.state == "failed" && !again && now - r.updated_at < FAILED_RETRY_MS {
+                return self.lesson_answer(r);
+            }
+        }
+        let key = lesson_key(&text_sha, &sentence_sha);
+        // A pending row whose job never came back (the line was lost with the app) is asked again
+        // after a while; one in the line or running is answered with what it is.
+        let running = self.queue.has(&key);
+        let lost = found.as_ref().is_some_and(|r| {
+            r.state == "pending" && !running && now - r.updated_at > SPAN_STALE_MS
+        });
+        let in_flight = found
+            .as_ref()
+            .is_some_and(|r| matches!(r.state.as_str(), "pending" | "waiting"))
+            && !again
+            && !lost;
+        if let (Some(r), true) = (&found, in_flight) {
+            return self.lesson_answer(r);
+        }
+        self.db
+            .write(|tx| {
+                schema::lesson_start(
+                    tx,
+                    profile,
+                    &text_sha,
+                    &sentence_sha,
+                    selection,
+                    sentence,
+                    english,
+                    now,
+                )
+            })
+            .map_err(|e| e.to_string())?;
+        self.push(
+            key,
+            Class::Lesson,
+            Work::Lesson(LessonJob {
+                profile: profile.to_owned(),
+                selection: selection.to_owned(),
+                sentence: sentence.map(str::to_owned),
+                english: english.map(str::to_owned),
+                again,
+            }),
+            now,
+        );
+        let row = self
+            .db
+            .snapshot(|tx| schema::lesson_find(tx, profile, &text_sha, &sentence_sha))
+            .map_err(|e| e.to_string())?
+            .ok_or("The lesson could not be started.")?;
+        self.lesson_answer(&row)
+    }
+
+    /// The reader's vote on one section of a lesson: up or down, changed at most once per
+    /// section, stored with everything an agent needs to read it later.
+    pub fn vote(
+        &self,
+        profile: &str,
+        lesson_id: i64,
+        section: i64,
+        up: bool,
+        reasons: &[String],
+        note: Option<&str>,
+    ) -> Result<(), String> {
+        const REASONS: [&str; 3] = ["wrong", "confusing", "too_long"];
+        if section < 0 {
+            return Err("There is no such section.".into());
+        }
+        if reasons.iter().any(|r| !REASONS.contains(&r.as_str())) {
+            return Err("A reason is wrong, confusing or too long.".into());
+        }
+        if let Some(n) = note {
+            if n.chars().count() > 200 {
+                return Err("Your words are at most 200 characters.".into());
+            }
+        }
+        let row = self
+            .db
+            .snapshot(|tx| schema::lesson_find_id(tx, lesson_id, profile))
+            .map_err(|e| e.to_string())?
+            .ok_or("There is no such lesson.")?;
+        let Some(section_data) = row.sections.get(section as usize) else {
+            return Err("There is no such section.".into());
+        };
+        let stored = serde_json::to_string(section_data).map_err(|e| e.to_string())?;
+        let now = helm_core::now_ms();
+        self.db
+            .write(|tx| {
+                schema::vote_put(
+                    tx,
+                    profile,
+                    lesson_id,
+                    section,
+                    up,
+                    reasons,
+                    note,
+                    &row.selection,
+                    row.sentence.as_deref(),
+                    &stored,
+                    row.model.as_deref(),
+                    row.guide_version.as_deref(),
+                    now,
+                )
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn lesson_answer(&self, row: &schema::LessonRow) -> Result<EsLessonAnswer, String> {
+        let votes = self
+            .db
+            .snapshot(|tx| schema::lesson_votes(tx, row.id))
+            .map_err(|e| e.to_string())?;
+        Ok(EsLessonAnswer {
+            id: row.id,
+            state: match row.state.as_str() {
+                "ready" => EsRenderState::Ready,
+                "failed" => EsRenderState::Failed,
+                "waiting" => EsRenderState::Waiting,
+                _ => EsRenderState::Pending,
+            },
+            reason: row.reason.clone(),
+            selection: row.selection.clone(),
+            sentence: row.sentence.clone(),
+            parts: row.parts.clone(),
+            parts_total: row.parts.len(),
+            sections: row.sections.clone(),
+            votes: votes
+                .into_iter()
+                .map(|(s, up)| EsLessonVote { section: s, up })
+                .collect(),
+            model: row.model.clone(),
+            guide_version: row.guide_version.clone(),
+            created_at: row.created_at,
+        })
+    }
+
+    fn emit_lesson(&self, id: i64, sha: &str, stage: &str) {
+        self.events.emit(
+            AppEvent::new("spanish")
+                .with("what", "lesson")
+                .with("id", id)
+                .with("sha", sha)
+                .with("stage", stage),
+        );
+    }
+
+    fn run_lesson(&self, job: LessonJob) {
+        let text_sha = plan::sha_of(&job.selection);
+        let sentence_sha = plan::sha_of(job.sentence.as_deref().unwrap_or(""));
+        let key = lesson_key(&text_sha, &sentence_sha);
+        let Some(row) = self
+            .db
+            .snapshot(|tx| schema::lesson_find(tx, &job.profile, &text_sha, &sentence_sha))
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        // "Make it again" while an older job was running: the row is reset here, so nothing of
+        // the older one is kept.
+        if job.again {
+            let _ = self.db.write(|tx| {
+                schema::lesson_start(
+                    tx,
+                    &job.profile,
+                    &text_sha,
+                    &sentence_sha,
+                    &job.selection,
+                    job.sentence.as_deref(),
+                    job.english.as_deref(),
+                    helm_core::now_ms(),
+                )
+            });
+        }
+        let stored = self
+            .db
+            .snapshot(|tx| schema::lesson_find(tx, &job.profile, &text_sha, &sentence_sha))
+            .ok()
+            .flatten()
+            .unwrap_or(row);
+        let done = !stored.parts.is_empty()
+            && stored.sections.len() >= stored.parts.len().min(lesson::MAX_PARTS)
+            && stored.state == "ready";
+        if done && !job.again {
+            self.emit_lesson(stored.id, &text_sha, "done");
+            return;
+        }
+        let outcome: Result<(), (EsRenderState, String)> = (|| {
+            let now = helm_core::now_ms();
+            let preferred = self
+                .db
+                .snapshot(|tx| {
+                    Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).lesson_model)
+                })
+                .unwrap_or_default();
+            let route = self
+                .translator
+                .route(preferred.as_deref())
+                .map_err(|e| (EsRenderState::Waiting, e))?;
+            let snap = self
+                .snapshot(&job.profile, now)
+                .map_err(|e| (EsRenderState::Failed, e))?;
+            let extra = self
+                .guidance_dir()
+                .as_ref()
+                .and_then(|d| lesson::extra_guidance(d));
+            let guide_version = lesson::guide_version_with(extra.as_ref().map(|(_, v)| v.as_str()));
+            let model = route
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+
+            // 1. The parts (chips): a quick call without thinking, unless they are already there.
+            let parts = if !job.again && !stored.parts.is_empty() {
+                stored.parts.clone()
+            } else {
+                let mut v = json!({ "task": "lesson_parts", "text": job.selection });
+                if let Some(s) = &job.sentence {
+                    v["sentence"] = json!(s);
+                }
+                if let Some(e) = &job.english {
+                    v["english"] = json!(e);
+                }
+                merge_route(&mut v, &route);
+                let answer = self
+                    .translator
+                    .run(&v)
+                    .map_err(|e| (EsRenderState::Failed, e))?;
+                lesson::parse_parts(&answer, &job.selection).ok_or((
+                    EsRenderState::Failed,
+                    "The model could not split this into parts.".to_owned(),
+                ))?
+            };
+            let _ = self
+                .db
+                .write(|tx| schema::lesson_parts(tx, stored.id, &parts, helm_core::now_ms()));
+            self.emit_lesson(stored.id, &text_sha, "chips");
+
+            // 2. The sections: one call each with thinking, the first one first, shown as each
+            //    arrives. A section that fails is left out; the lesson stands on the rest.
+            let topics = lesson::guide_topics(&job.selection, job.sentence.as_deref());
+            let grammar = lesson::guide_entries(&topics);
+            let limit = if parts.len() == 1 {
+                lesson::SECTION_MAX_WORDS_ONE
+            } else {
+                lesson::SECTION_MAX_WORDS_MORE
+            };
+            let done_heads: Vec<String> =
+                stored.sections.iter().map(|s| s.heading.clone()).collect();
+            let mut first_err: Option<(EsRenderState, String)> = None;
+            let mut made = 0;
+            for part in parts.iter().take(lesson::MAX_PARTS) {
+                if done_heads.contains(&part.text) {
+                    continue;
+                }
+                match self.make_section(&job, &snap, &route, part, limit, &grammar, extra.as_ref())
+                {
+                    Ok(section) => {
+                        let _ = self.db.write(|tx| {
+                            schema::lesson_section(tx, stored.id, &section, helm_core::now_ms())
+                        });
+                        self.emit_lesson(stored.id, &text_sha, "section");
+                        made += 1;
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if made == 0 && stored.sections.is_empty() {
+                return Err(first_err.unwrap_or((
+                    EsRenderState::Failed,
+                    "The local model had nothing to say about this.".into(),
+                )));
+            }
+            let _ = self.db.write(|tx| {
+                schema::lesson_finish(
+                    tx,
+                    stored.id,
+                    "ready",
+                    None,
+                    Some(&model),
+                    Some(&guide_version),
+                    helm_core::now_ms(),
+                )
+            });
+            self.unpause(&key);
+            Ok(())
+        })();
+        match outcome {
+            Ok(()) => self.emit_lesson(stored.id, &text_sha, "done"),
+            Err((state, why)) => {
+                let _ = self.db.write(|tx| {
+                    schema::lesson_finish(
+                        tx,
+                        stored.id,
+                        state_name(&state),
+                        Some(&why),
+                        None,
+                        None,
+                        helm_core::now_ms(),
+                    )
+                });
+                self.emit_lesson(stored.id, &text_sha, "failed");
+            }
+        }
+    }
+
+    /// One section of a lesson: one call with thinking, and one retry when a block was dropped or
+    /// the section was too long. The blocks that pass the checks are what the interface draws.
+    #[allow(clippy::too_many_arguments)]
+    fn make_section(
+        &self,
+        job: &LessonJob,
+        snap: &Snapshot,
+        route: &Value,
+        part: &super::types::EsLessonPart,
+        limit: usize,
+        grammar: &str,
+        extra: Option<&(String, String)>,
+    ) -> Result<EsLessonSection, (EsRenderState, String)> {
+        let dictionary = lesson::dictionary_lines(&part.text);
+        let mut guide = grammar.to_owned();
+        if let Some((text, _)) = extra {
+            let text: String = text.chars().take(2_000).collect();
+            guide = format!("{guide}\n\nExtra guidance from the reader's own notes:\n{text}");
+        }
+        let mut feedback: Option<Value> = None;
+        let mut last: Option<(EsRenderState, String)> = None;
+        for round in 0..2 {
+            let mut v = json!({
+                "task": "lesson_section",
+                "text": part.text,
+                "part": part.text,
+                "selection": job.selection,
+                "dictionary": dictionary,
+                "grammar": guide,
+                "band": snap.band.as_str(),
+                "dialectRules": snap.dialect.rules(),
+                "maxWords": limit,
+            });
+            if let Some(s) = &job.sentence {
+                v["sentence"] = json!(s);
+            }
+            if let Some(e) = &job.english {
+                v["english"] = json!(e);
+            }
+            if let Some(f) = &feedback {
+                v["feedback"] = f.clone();
+            }
+            merge_route(&mut v, route);
+            let answer = match self.translator.run(&v) {
+                Ok(a) => a,
+                // The model is not there or went silent: a second try will not be better.
+                Err(e) => {
+                    last = Some((EsRenderState::Waiting, e));
+                    break;
+                }
+            };
+            let check = lesson::parse_section(&answer, &job.selection, limit);
+            if check.dropped.is_empty() && !check.too_long {
+                return Ok(EsLessonSection {
+                    heading: part.text.clone(),
+                    blocks: check.blocks,
+                });
+            }
+            if round == 1 {
+                // The one retry is spent: drop the bad blocks and show what is left.
+                let blocks = lesson::trim_too_long(check.blocks, limit);
+                if blocks.is_empty() {
+                    return Err((
+                        EsRenderState::Failed,
+                        "The lesson could not explain this part.".into(),
+                    ));
+                }
+                return Ok(EsLessonSection {
+                    heading: part.text.clone(),
+                    blocks,
+                });
+            }
+            let mut f = json!({});
+            if !check.dropped.is_empty() {
+                f["dropped"] = json!(check.dropped);
+            }
+            if check.too_long {
+                f["tooLong"] = json!(limit);
+            }
+            feedback = Some(f);
+            last = Some((
+                EsRenderState::Failed,
+                format!(
+                    "The section did not pass the checks: {}.",
+                    check
+                        .dropped
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "it was too long".into())
+                ),
+            ));
+        }
+        Err(last.unwrap_or((
+            EsRenderState::Failed,
+            "The lesson section could not be made.".into(),
+        )))
+    }
+}
+
+/// The line key of a lesson.
+pub(crate) fn lesson_key(text_sha: &str, sentence_sha: &str) -> String {
+    format!("l|{text_sha}|{sentence_sha}")
+}
+
+fn state_name(state: &EsRenderState) -> &'static str {
+    match state {
+        EsRenderState::Failed => "failed",
+        EsRenderState::Waiting => "waiting",
+        _ => "pending",
     }
 }
 

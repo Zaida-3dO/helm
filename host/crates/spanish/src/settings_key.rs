@@ -30,7 +30,7 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
         json!({
             "type": "object",
             "merge": true,
-            "about": "Settings > Spanish, for the person who owns the chat: enabled (true or false), window ({from, to} as HH:MM local times, may cross midnight; null: all day), offUntil (a time in milliseconds when the layer is back on, null: not paused), dialect (\"es-ES\" or \"es-419\"), level (\"auto\" or \"A1\" to \"C1\"), strictness (\"gentle\", \"normal\" or \"stretch\"), longReplies (\"summary\" or \"full\"), phone (true or false: the phone shows Spanish too) and model (a local model id, null: automatic). The layer shows chat text as simple Spanish for reading; the agents never see it. Send only the fields to change; null restores the defaults.",
+            "about": "Settings > Spanish, for the person who owns the chat: enabled (true or false), window ({from, to} as HH:MM local times, may cross midnight; null: all day), offUntil (a time in milliseconds when the layer is back on, null: not paused), dialect (\"es-ES\" or \"es-419\"), level (\"auto\" or \"A1\" to \"C1\"), strictness (\"gentle\", \"normal\" or \"stretch\"), longReplies (\"summary\" or \"full\"), phone (true or false: the phone shows Spanish too), model (a local model id, null: automatic) and lessonModel (the local model that makes the lessons, null: automatic). The layer shows chat text as simple Spanish for reading; the agents never see it. Send only the fields to change; null restores the defaults.",
             "default": settings::to_value(&EsSettings::default()),
         }),
         || settings::to_value(&EsSettings::default()),

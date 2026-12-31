@@ -7,10 +7,13 @@
 //! | `es_span` | `{chatId?, text, to}` | `EsSpanAnswer`; `to` is `en` or `es` |
 //! | `es_span_get` | `{id}` | `EsSpanAnswer` |
 //! | `es_word` | `{sentence, words, english?}` | `EsWordMeaning`: the stored entries when every word is there, else `pending`; `again` asks past a refusal |
+//! | `es_lesson` | `{selection, sentence?, english?, again?}` | `EsLessonAnswer`: the stored lesson when it is ready, else `pending` and a job is queued; `again` is "Make it again" |
+//! | `es_lesson_vote` | `{lessonId, section, up, reasons?, note?}` | `{}`; the reader's up or down on one section, stored with the selection, the sentence, the section, the model and the guide version |
 //!
 //! Events are `spanish` with a `what`: `rendering` (`chatId`, `ids`: these rows have an answer
-//! now, read them again), `span` (`id`: a selection has its answer) and `word` (`sha`: a
-//! sentence's word answers moved).
+//! now, read them again), `span` (`id`: a selection has its answer), `word` (`sha`: a
+//! sentence's word answers moved) and `lesson` (`id`, `sha`, `stage`: `chips`, `section`,
+//! `done` or `failed` — a lesson moved, read it again).
 
 use super::plan;
 use super::service::{word_key, RenderOpts, Renderer};
@@ -122,6 +125,34 @@ pub fn register_ops(reg: &mut OpRegistry) {
             .word_meaning(&who, &a.sentence, &words, a.english.as_deref())
             .map_err(ApiError::bad_args)?;
         to_value(&answer)
+    })
+    .blocking("es_lesson", OpClass::Blocking, |ctx, args| {
+        let a: LessonArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        let answer = r
+            .lesson(
+                &who,
+                &a.selection,
+                a.sentence.as_deref(),
+                a.english.as_deref(),
+                a.again.unwrap_or(false),
+            )
+            .map_err(ApiError::bad_args)?;
+        to_value(&answer)
+    })
+    .blocking("es_lesson_vote", OpClass::Blocking, |ctx, args| {
+        let a: LessonVoteArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        r.vote(
+            &who,
+            a.lesson_id,
+            a.section,
+            a.up,
+            &a.reasons,
+            a.note.as_deref(),
+        )
+        .map_err(ApiError::bad_args)?;
+        Ok(json!({}))
     });
 }
 
@@ -211,4 +242,28 @@ struct SpanArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpanGetArgs {
     id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LessonArgs {
+    selection: String,
+    #[serde(default)]
+    sentence: Option<String>,
+    #[serde(default)]
+    english: Option<String>,
+    #[serde(default)]
+    again: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LessonVoteArgs {
+    lesson_id: i64,
+    section: i64,
+    up: bool,
+    #[serde(default)]
+    reasons: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
 }

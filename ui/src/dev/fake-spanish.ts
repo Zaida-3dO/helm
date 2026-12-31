@@ -6,7 +6,19 @@
 //
 // Dev builds only. fakeHost.ts imports this file, so this file only imports types from it.
 
-import type { EsActive, EsChatMode, EsRendering, EsSettings, EsSpanAnswer, EsStats, EsWord } from '../api/generated/spanish/index.ts';
+import type {
+  EsActive,
+  EsChatMode,
+  EsLessonAnswer,
+  EsLessonBlock,
+  EsLessonPart,
+  EsLessonSection,
+  EsRendering,
+  EsSettings,
+  EsSpanAnswer,
+  EsStats,
+  EsWord,
+} from '../api/generated/spanish/index.ts';
 import type { MessageRow, TranscriptPage } from '../api/types.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
@@ -20,7 +32,87 @@ const SETTINGS: EsSettings = {
   longReplies: 'summary',
   phone: true,
   model: null,
+  lessonModel: null,
 };
+
+// ---- The fake lesson ----
+//
+// A lesson is staged: pending at first (the loading state), the chips after a moment, then one
+// section at a time, so `npx vite` shows the whole flow without a model. A selection with "hola"
+// in it fails, to show the failure. The sections carry every block type, so the drawing can be
+// looked at without a model.
+
+const LESSON_ID = 4_242;
+
+function fakeParts(selection: string): EsLessonPart[] {
+  const words = selection.trim().split(/\s+/);
+  if (words.length < 3) return [{ text: selection.trim(), kind: 'phrase' }];
+  const half = Math.ceil(words.length / 2);
+  return [
+    { text: words.slice(0, half).join(' '), kind: 'unit' },
+    { text: words.slice(half).join(' '), kind: 'phrase' },
+  ];
+}
+
+function fakeSections(selection: string): EsLessonSection[] {
+  const parts = fakeParts(selection);
+  const first = parts[0]?.text ?? selection;
+  const curated = selection.trim().toLowerCase() === 'se me ha olvidado';
+  const one: EsLessonBlock[] = curated
+    ? [
+        { kind: 'meaning', text: 'You forgot the key — it slipped from your mind. In Spanish the thing forgotten is the subject, and “me” says it slipped from you.' },
+        { kind: 'pieces', parts: [ { es: 'se', en: '(here: from me)' }, { es: 'me', en: 'to me' }, { es: 'ha olvidado', en: 'has forgotten' } ] },
+        { kind: 'compare', rows: [ { es: 'Se me ha olvidado', en: 'I forgot', matched: true }, { es: 'la llave', en: 'the key', matched: true } ] },
+        { kind: 'watchOut', text: 'Do not say “yo me he olvidado”: the person is not the subject here, so “me” is not reflexive — it says the thing slipped from you.' },
+        { kind: 'examples', items: [ { es: 'Se me ha olvidado el ordenador.', en: 'I forgot the computer.' }, { es: 'Se me han olvidado las llaves.', en: 'I forgot the keys.' } ] },
+      ]
+    : [
+        { kind: 'meaning', text: `“${first}” is how this is said here. Read the whole sentence first: the part takes its meaning from what sits around it.` },
+        { kind: 'pieces', parts: [ { es: first, en: `(the part, “${selection.trim()}”)` }, { es: '…', en: 'the rest of the sentence carries it' } ] },
+        { kind: 'examples', items: [ { es: `${selection.trim()}.`, en: `(the sentence it sits in)` }, { es: `¿${selection.trim()}?`, en: `(the same part, asked)` } ] },
+      ];
+  const two: EsLessonBlock[] = curated
+    ? [
+        { kind: 'meaning', text: 'The key is what slipped away: it is the subject of the sentence, and “la llave” agrees with the verb.' },
+        { kind: 'table', lemma: 'olvidar', forms: [ { form: 'olvido', marked: false }, { form: 'olvidas', marked: false }, { form: 'olvidó', marked: false }, { form: 'olvidado', marked: true } ] },
+        { kind: 'roles', nodes: [ { es: 'la llave', en: 'the key' }, { es: 'se olvidó', en: 'slipped away' }, { es: 'de mí', en: 'from me' } ] },
+        { kind: 'scene', icons: ['🔑', '🧠', '💬'] },
+        { kind: 'examples', items: [ { es: 'Se me olvidó la llave de casa.', en: 'The house key slipped from me.' }, { es: 'Se te olvidó el paraguas.', en: 'The umbrella slipped from you.' } ] },
+      ]
+    : [
+        { kind: 'meaning', text: `“${parts[1]?.text ?? selection.trim()}” completes the part above: together they are the whole thought.` },
+        { kind: 'table', lemma: 'casa', forms: [ { form: 'casa', marked: false }, { form: 'casas', marked: true } ] },
+        { kind: 'roles', nodes: [ { es: selection.trim(), en: '(the selection)' }, { es: first, en: `(the part above)` } ] },
+        { kind: 'scene', icons: ['🏠', '🚗'] },
+      ];
+  const out: EsLessonSection[] = [{ heading: first, blocks: one }];
+  if (parts.length > 1) out.push({ heading: parts[1]?.text ?? '', blocks: two });
+  return out;
+}
+
+/** The lesson `elapsed` ms after it was asked for: the chips at 1.2 s, one section every 2 s
+ * after that, ready when all of them are in. A selection with "hola" in it fails at once. */
+function fakeLesson(selection: string, sentence: string | null, elapsed: number, votes: Array<{ section: number; up: boolean }>): EsLessonAnswer {
+  const failed = selection.toLowerCase().includes('hola');
+  const all = fakeParts(selection);
+  const parts = !failed && elapsed >= 1_200 ? all : [];
+  const wanted = !failed && elapsed >= 2_400 ? Math.min(Math.floor((elapsed - 2_400) / 2_000) + 1, all.length) : 0;
+  const sections = fakeSections(selection).slice(0, wanted);
+  return {
+    id: LESSON_ID,
+    state: failed ? 'failed' : parts.length > 0 && sections.length >= parts.length ? 'ready' : 'pending',
+    reason: failed ? 'The local model is busy; the lesson could not be made.' : null,
+    selection,
+    sentence,
+    parts,
+    partsTotal: parts.length,
+    sections,
+    votes,
+    model: null,
+    guideVersion: '1',
+    createdAt: Date.now(),
+  };
+}
 
 const WORDS: Record<string, Omit<EsWord, 'surface' | 'key'>> = {
   ordenador: { lemma: 'ordenador', gloss: 'computer', strength: 34, weak: true, isNew: false, variant: 'computadora' },
@@ -60,6 +152,10 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
   const made = new Set<number>();
   let spanSeq = 0;
   const spans = new Map<number, EsSpanAnswer>();
+  // The fake lessons: when each was asked for, and the votes cast on each.
+  const lessonAt = new Map<string, number>();
+  const lessonVotes = new Map<string, Array<{ section: number; up: boolean }>>();
+  let lastLesson: { key: string } | null = null;
 
   const stateFor = (chatId?: string): EsActive => {
     const mode = (chatId && chatModes.get(chatId)) || 'follow';
@@ -90,9 +186,10 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
 
   const ready = (row: MessageRow): EsRendering => {
     const own = row.role === 'user';
+    // "Hola" is there so the fake lesson can be made to fail: a selection with it in it fails.
     const spanish = own
       ? `Yo quiero pregunta de ejemplo ${row.id}.`
-      : `Respuesta de ejemplo ${row.id}: se me ha olvidado el ordenador del coche. Hace viento y hemos visto casas grandes.`;
+      : `Hola: Respuesta de ejemplo ${row.id}: se me ha olvidado el ordenador del coche. Hace viento y hemos visto casas grandes.`;
     return {
       messageId: row.id,
       state: 'ready',
@@ -209,6 +306,27 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       }
       case 'es_speech_state':
         return { available: true, voice: 'es_ES-davefx-medium' };
+      case 'es_lesson': {
+        const selection = String(a.selection);
+        const sentence = typeof a.sentence === 'string' ? a.sentence : null;
+        const key = `${selection}\n${sentence ?? ''}`;
+        if (a.again === true || !lessonAt.has(key)) lessonAt.set(key, Date.now());
+        lastLesson = { key };
+        const votes = lessonVotes.get(key) ?? [];
+        return fakeLesson(selection, sentence, Date.now() - (lessonAt.get(key) ?? Date.now()), votes);
+      }
+      case 'es_lesson_vote': {
+        // The vote is on the section of the lesson the dialog shows: the one asked for last.
+        const key = lastLesson?.key;
+        if (key) {
+          const section = Number(a.section);
+          const up = a.up === true;
+          const votes = (lessonVotes.get(key) ?? []).filter((v) => v.section !== section);
+          votes.push({ section, up });
+          lessonVotes.set(key, votes);
+        }
+        return {};
+      }
       default:
         return undefined;
     }

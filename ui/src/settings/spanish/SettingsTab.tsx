@@ -213,6 +213,21 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
         </select>
       </SettingRow>
 
+      <SettingRow
+        title={<>Model that makes the lessons <Tooltip text="A lesson thinks before it answers, so it may suit a different model. It is always a model on this computer."><IconInfo size={13} /></Tooltip></>}
+        description="Automatic uses the model that makes the Spanish."
+        testId="es-row-lesson-model"
+      >
+        <select className="ui-input" aria-label="Lesson model" value={saved.lessonModel ?? ''} onChange={(e) => change({ lessonModel: e.target.value === '' ? null : e.target.value })} data-testid="es-lesson-model">
+          <option value="">Automatic</option>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+
       <h3 className="settings-section">Known words</h3>
       <ImportWords
         ops={ops}
