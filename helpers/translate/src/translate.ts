@@ -133,7 +133,8 @@ export const TIMEOUTS: Record<TranslateJob["task"], number> = {
   // A lesson section thinks (the quick parts call does not): 25 to 40 s on an idle server, with
   // room for one that is also answering a chat. The dialog is open and shows each section as it
   // arrives, so a slow one is better than none.
-  lesson_parts: 90_000,
+  // Short: with no parts in time the selection is explained whole, which beats a longer wait.
+  lesson_parts: 45_000,
   lesson_section: 240_000,
 };
 

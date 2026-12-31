@@ -1699,6 +1699,30 @@ fn the_lesson_blocks_are_checked_before_they_are_shown() {
     let check = super::lesson::parse_section(&order, "olvidar");
     assert!(matches!(&check.blocks[0], EsLessonBlock::Meaning { .. }));
 
+    // The marked form is the one the part says, not the one the model picked.
+    let table = json!({"blocks": [{"kind": "table", "lemma": "casa", "forms": [
+        {"form": "casa", "marked": true},
+        {"form": "casas"}
+    ]}]});
+    let check = super::lesson::parse_section(&table, "casas grandes");
+    assert!(
+        matches!(&check.blocks[0], EsLessonBlock::Table { forms, .. }
+            if forms.iter().map(|f| f.marked).eq([false, true])),
+        "{:?}",
+        check.blocks
+    );
+
+    // A warning that rules out a correct way of saying "forget" goes; other warnings stay.
+    for (text, kept) in [
+        ("“Yo me he olvidado la llave” does not work.", false),
+        ("Never say “yo gusto los perros”.", true),
+        ("With several keys it is “se me han olvidado”.", true),
+    ] {
+        let one = json!({"blocks": [{"kind": "watch_out", "text": text}]});
+        let check = super::lesson::parse_section(&one, "olvidar");
+        assert_eq!(check.blocks.len() == 1, kept, "{text}");
+    }
+
     // A Spanish word that slips into an English sentence is wrong; a quoted one is not.
     for (meaning, kept) in [
         (

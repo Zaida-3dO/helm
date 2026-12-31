@@ -212,6 +212,7 @@ export function lessonPartsPrompt(
     [
       "- A part is a word, a unit or a turn of phrase; for several sentences, a sentence or the phrase in it that needs explaining.",
       "- At most 6 parts, the ones worth explaining, in the order they appear in the selection.",
+      "- A small joining word every beginner knows (\"y\", \"o\", \"pero\", \"porque\") is never a part on its own.",
       "- Every part is written exactly as it appears in the selection, accents kept.",
       "- A single word, or a unit that stands alone, is one part.",
       "- A verb with its pronouns and little words is ONE part, never split: \"se me ha olvidado\", \"me gustan\", \"tengo que darme cuenta\", \"hace viento\". A selection that is one such unit has exactly one part.",
@@ -255,7 +256,7 @@ export function lessonSectionPrompt(
       '- {"kind":"pieces","parts":[{"es": a Spanish piece, "en": its English}]} — how it is built: the Spanish pieces in a row, the English of each under it, joined up',
       '- {"kind":"compare","es":[the Spanish parts, in Spanish order],"en":[{"en": an English part, "of": the Spanish part it says, or "" when the Spanish has no word for it}, in English order]} — Spanish above English with lines between the matching parts. ONLY when the order or the number of words differs, such as "casas grandes" and "big houses"; otherwise leave it out',
       '- {"kind":"roles","nodes":[{"es": a Spanish piece, "en": its English}]} — a small arrow drawing of who does what to whom ("the keys" → "slipped away" → "from me")',
-      "- {\"kind\":\"table\",\"lemma\": the dictionary form, \"forms\":[{\"form\": a real form, \"marked\": true for the reader's own form when the selection shows one}]} — a few forms with the changing ending highlighted; every form must be a real form of the word in the bundled word list",
+      "- {\"kind\":\"table\",\"lemma\": the dictionary form, \"forms\":[{\"form\": a real form}]} — a few forms with the changing ending highlighted; every form must be a real form of the word in the bundled word list",
       `{"kind":"scene","icons":[...]} — up to three simple pictures from this set only: ${SCENE_ICONS.join(" ")}. Only when they help.`,
       '- {"kind":"watch_out","text": the gotcha, or how English misleads}',
       '- {"kind":"examples","items":[{"es": a natural Spanish sentence using the part or a form of it, "en": the English, quieter under it}]} — two; every one uses the main words of the part',

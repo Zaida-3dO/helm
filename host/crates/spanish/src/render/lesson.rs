@@ -445,6 +445,22 @@ pub fn parse_section(answer: &Value, selection: &str) -> SectionCheck {
     SectionCheck { blocks, dropped }
 }
 
+/// Whether a warning calls a way of saying "forget" wrong. Spanish has several correct ones ("se me
+/// ha olvidado", "me he olvidado de", "he olvidado"), and a model told so still rules one out; with
+/// no warning the reader loses little, with a false one they learn a mistake.
+fn rules_out_forgetting(text: &str) -> bool {
+    const REFUSALS: [&str; 6] = [
+        "do not say",
+        "don't say",
+        "never say",
+        "does not work",
+        "is a mistake",
+        "is incorrect",
+    ];
+    let t = text.to_lowercase().replace('’', "'");
+    t.contains("olvid") && REFUSALS.iter().any(|r| t.contains(r))
+}
+
 /// Whether an English sentence has a Spanish word in it that it does not quote: a slip such as
 /// "sin it the phrase means something else". A word the selection itself holds is being explained.
 fn slipped(english: &str, selection: &str) -> bool {
@@ -737,20 +753,23 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
                 if !forms.iter().any(|o: &EsLessonForm| o.form == form) {
                     forms.push(EsLessonForm {
                         form,
-                        marked: f.get("marked").and_then(Value::as_bool).unwrap_or(false),
+                        marked: false,
                     });
                 }
             }
             if !(2..=8).contains(&forms.len()) {
                 return Err("The table block needs two to eight forms.".into());
             }
-            // At most one form is the reader's own.
-            let mut seen = false;
-            for f in &mut forms {
-                if f.marked && seen {
-                    f.marked = false;
-                }
-                seen |= f.marked;
+            // The reader's own form is the one the part says, whatever the model marked.
+            let own: HashSet<String> = tokenize(selection)
+                .iter()
+                .map(|t| t.text.to_lowercase())
+                .collect();
+            if let Some(f) = forms
+                .iter_mut()
+                .find(|f| own.contains(&f.form.to_lowercase()))
+            {
+                f.marked = true;
             }
             Ok(EsLessonBlock::Table { lemma, forms })
         }
@@ -784,6 +803,9 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
                 return Err(
                     "The watch_out block has a Spanish word in an English sentence.".into(),
                 );
+            }
+            if rules_out_forgetting(&t) {
+                return Err("The watch_out block calls a correct way of saying it wrong.".into());
             }
             Ok(EsLessonBlock::WatchOut { text: t })
         }
