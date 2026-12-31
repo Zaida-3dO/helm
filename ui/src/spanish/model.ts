@@ -204,26 +204,168 @@ export function enParts(en: string): { before: string; marked: string; after: st
   return { before: en.slice(0, open), marked: en.slice(open + 1, close), after: en.slice(close + 1) };
 }
 
-/** The quiet line under the heading: what the form is and what part of speech it is. */
-export function formLine(info: { lemma: string; pos: string; gender: string; formDesc: string } | undefined, surface: string): string {
+/** The sentences of a message as it is drawn: each line (a paragraph, a list item) is cut on its
+ * own, and the offsets are into the whole text, so a selection's place can be looked up. */
+export function sentencesOf(text: string): SentenceSpan[] {
+  const out: SentenceSpan[] = [];
+  let line = 0;
+  for (const part of text.split('\n')) {
+    const chars = [...part];
+    for (const s of splitSentences(part)) {
+      const at = (n: number) => line + chars.slice(0, n).join('').length;
+      out.push({ text: s.text, start: at(s.start), end: at(s.end) });
+    }
+    line += part.length + 1;
+  }
+  return out;
+}
+
+/** The letters of a text, lower case: two writings of one sentence (Markdown and drawn) agree. */
+export function lettersOf(text: string): string {
+  return (text.toLowerCase().match(/[\p{L}\p{M}ñ]+/gu) ?? []).join(' ');
+}
+
+/** Which words of a sentence are the unit's, by their place among its words: the unit where it
+ * stands together, else its words in order with gaps ("hace … viento"). */
+export function unitAt(sentence: string, unit: string): Set<number> {
+  const words = lettersOf(sentence).split(' ');
+  const parts = lettersOf(unit).split(' ').filter(Boolean);
+  const out = new Set<number>();
+  if (parts.length === 0) return out;
+  const together = words.findIndex((_, i) => parts.every((p, j) => words[i + j] === p));
+  if (together >= 0) {
+    parts.forEach((_, j) => out.add(together + j));
+    return out;
+  }
+  let next = 0;
+  words.forEach((w, i) => {
+    if (w === parts[next]) {
+      out.add(i);
+      next += 1;
+    }
+  });
+  return next === parts.length ? out : new Set();
+}
+
+/** One reading of a word in the bundled table: a form can be more than one word. */
+export interface Reading {
+  lemma: string;
+  pos: string;
+  gender: string;
+  senses: string[];
+  formDesc: string;
+}
+
+const POS_NAMES: Record<string, string> = {
+  noun: 'noun',
+  verb: 'verb',
+  adj: 'adjective',
+  adv: 'adverb',
+  prep: 'preposition',
+  pron: 'pronoun',
+  conj: 'conjunction',
+  det: 'determiner',
+  article: 'article',
+  num: 'number',
+  contraction: 'contraction',
+  particle: 'particle',
+};
+
+/** The quiet line under the heading of a single word: what the form is and what part of speech it
+ * is. The table's "interjection" is left out: it is what it says of words like "listo" first. */
+export function formLine(info: Pick<Reading, 'lemma' | 'pos' | 'gender' | 'formDesc'> | undefined, surface: string): string {
   if (!info) return '';
   const parts: string[] = [];
   if (info.formDesc && info.lemma.toLowerCase() !== surface.toLowerCase()) parts.push(info.formDesc);
-  if (info.pos) parts.push(info.pos);
+  const pos = POS_NAMES[info.pos];
+  if (pos) parts.push(pos);
   if (info.pos === 'noun' && info.gender) parts.push(info.gender);
   return parts.join(' · ');
 }
 
-/** The other possible translations: the model's own, then the dictionary's, never repeating the
- * meaning in this sentence, at most three. */
-export function otherMeanings(meaning: string, modelOther: string[], senses: string[]): string[] {
-  const out: string[] = [];
-  const same = (s: string) => s.trim().toLowerCase() === meaning.trim().toLowerCase();
-  for (const s of [...modelOther, ...senses]) {
-    const t = s.trim();
-    if (!t || same(t) || out.some((o) => o.toLowerCase() === t.toLowerCase())) continue;
-    out.push(t);
-    if (out.length >= 3) break;
+const SMALL = new Set(['a', 'an', 'the', 'to', 'of', 'i', 'you', 'he', 'she', 'we', 'they', 'it']);
+/** The common English verbs whose past is another word: "broke" says "to break" again. */
+const IRREGULAR: Record<string, string> = Object.fromEntries(
+  'break broke broken|forget forgot forgotten|fall fell fallen|give gave given|take took taken|see saw seen|go went gone|come came|get got gotten|make made|find found|leave left|keep kept|tell told|say said|run ran|write wrote written|know knew known|think thought|bring brought|buy bought|lose lost|send sent|feel felt|hold held|put put|be was were been is am are|have has had|do did done'
+    .split('|')
+    .flatMap((row) => {
+      const [base = '', ...forms] = row.split(' ');
+      return forms.map((f) => [f, base]);
+    }),
+);
+const stems = (text: string): string[] =>
+  (text.toLowerCase().replace(/[’']s\b/g, ' is').match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => (Object.hasOwn(IRREGULAR, w) ? IRREGULAR[w]! : w).slice(0, 4));
+
+/** Whether `part` says nothing `whole` does not: a run of its words, or the whole of it with
+ * something added ("have only just finished" beside "have just finished"). */
+function repeats(part: string, whole: string): boolean {
+  const norm = (t: string) => stems(t.replace(/^\s*(to|a|an|the)\s+/i, ''));
+  const [a, b] = [norm(part), norm(whole)];
+  const run = (x: string[]) => ` ${x.join(' ')} `;
+  if (a.length === 0 || run(a).includes(run(b)) || run(b).includes(run(a))) return true;
+  let next = 0;
+  for (const w of a) if (w === b[next]) next += 1;
+  return b.length > 1 && next === b.length;
+}
+
+/** A dictionary sense as a card shows it: no notes in brackets, no notes on usage, and nothing
+ * that only says the meaning again. Empty when nothing is left. */
+function senseText(sense: string, meaning: string): string {
+  const bare = sense.replace(/\s*[([][^()[\]]*[)\]]?/g, '').trim();
+  if (!bare || /^in |\b(article|pronoun|used|indicat\w*|express\w*|form of|adverbial|translated|analy[sz]\w*|construed)\b/i.test(bare)) return '';
+  return bare
+    .split(/\s*,\s*/)
+    .map((x) => x.replace(/^(or|and)\s+/i, ''))
+    .filter((x) => x && (!meaning || !repeats(x, meaning)))
+    .slice(0, 3)
+    .join(', ');
+}
+
+/** Which reading of a word the sentence's meaning is about: the one whose senses share a word with
+ * it. A meaning none of them share means the table has not got this sense of the word, and its
+ * others would mislead ("informe": a report, listed only as "shapeless"). With no meaning yet, only
+ * a word that can be read one way is sure. */
+export function readingFor<R extends Reading>(readings: readonly R[], meaning: string | null): R | undefined {
+  const said = new Set(stems(meaning ?? '').filter((w) => !SMALL.has(w)));
+  let best: R | undefined;
+  let score = 0;
+  for (const r of readings) {
+    const n = new Set(r.senses.flatMap(stems).filter((w) => said.has(w))).size;
+    if (n > score) [best, score] = [r, n];
   }
-  return out;
+  if (best || meaning) return best;
+  const withSenses = readings.filter((r) => r.senses.length > 0);
+  return new Set(withSenses.map((r) => r.lemma)).size === 1 ? withSenses[0] : undefined;
+}
+
+export interface Others {
+  title: string;
+  rows: string[];
+}
+
+/** The other translations under the answer. For a unit of several words: other ways to say it in
+ * this sentence, from the model. For one word: the bundled dictionary's meanings, never the
+ * model's, and none when it is not sure which word this is. */
+export function otherTranslations(unit: string, meaning: string | null, modelOther: readonly string[], readings: readonly Reading[]): Others | null {
+  const distinct = (rows: string[]) => rows.filter((r, i) => r && rows.findIndex((x) => x.toLowerCase() === r.toLowerCase()) === i);
+  if (unitParts(unit).length > 1) {
+    const rows = distinct(modelOther.map((o) => o.trim()).filter((o) => !meaning || !repeats(o, meaning))).slice(0, 2);
+    return rows.length ? { title: 'Also', rows } : null;
+  }
+  const reading = readingFor(readings, meaning);
+  if (!reading) return null;
+  // A word said in one row is not said again in the next.
+  const said = new Set<string>();
+  const fresh = (row: string) =>
+    row
+      .split(', ')
+      .filter((x) => x && !said.has(x.toLowerCase()) && said.add(x.toLowerCase()))
+      .join(', ');
+  const rows = reading.senses
+    .map((s) => fresh(senseText(s, meaning ?? '')))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (rows.length === 0) return null;
+  const base = reading.lemma.toLowerCase() !== unit.trim().toLowerCase();
+  return { title: base ? `${reading.lemma} can also mean` : 'Can also mean', rows };
 }

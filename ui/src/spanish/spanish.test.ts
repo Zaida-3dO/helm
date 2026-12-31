@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, enParts, formLine, nextFourAm, noteFor, NO_FLAGS, otherMeanings, rowMenuIds, sentenceAt, showsSpanish, snapOffsets, splitSentences, unitParts, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -319,6 +319,32 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   assert.equal(store.rendering(2)?.state, 'ready');
 });
 
+test('the other translations: a phrase takes the model\'s wordings, one word only the dictionary\'s', () => {
+  const reading = (lemma: string, ...senses: string[]) => ({ lemma, pos: 'verb', gender: '', senses, formDesc: '' });
+  const tener = reading('tener', 'to have', 'to hold', 'to contain');
+  const listo = reading('listo', 'clever, smart', 'ready, set, all set, prepared', 'alert');
+  const lista = reading('lista', 'list, roll', 'stripe', 'roster');
+  const forms = reading('listar', 'to list');
+  assert.deepEqual(otherTranslations('tengas', 'you have', ['you had'], [tener]), { title: 'tener can also mean', rows: ['to hold', 'to contain'] });
+  // Which "lista" this is shows in the meaning; with no sign, a word that reads two ways shows none.
+  assert.equal(readingFor([listo, lista, forms], 'ready'), listo);
+  assert.equal(readingFor([listo, lista, forms], 'list'), lista);
+  assert.equal(otherTranslations('lista', 'nimble', ['a shopping list'], [listo, lista]), null);
+  assert.deepEqual(otherTranslations('lista', 'ready', [], [listo, lista])?.rows, ['clever, smart', 'set, all set, prepared', 'alert']);
+  assert.deepEqual(otherTranslations('viento', 'wind', [], [reading('viento', 'wind (movement of air)', 'woodwind section', 'in various expressions about the weather')])?.rows, ['woodwind section']);
+  assert.deepEqual(otherTranslations('gustan', 'like', [], [reading('gustar', 'translated as "to like", analyzable in', 'to want, to please', 'to like, to enjoy')])?.rows, ['to want, to please', 'to enjoy']);
+  assert.deepEqual(otherTranslations('rompió', 'broke', [], [reading('romper', 'to break', 'to break up, terminate')])?.rows, ['terminate']);
+  assert.deepEqual(otherTranslations('prueba', 'test', [], [reading('prueba', 'proof', 'an examination, test, or quiz')])?.rows, ['proof', 'an examination, quiz']);
+  assert.deepEqual(otherTranslations('para', 'for', [], [reading('para', 'for, to', 'to, in order to', 'by, due')])?.rows, ['to', 'in order to', 'by, due']);
+  // A meaning the table's senses do not hold: its others are not shown. Before one, they are.
+  const informe = reading('informe', 'shapeless, formless', 'misshapen');
+  assert.equal(otherTranslations('informe', 'report', [], [informe]), null);
+  assert.deepEqual(otherTranslations('informe', null, [], [informe])?.rows, ['shapeless, formless', 'misshapen']);
+  // A phrase: at most two, none that says the answer again, and never the dictionary's.
+  assert.deepEqual(otherTranslations('hace viento', 'it is windy', ['it is windy', 'windy', 'there is wind', 'it blows', 'gusty'], [tener]), { title: 'Also', rows: ['there is wind', 'it blows'] });
+  assert.equal(otherTranslations('me ha olvidado', 'I forgot', [], [tener]), null);
+});
+
 test('the card cuts sentences, snaps selections and reads the answer', () => {
   // The sentence cutting follows the host's rules: stops end a sentence, abbreviations, list
   // markers, code and placeholders do not.
@@ -342,8 +368,13 @@ test('the card cuts sentences, snaps selections and reads the answer', () => {
   assert.equal(formLine({ lemma: 'haber', pos: 'verb', gender: '', formDesc: 'we, present' }, 'hemos'), 'we, present · verb');
   assert.equal(formLine({ lemma: 'casa', pos: 'noun', gender: 'feminine', formDesc: '' }, 'casas'), 'noun · feminine');
   assert.equal(formLine(undefined, 'x'), '');
-  assert.deepEqual(otherMeanings('I forgot', ['it slipped'], ['house', 'I forgot', 'home']), ['it slipped', 'house', 'home']);
-  assert.deepEqual(otherMeanings('x', ['a', 'a', 'b', 'c', 'd'], []), ['a', 'b', 'c']);
+  assert.equal(formLine({ lemma: 'listo', pos: 'intj', gender: 'feminine', formDesc: '' }, 'lista'), '', 'no "interjection" for an adjective');
+  // A message as drawn: each line cut on its own, the offsets into the whole.
+  const whole = 'Primero. Segundo sin punto\nTercero 🙂 aquí.';
+  assert.deepEqual(sentencesOf(whole).map((s) => whole.slice(s.start, s.end).trim()), ['Primero.', 'Segundo sin punto', 'Tercero 🙂 aquí.']);
+  assert.equal(lettersOf('**Hola**, mundo.'), lettersOf('Hola, mundo.'));
+  assert.deepEqual([...unitAt('Hoy se me ha olvidado, me temo.', 'se me ha olvidado')], [1, 2, 3, 4]);
+  assert.deepEqual([...unitAt('Hace mucho viento.', 'hace … viento')], [0, 2]);
   // A unit word is its own piece, lightly marked, and a marked word still wins over it.
   const pieces = splitWords('La casa y la casa son casas.', [], [], new Set(['casa']));
   assert.deepEqual(pieces.filter((p) => p.unit).map((p) => p.text), ['casa', 'casa']);
@@ -372,7 +403,7 @@ test('the card store asks once and remembers the table and the sentence', async 
   const settle = () => new Promise((r) => setTimeout(r, 0));
   store.wordInfoFor(['olvidado']);
   await settle();
-  assert.equal(store.infoFor('olvidado')?.formDesc, 'we, present');
+  assert.equal(store.readingsFor('olvidado')[0]?.formDesc, 'we, present');
   store.wordInfoFor(['olvidado']);
   await settle();
   assert.equal(calls.filter((c) => c === 'es_word_info').length, 1, 'the table is asked once per word');

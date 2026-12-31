@@ -120,9 +120,10 @@ export function checkPrompt(text: string, strict: boolean): string {
 }
 
 /** The "word" call: what a word or phrase means in this one sentence, and the words that go with it.
- * The unit must contain the word asked about, so the prompt says it and gives examples; an answer
- * whose unit leaves the word out is thrown away by the parser (a wrong hint is worse than none). */
-export function wordPrompt(sentence: string, english: string | null, words: string[], strict: boolean): string {
+ * The unit must contain the word asked about; the parser throws away an answer whose unit leaves
+ * it out (a wrong hint is worse than none), and `doubted` names the words of a first answer whose
+ * unit, meaning and marked English did not say the same thing. */
+export function wordPrompt(sentence: string, english: string | null, words: string[], strict: boolean, doubted: string[] = []): string {
   const ask = words
     .map((w) => `- ${w}`)
     .join("\n");
@@ -130,26 +131,33 @@ export function wordPrompt(sentence: string, english: string | null, words: stri
     "You explain Spanish words to one learner, in the sentence they appear in. You do not answer the message and you add nothing.",
     `<sentence>\n${sentence}\n</sentence>`,
     english ? `<english_original>\n${english}\n</english_original>` : "",
-    `For each word below, working out the whole sentence first (the English original is what the message said before it was put into Spanish, when there is one):`,
+    `For each word or phrase below, work out the whole sentence first (the English original is what the message said before it was put into Spanish, when there is one):`,
     ask,
     [
-      `- unit: the words of the sentence that belong together with it and carry its meaning here. It must contain the word asked about, as written in the sentence. A verb with its pronouns and its little words is one unit ("se me ha olvidado", "tengo que darme cuenta"); an expression split by other words is one unit with an ellipsis where the gap is ("hace … viento"); a single word that stands alone is itself.`,
-      `- meaning: what the unit means in this sentence, in English, a few words. Read the sentence, not the word on its own: "hace viento" is "it is windy", not "it makes wind".`,
-      "- other: up to three other meanings the unit can have in a different sentence, never repeating meaning. Fewer or none is fine.",
-      "- en: the whole sentence in English, with the part standing for the unit wrapped in ⟦ and ⟧, but only when you can point at it reliably; without the marks when you cannot.",
+      `- unit: the words of the sentence that together make the meaning the English has here, as written. It must contain the word asked about. Ask what the word would mean by itself: when that is what it means here, the unit is that word alone ("todavía" in "todavía no ha llegado" is "yet": the unit is not the clause around it). When the meaning only comes from several words together, take all of them: weather and feelings said with "hace" or "tener" ("hace calor" is "it is hot", not "heat"); a verb with the pronouns it needs, which includes the "me" or "le" of verbs like "encantar" ("me encanta" is "I love"); "volver a", "acabar de", "dejar de", "tener que" together with the verb that follows; "llevar" with a time and an "-ando" or "-iendo" verb ("llevo un año viviendo aquí" for "llevo": unit "llevo … viviendo", meaning "I have been living", both ends in the meaning); a set expression, a verb with its noun among them ("dar un paseo", "tener ganas de"); and a "no" that changes what they mean. An expression split by other words is one unit with an ellipsis where the gap is ("hace … calor").`,
+      `- en: the whole sentence in English, with the part that stands for the unit wrapped in ⟦ and ⟧, but only when you can point at it reliably; without the marks when you cannot.`,
+      `- meaning: what the unit means in this sentence, in short plain English: one wording only (no ";" or "/"), no brackets, no grammar notes, no "…". With a verb in the unit, say who does it ("I pushed", not "pushed"). It covers exactly the words of the unit, no more and no less: go through them one by one, each is in it ("dar tiempo" has the "time"). It says the same as the marked part of en.`,
+      `- other: only for a unit of two or more words: at most two other natural ways to say that same meaning in English in THIS sentence, for the same person and time (as "it is windy" and "there is wind" are). Only wordings an English speaker would really say. Never another sense of the words, never a part of meaning. [] when unsure, and always [] for a single word.`,
     ].join("\n"),
     [
-      "Examples of the answer (the units shown are the ones a learner would see):",
-      `sentence "Se me ha olvidado la llave." for "olvidado" -> unit "se me ha olvidado", meaning "I forgot (it slipped my mind)", en "⟦I forgot⟧ the key."`,
-      `sentence "Hace viento en otoño." for "viento" -> unit "hace … viento" or "hace viento", meaning "it is windy", en "It ⟦is windy⟧ in autumn."`,
-      `sentence "Tengo que darme cuenta." for "darme" -> unit "tengo que darme cuenta", meaning "I have to realize", en "I ⟦have to realize⟧ it."`,
+      "Examples:",
+      `"Se me ha caído el vaso." for "caído" -> unit "se me ha caído", en "⟦I dropped⟧ the glass.", meaning "I dropped", other []`,
+      `"En verano hace calor." for "calor" -> unit "hace calor", en "In summer ⟦it is hot⟧.", meaning "it is hot", other ["it gets hot"]`,
+      `"No tengo por qué ir." for "tengo" -> unit "no tengo por qué", en "⟦I don't have to⟧ go.", meaning "I don't have to", other ["I don't need to"]`,
+      `"Vuelve a llamarme luego." for "Vuelve" -> unit "vuelve a llamarme", en "⟦Call me again⟧ later.", meaning "call me again", other ["phone me back"]`,
+      `"Todavía no ha llegado." for "Todavía" -> unit "todavía", en "He has not arrived ⟦yet⟧.", meaning "yet", other []`,
     ].join("\n"),
     [
       "Answer only JSON, no other text:",
-      '{"words":[{"key": the word asked about as written above, "unit": ..., "meaning": ..., "other": [...], "en": ...}]}',
+      '{"words":[{"key": the word asked about as written above, "unit": ..., "en": ..., "meaning": ..., "other": [...]}]}',
       "One entry for each word asked about; never a word that was not asked about.",
     ].join("\n"),
   ];
+  if (doubted.length) {
+    parts.push(
+      `In your last answer the unit, the meaning and the marked part of en did not cover the same words for: ${doubted.join(", ")}. Look again: the unit takes every word the meaning needs and no others, and the marked part says the same as the meaning.`,
+    );
+  }
   if (strict) parts.push("Answer only the JSON asked for: nothing before it, nothing after it.");
   return parts.filter(Boolean).join("\n\n");
 }

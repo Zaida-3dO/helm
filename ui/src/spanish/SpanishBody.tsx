@@ -13,7 +13,8 @@ import type { LinkTarget } from '../markdown/index.ts';
 import { useShell } from '../shell/context.ts';
 import { WheelMark } from '../ui/status/WheelMark.tsx';
 import { decorate } from './decorate.ts';
-import { noteFor, showsSpanish, splitSentences } from './model.ts';
+import { lettersOf, noteFor, showsSpanish, splitSentences } from './model.ts';
+import { sentenceIn } from './select-card.ts';
 import { closeCard, openCard } from './WordCard.tsx';
 import { spanishStoreFor, type SpanishStore } from './store.ts';
 import { observeRow } from './views.ts';
@@ -137,11 +138,11 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     hold();
     const box = el.getBoundingClientRect();
     if (el.classList.contains('es-fix')) {
-      store.noteCard(el.dataset.written ?? '', null);
       openCard(store, {
         kind: 'fix',
-        head: el.dataset.written ?? '',
-        rect: { left: box.left, bottom: box.bottom },
+        head: el.dataset.fixed ?? '',
+        written: el.dataset.written ?? '',
+        lines: [box],
         keep: hold,
       });
       return;
@@ -150,15 +151,16 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     const lemma = w?.lemma ?? el.dataset.lemma ?? '';
     if (lemma) store.views.hover(row.chatId, row.id, lemma);
     const head = w?.surface ?? el.textContent ?? '';
-    const at = splitSentences(r.spanish ?? '').find((s) => s.text.includes(head)) ?? splitSentences(r.spanish ?? '')[0];
-    store.noteCard(head, at?.text ?? null);
+    // The sentence this very word stands in. Its Markdown writing is the one asked about, since
+    // the answers prepared ahead are kept under it.
+    const drawn = root.current ? sentenceIn(root.current, el)?.text : undefined;
+    const written = drawn ? splitSentences(r.spanish ?? '').find((s) => lettersOf(s.text) === lettersOf(drawn))?.text : undefined;
     openCard(store, {
       kind: 'word',
       head,
-      rect: { left: box.left, bottom: box.bottom },
-      sentence: at?.text ?? r.spanish ?? null,
+      lines: [box],
+      sentence: written ?? drawn ?? r.spanish ?? null,
       english: store.englishFor(row.id) ?? null,
-      gloss: w?.gloss ?? el.dataset.gloss ?? null,
       keep: hold,
     });
   };
@@ -166,9 +168,12 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     const el = (e.target as Element | null)?.closest?.('.es-w, .es-fix') as HTMLElement | null;
     return el && root.current?.contains(el) ? el : null;
   };
+  // Words passed over while something is being selected, or while a selection stands, open
+  // nothing: the card there is the selection's.
+  const selecting = () => document.getSelection()?.isCollapsed === false;
   const over = (e: MouseEvent<HTMLElement>) => {
     const el = markOf(e);
-    if (!el) return;
+    if (!el || e.buttons !== 0 || selecting()) return;
     // Both timers: leaving the last word set a grace close that would otherwise shut the card
     // this word is about to open.
     clear();
@@ -185,7 +190,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     timer.current = window.setTimeout(() => open(el), WORD_DWELL_MS);
   };
   const out = (e: MouseEvent<HTMLElement>) => {
-    if (!markOf(e)) return;
+    if (!markOf(e) || selecting()) return;
     clear();
     scheduleClose();
   };
@@ -216,6 +221,9 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         data-mode={r.mode ?? ''}
         onMouseOver={over}
         onMouseOut={out}
+        // Pressing is the start of a click or a selection: a card still waiting to open would
+        // re-draw the words under it and drop what is being selected.
+        onMouseDown={clear}
         onClick={click}
         onFocus={(e) => {
           const el = markOf(e);

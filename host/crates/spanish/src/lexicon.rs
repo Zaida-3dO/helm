@@ -457,7 +457,12 @@ pub struct WordInfo {
 pub struct WordTable {
     exact: HashMap<String, WordInfo>,
     folded: HashMap<String, WordInfo>,
+    /// The other words a form can also be (`lista`: ready, or a list), behind the first one.
+    more: HashMap<String, Vec<WordInfo>>,
 }
+
+/// The most words one form is read as.
+const MAX_READINGS: usize = 4;
 
 impl WordTable {
     /// Read the table's text. Rows are form, lemma, rank, pos, gender, the meanings (\x1f apart)
@@ -466,6 +471,7 @@ impl WordTable {
     pub fn from_tsv(text: &str) -> Self {
         let mut exact = HashMap::new();
         let mut folded = HashMap::new();
+        let mut more: HashMap<String, Vec<WordInfo>> = HashMap::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split('\t').collect();
             if f.len() < 7 {
@@ -483,13 +489,24 @@ impl WordTable {
                     .collect(),
                 form_desc: f[6].to_owned(),
             };
-            exact.entry(f[0].to_owned()).or_insert_with(|| info.clone());
+            match exact.entry(f[0].to_owned()) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(info.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    more.entry(f[0].to_owned()).or_default().push(info.clone());
+                }
+            }
             let k = fold(f[0]);
             if k != f[0] {
                 folded.entry(k).or_insert_with(|| info.clone());
             }
         }
-        Self { exact, folded }
+        Self {
+            exact,
+            folded,
+            more,
+        }
     }
 
     /// The form as written, then with case and accents folded away.
@@ -497,6 +514,34 @@ impl WordTable {
         self.exact
             .get(word)
             .or_else(|| self.folded.get(&fold(word)))
+    }
+
+    /// Every word the form can be, the commonest first. A conjugated or plural form carries only
+    /// what form it is, so its part of speech and meanings come from its dictionary form.
+    pub fn readings(&self, word: &str) -> Vec<WordInfo> {
+        let mut found: Vec<WordInfo> = self.lookup(word).cloned().into_iter().collect();
+        if let Some(rest) = self.more.get(word) {
+            found.extend(rest.iter().cloned());
+        }
+        found.truncate(MAX_READINGS);
+        for r in &mut found {
+            if !r.senses.is_empty() {
+                continue;
+            }
+            let base = self
+                .exact
+                .get(&r.lemma)
+                .into_iter()
+                .chain(self.more.get(&r.lemma).into_iter().flatten())
+                .find(|b| b.lemma == r.lemma && !b.senses.is_empty());
+            if let Some(b) = base {
+                r.senses.clone_from(&b.senses);
+                if r.pos.is_empty() {
+                    r.pos.clone_from(&b.pos);
+                }
+            }
+        }
+        found
     }
 }
 

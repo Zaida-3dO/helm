@@ -63,7 +63,7 @@ export function ProgressTab() {
         </div>
       )}
 
-      <section className="es-card es-level" data-testid="es-level-card">
+      <section className="es-panel es-level" data-testid="es-level-card">
         <div className="es-level-band" data-testid="es-band">
           {stats.band}
         </div>
@@ -79,7 +79,7 @@ export function ProgressTab() {
         </div>
       </section>
 
-      <section className="es-card" data-testid="es-strength">
+      <section className="es-panel" data-testid="es-strength">
         <h3>How well you know the words you have met</h3>
         <div className="es-bars">
           {bars.map((b) => (
@@ -94,7 +94,7 @@ export function ProgressTab() {
         </div>
       </section>
 
-      <section className="es-card" data-testid="es-week">
+      <section className="es-panel" data-testid="es-week">
         <h3>This week</h3>
         <div className="es-week-figures">
           <span data-testid="es-week-learned-count">{countText(week.learned.length, 'word learned', 'words learned')}</span>
@@ -113,7 +113,7 @@ export function ProgressTab() {
         )}
       </section>
 
-      <section className="es-card" data-testid="es-looked-up">
+      <section className="es-panel" data-testid="es-looked-up">
         <h3>Looked up most, last 30 days</h3>
         {stats.mostLookedUp.length === 0 && <p className="es-empty">Nothing yet. Hover a word to see its meaning.</p>}
         <ul className="es-word-list">

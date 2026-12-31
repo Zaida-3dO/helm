@@ -82,7 +82,7 @@ export function WordsList({
   };
 
   return (
-    <section className="es-card" data-testid="es-words">
+    <section className="es-panel" data-testid="es-words">
       <h3>Words I know</h3>
       <div className="es-words-head">
         <PillTabs<WordFilter>

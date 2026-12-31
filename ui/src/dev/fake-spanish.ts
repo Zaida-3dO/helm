@@ -34,23 +34,36 @@ const word = (surface: string): EsWord => ({ surface, key: surface.toLowerCase()
 // What the word card finds for a few words: the bundled table's entries, the units and meanings a
 // hover would get, so `npx vite` shows the card without a model. "viento" stays pending, to show
 // the waiting state.
-const INFO: Record<string, { lemma: string; rank: number; pos: string; gender: string; senses: string[]; formDesc: string }> = {
-  ordenador: { lemma: 'ordenador', rank: 90, pos: 'noun', gender: 'masculine', senses: ['computer'], formDesc: '' },
-  casa: { lemma: 'casa', rank: 84, pos: 'noun', gender: 'feminine', senses: ['house', 'home'], formDesc: '' },
-  casas: { lemma: 'casa', rank: 84, pos: 'noun', gender: 'feminine', senses: ['house', 'home'], formDesc: 'plural' },
-  hemos: { lemma: 'haber', rank: 12, pos: 'verb', gender: '', senses: ['to have (auxiliary)'], formDesc: 'we, present' },
-  viento: { lemma: 'viento', rank: 300, pos: 'noun', gender: 'masculine', senses: ['wind'], formDesc: '' },
-  olvidado: { lemma: 'olvidar', rank: 277, pos: 'verb', gender: '', senses: ['to forget'], formDesc: 'past participle' },
+type Reading = { lemma: string; rank: number; pos: string; gender: string; senses: string[]; formDesc: string };
+const reading = (lemma: string, rank: number, pos: string, senses: string[], formDesc = '', gender = ''): Reading => ({ lemma, rank, pos, gender, senses, formDesc });
+const INFO: Record<string, Reading[]> = {
+  ordenador: [reading('ordenador', 2041, 'noun', ['computer', 'ordinator, one who performs an'], '', 'masculine')],
+  coche: [reading('coche', 319, 'noun', ['car, automobile', 'carriage, coach', 'car'], '', 'masculine')],
+  casas: [reading('casa', 84, 'noun', ['house'], 'plural', 'feminine'), reading('casar', 322, 'verb', ['to marry'], 'you, present')],
+  grandes: [reading('grande', 120, 'noun', ['big, large', 'great, grand', 'aged, old'], 'plural', 'feminine')],
+  hemos: [reading('haber', 12, 'verb', ['to have', 'to hold, to possess', 'to exist'], 'we, present')],
+  viento: [reading('viento', 1367, 'noun', ['wind (movement of air)', 'woodwind section', 'guy rope'], '', 'masculine')],
+  del: [reading('del', 39, 'contraction', ['of the, from the'])],
+  olvidado: [reading('olvidar', 277, 'verb', ['to forget', 'to leave behind, to forget', '[with le] to elude, to escape, to slip'], 'past participle')],
 };
-const UNITS: Record<string, string> = { olvidado: 'se me ha olvidado', ordenador: 'el ordenador del coche' };
+const UNITS: Record<string, string> = { olvidado: 'se me ha olvidado' };
 const MEANINGS: Record<string, string> = {
-  olvidado: 'I forgot (it slipped my mind)',
-  ordenador: 'the computer',
+  olvidado: 'I forgot',
+  ordenador: 'computer',
+  coche: 'car',
+  casas: 'houses',
+  grandes: 'big',
   hemos: 'we have',
+  del: 'of the',
   viento: 'it is windy',
 };
-const OTHERS: Record<string, string[]> = { olvidado: ['it slipped my mind', 'was forgotten'], ordenador: ['the computer', 'the laptop'] };
-const ENS: Record<string, string | null> = { olvidado: '⟦I forgot⟧ the computer key.', ordenador: 'The ⟦computer car⟧ is very big.' };
+const OTHERS: Record<string, string[]> = { olvidado: ['it slipped my mind', "it's gone out of my head"] };
+const ENS: Record<string, string | null> = {
+  olvidado: '⟦I forgot⟧ the car computer.',
+  ordenador: 'I forgot the car ⟦computer⟧.',
+  del: 'I forgot the computer ⟦of the⟧ car.',
+  hemos: 'It is windy and ⟦we have⟧ seen big houses.',
+};
 
 export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const search = typeof location !== 'undefined' ? location.search : '';
@@ -182,12 +195,7 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       case 'es_span_get':
         return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.' };
       case 'es_word_info': {
-        const rows = (a.words as string[])
-          .map((w) => {
-            const row = INFO[w.toLowerCase()];
-            return row ? { word: w, ...row } : null;
-          })
-          .filter((r) => r !== null);
+        const rows = (a.words as string[]).flatMap((w) => (INFO[w.toLowerCase()] ?? []).map((r) => ({ word: w, ...r })));
         return { rows };
       }
       case 'es_word': {

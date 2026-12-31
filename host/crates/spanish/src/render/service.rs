@@ -1,5 +1,6 @@
 //! The rendering service: answers what the interface asks about a message, keeps the cache and
-//! runs the jobs in the line, one at a time.
+//! runs the jobs in the line: message translations one at a time, and beside them what a card
+//! waits for.
 //!
 //! A message is looked up by its text, never by its row, so the desktop and the phone share a
 //! rendering of the same words. Asking never waits on a model: a cached rendering is answered at
@@ -51,6 +52,8 @@ const PHONE_RESEND: i64 = 30;
 pub const MAX_SPAN_CHARS: usize = 2_000;
 
 const LOST: &str = "The Spanish lost part of the code or links, so this stays in English.";
+const BUSY: &str = "The local model is busy.";
+const NO_ANSWER: &str = "The local model could not answer this.";
 
 /// Timings a test can shorten.
 #[derive(Clone, Debug)]
@@ -211,6 +214,15 @@ fn render_key(profile: &str, kind: Kind, mode: EsMode, sha: &str) -> String {
 
 fn span_key(id: i64) -> String {
     format!("s|{id}")
+}
+
+/// What a card says when the translator's run did not work: never the helper's own words.
+fn plain_failure(error: &str) -> &'static str {
+    if error.contains("timed out") {
+        BUSY
+    } else {
+        NO_ANSWER
+    }
 }
 
 fn helper_mode(mode: EsMode) -> &'static str {
@@ -611,22 +623,30 @@ impl Renderer {
         {
             return;
         }
-        let queue = self.queue.clone();
-        let weak = self.me.clone();
-        let spawned = std::thread::Builder::new()
-            .name("spanish-translate".into())
-            .spawn(move || loop {
-                let (key, work) = queue.next();
-                let Some(me) = weak.upgrade() else { return };
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(work)));
-                if ran.is_err() {
-                    log::warn!("a Spanish translation job failed unexpectedly");
-                }
-                queue.done(&key);
-            });
-        if let Err(e) = spawned {
-            self.started.store(false, Ordering::SeqCst);
-            log::warn!("the Spanish translator did not start: {e}");
+        // The second worker takes only what a card waits for, so it is free while the first
+        // waits for the model on behalf of a message.
+        for (name, least) in [
+            ("spanish-translate", Class::Prep),
+            ("spanish-card", Class::Word),
+        ] {
+            let queue = self.queue.clone();
+            let weak = self.me.clone();
+            let spawned = std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || loop {
+                    let (key, work) = queue.next(least);
+                    let Some(me) = weak.upgrade() else { return };
+                    let ran =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(work)));
+                    if ran.is_err() {
+                        log::warn!("a Spanish translation job failed unexpectedly");
+                    }
+                    queue.done(&key);
+                });
+            if let Err(e) = spawned {
+                self.started.store(false, Ordering::SeqCst);
+                log::warn!("the Spanish translator did not start: {e}");
+            }
         }
     }
 
@@ -912,7 +932,8 @@ impl Renderer {
         }
     }
 
-    /// Whether a local chat is answering a turn: the small call never cuts in front of one.
+    /// Whether a local chat is answering a turn: on a server that does not say what its slots
+    /// are doing, a message translation never cuts in front of one.
     fn busy(&self) -> bool {
         self.db
             .snapshot(|tx| {
@@ -926,10 +947,15 @@ impl Renderer {
             .unwrap_or(false)
     }
 
-    /// Wait for the local server to be free; false when it stayed busy too long.
-    fn wait_quiet(&self) -> bool {
+    /// Wait until the local server can take a message translation: a free slot where the server
+    /// says, else no local chat mid-turn. False when it stayed busy too long.
+    fn wait_quiet(&self, route: &Value) -> bool {
         let start = Instant::now();
-        while self.busy() {
+        while !self
+            .translator
+            .free_slot(route)
+            .unwrap_or_else(|| !self.busy())
+        {
             if start.elapsed() >= self.cfg.busy_max {
                 return false;
             }
@@ -953,10 +979,9 @@ impl Renderer {
             }
             return;
         }
+        // A selection is something the reader is looking at: it never waits for the model to be
+        // free.
         let outcome: Result<String, (&'static str, String)> = (|| {
-            if !self.wait_quiet() {
-                return Err(("waiting", "The local model was busy.".to_owned()));
-            }
             let preferred = self
                 .db
                 .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
@@ -967,12 +992,15 @@ impl Renderer {
                 .map_err(|e| ("waiting", e))?;
             let mut v = json!({ "task": "span", "text": job.text, "to": job.to, "band": job.band });
             merge_route(&mut v, &route);
-            let answer = self.translator.run(&v).map_err(|e| ("failed", e))?;
+            let answer = self
+                .translator
+                .run(&v)
+                .map_err(|e| ("failed", plain_failure(&e).to_owned()))?;
             answer
                 .get("text")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .ok_or(("failed", "The translator gave no text.".to_owned()))
+                .ok_or(("failed", NO_ANSWER.to_owned()))
         })();
         let (state, text, reason) = match &outcome {
             Ok(t) => ("ready", Some(t.as_str()), None),
@@ -1042,9 +1070,6 @@ impl Renderer {
                 }
             }
         }
-        if !self.wait_quiet() {
-            return Done::Paused(EsRenderState::Waiting, "The local model was busy.".into());
-        }
         let preferred = self
             .db
             .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
@@ -1053,6 +1078,9 @@ impl Renderer {
             Ok(r) => r,
             Err(e) => return Done::Paused(EsRenderState::Waiting, e),
         };
+        if !self.wait_quiet(&route) {
+            return Done::Paused(EsRenderState::Waiting, "The local model was busy.".into());
+        }
         let first_time = !self
             .db
             .snapshot(|tx| schema::ever_rendered(tx, &job.profile, job.kind.as_str(), &job.sha))
@@ -1719,7 +1747,7 @@ impl Renderer {
             });
         }
         let key = word_key(&sha);
-        if self.queue.has(&key) {
+        if self.queue.is_running(&key) {
             return Ok(EsWordMeaning {
                 sha,
                 state: EsRenderState::Pending,
@@ -1727,6 +1755,8 @@ impl Renderer {
                 units: stored,
             });
         }
+        // One that still waits in the line (prepared behind a translation, perhaps) is pushed
+        // again below: it joins, and moves ahead because someone is looking at it now.
         if let Some((state, why)) = self.paused(&key, now) {
             return Ok(EsWordMeaning {
                 sha,
@@ -1779,7 +1809,6 @@ impl Renderer {
 
     fn run_word(&self, job: WordJob) {
         let key = word_key(&job.sha);
-        let stored = self.stored_units(&job.sha);
         let outcome: Result<Vec<EsWordUnit>, (EsRenderState, String)> = (|| {
             let preferred = self
                 .db
@@ -1802,31 +1831,31 @@ impl Renderer {
             let answer = self
                 .translator
                 .run(&v)
-                .map_err(|e| (EsRenderState::Waiting, e))?;
+                .map_err(|e| (EsRenderState::Waiting, plain_failure(&e).to_owned()))?;
             let units: Vec<EsWordUnit> = answer
                 .get("words")
                 .and_then(|w| serde_json::from_value(w.clone()).ok())
                 .unwrap_or_default();
             if units.is_empty() {
-                return Err((
-                    EsRenderState::Failed,
-                    "The model had nothing to say about these words.".into(),
-                ));
+                return Err((EsRenderState::Failed, NO_ANSWER.into()));
             }
             Ok(units)
         })();
         match outcome {
             Ok(units) => {
-                let mut all = stored;
-                for u in units {
-                    if !all.iter().any(|s| s.key.eq_ignore_ascii_case(&u.key)) {
-                        all.push(u);
+                // Read and written in one go: the other worker may hold entries of this sentence.
+                let _ = self.db.write(|tx| {
+                    let mut all: Vec<EsWordUnit> = schema::word_find(tx, &job.sha)?
+                        .map(|(r, _)| serde_json::from_str(&r).unwrap_or_default())
+                        .unwrap_or_default();
+                    for u in units {
+                        if !all.iter().any(|s| s.key.eq_ignore_ascii_case(&u.key)) {
+                            all.push(u);
+                        }
                     }
-                }
-                let kept = serde_json::to_string(&all).unwrap_or_default();
-                let _ = self
-                    .db
-                    .write(|tx| schema::word_put(tx, &job.sha, &kept, helm_core::now_ms()));
+                    let kept = serde_json::to_string(&all).unwrap_or_default();
+                    schema::word_put(tx, &job.sha, &kept, helm_core::now_ms())
+                });
                 self.unpause(&key);
             }
             Err((state, why)) => {

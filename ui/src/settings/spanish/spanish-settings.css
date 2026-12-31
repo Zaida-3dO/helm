@@ -87,7 +87,7 @@
   gap: 14px;
 }
 
-.es-card {
+.es-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -97,7 +97,7 @@
   background: var(--surface);
 }
 
-.es-card h3 {
+.es-panel h3 {
   margin: 0;
   font-size: calc(12 * var(--ui-unit));
   font-weight: 600;

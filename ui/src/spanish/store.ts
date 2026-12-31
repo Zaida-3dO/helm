@@ -99,7 +99,7 @@ export class SpanishStore {
   private readonly forcedRows = new Set<number>();
   /** The bundled word table's entries, and what sentences' words mean in them: the word card's
    * memory, so a hover is instant and the same sentence is never asked twice. */
-  private readonly infos = new Map<string, EsWordInfoRow>();
+  private readonly infos = new Map<string, EsWordInfoRow[]>();
   private readonly infosPending = new Set<string>();
   private readonly meanings = new Map<string, EsWordMeaning>();
   private readonly rowEnglish = new Map<number, string>();
@@ -403,7 +403,11 @@ export class SpanishStore {
       .wordInfo(missing)
       .then((rows) => {
         for (const w of missing) this.infosPending.delete(w);
-        for (const r of rows) this.infos.set(r.word.toLowerCase(), r);
+        // A form can be more than one word: its readings, the commonest first.
+        for (const w of missing) {
+          const mine = rows.filter((r) => r.word.toLowerCase() === w);
+          if (mine.length) this.infos.set(w, mine);
+        }
         this.bump();
       })
       .catch(() => {
@@ -411,8 +415,8 @@ export class SpanishStore {
       });
   }
 
-  infoFor(word: string): EsWordInfoRow | undefined {
-    return this.infos.get(word.trim().toLowerCase());
+  readingsFor(word: string): EsWordInfoRow[] {
+    return this.infos.get(word.trim().toLowerCase()) ?? [];
   }
 
   /** What a sentence's words mean in it: the stored answer when every word is there, else a call.
