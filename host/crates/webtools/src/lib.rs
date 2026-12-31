@@ -3,7 +3,7 @@
 //! | module | what |
 //! |---|---|
 //! | [`brave`] | the Brave Search call and the cleaning of what comes back |
-//! | [`store`] | the sealed Brave key, the settings record and the import from an OpenClaw file |
+//! | [`store`] | the sealed Brave key and the settings record |
 //! | `tool` | the `app_web_search` host tool |
 //! | `settings` | the `webSearchInClaudeChats` key of `app_get_settings` / `app_update_settings` |
 //! | `ops` | the ops behind Settings > Web search |
@@ -17,15 +17,14 @@
 //! worker at the next safe point (never mid-turn) so the next launch lists the tools again — the new
 //! worker resumes the same Claude session, so the conversation carries over.
 //!
-//! **The key.** It is typed or imported in Settings, sealed in the credential store, and read only
+//! **The key.** It is typed in Settings, sealed in the credential store, and read only
 //! to build the request header. No op, tool result, event, log line or error carries it; the ops
 //! answer only whether one is set.
 //!
 //! Ops (Settings > Web search; the renderer only): `web_search_get` → [`ops::View`],
 //! `web_search_save {offerInClaudeChats}`, `web_search_set_key {key}`, `web_search_forget_key`,
-//! `web_search_test` → `{ok, message}` (one search) and `web_search_import {path}` →
-//! `{imported: true}`. Every one but the test answers with the view or `imported`; none returns
-//! the key. The `web_search` event tells the page something changed.
+//! `web_search_test` → `{ok, message}` (one search). Every one but the test answers with the
+//! view; none returns the key. The `web_search` event tells the page something changed.
 
 pub mod brave;
 mod ops;

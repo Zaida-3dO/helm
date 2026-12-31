@@ -1,8 +1,7 @@
 // Settings → Web search: Helm's own web search (Brave Search) for chats. The key field is
 // write-only (the host answers only whether a key is set, so the field always starts empty),
-// Test runs one search and shows OK or Brave's refusal, and "Import from OpenClaw" reads the key
-// from that assistant's settings file once. The switch offers the search tool to Claude chats too;
-// chats on a local model have it whenever a key is set.
+// Test runs one search and shows OK or Brave's refusal. The switch offers the search tool to
+// Claude chats too; chats on a local model have it whenever a key is set.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
@@ -20,8 +19,6 @@ export function WebSearchPane() {
   const ops = useMemo(() => webSearchOps(shell.api), [shell.api]);
   const [view, setView] = useState<WebSearchView | null>(null);
   const [keyDraft, setKeyDraft] = useState('');
-  /** The settings file path as typed; `null` follows the host's value until the user edits it. */
-  const [pathDraft, setPathDraft] = useState<string | null>(null);
   const [tested, setTested] = useState<WebSearchTest | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,19 +73,9 @@ export function WebSearchPane() {
       setTested(await ops.test());
     });
 
-  const importKey = () =>
-    run(async () => {
-      await ops.importKey(pathDraft ?? view?.importPath ?? '');
-      setPathDraft(null);
-      setTested(null);
-      setNote('Key imported.');
-      await load();
-    });
-
   const setOffer = (on: boolean) => run(async () => setView(await ops.save(on)));
 
   const hasKey = view?.hasKey ?? false;
-  const path = pathDraft ?? view?.importPath ?? '';
   return (
     <div className="websearch-pane" data-testid="settings-websearch">
       <SettingRow
@@ -138,24 +125,6 @@ export function WebSearchPane() {
         <Button variant="secondary" data-testid="websearch-test-button" disabled={busy || !hasKey} onClick={() => void test()}>
           Test
         </Button>
-      </SettingRow>
-      <SettingRow
-        testId="websearch-import"
-        title={<>Import from OpenClaw <Tooltip text="Nothing is shown and the file is not changed. Change the path if your file is somewhere else."><IconInfo size={13} /></Tooltip></>}
-        description="Reads the Brave Search key from OpenClaw's settings file once and keeps it here."
-      >
-        <div className="websearch-field websearch-path">
-          <TextInput
-            aria-label="OpenClaw settings file"
-            data-testid="websearch-path"
-            spellCheck={false}
-            value={path}
-            onChange={(e) => setPathDraft(e.target.value)}
-          />
-          <Button variant="secondary" data-testid="websearch-import-button" disabled={busy || !path.trim()} onClick={() => void importKey()}>
-            Import
-          </Button>
-        </div>
       </SettingRow>
       <SettingRow
         testId="websearch-offer"

@@ -5,15 +5,11 @@ import { ApiError } from '../api/client.ts';
 import type { WebSearchView } from '../settings/websearch/api.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
-const DEFAULT_PATH = 'C:/openclaw/openclaw.json';
-
 export function webSearchFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
-  const state = { hasKey: false, offer: false, importPath: null as string | null };
+  const state = { hasKey: false, offer: false };
   const view = (): WebSearchView => ({
     hasKey: state.hasKey,
     offerInClaudeChats: state.offer,
-    importPath: state.importPath ?? DEFAULT_PATH,
-    defaultImportPath: DEFAULT_PATH,
   });
   const handler: FakeOpHandler = (op, a, ctx) => {
     switch (op) {
@@ -34,12 +30,6 @@ export function webSearchFakeOps(): { prefixes: string[]; handler: FakeOpHandler
         return view();
       case 'web_search_test':
         return state.hasKey ? { ok: true, message: 'Brave search works (1 result for a test search).' } : { ok: false, message: 'No Brave search key is set.' };
-      case 'web_search_import':
-        if (!String(a.path ?? '').trim()) throw new ApiError('bad_args', 'Give the full path of the OpenClaw settings file.');
-        if (String(a.path).includes('missing')) throw new ApiError('bad_args', 'That file could not be read.');
-        state.hasKey = true;
-        state.importPath = String(a.path).trim();
-        return { imported: true };
       default:
         throw new ApiError('unknown_op', op);
     }

@@ -14,19 +14,13 @@ use std::sync::Arc;
 pub struct View {
     pub has_key: bool,
     pub offer_in_claude_chats: bool,
-    /// The settings file "Import from OpenClaw" will read: the last one used, else the default.
-    pub import_path: String,
-    pub default_import_path: String,
 }
 
 fn view(web: &WebSearch) -> View {
     let s = web.settings();
-    let default_import_path = store::default_import_path();
     View {
         has_key: web.has_key(),
         offer_in_claude_chats: s.offer_in_claude_chats,
-        import_path: s.import_path.unwrap_or_else(|| default_import_path.clone()),
-        default_import_path,
     }
 }
 
@@ -71,12 +65,6 @@ struct KeyArgs {
     key: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportArgs {
-    path: String,
-}
-
 pub(crate) fn get(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     to_value(&view(&*web(ctx)?))
 }
@@ -118,25 +106,10 @@ pub(crate) fn test(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     })
 }
 
-/// Read the key from an OpenClaw settings file once, seal it, and answer only `imported`.
-pub(crate) fn import(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
-    let a: ImportArgs = args(v, "path")?;
-    let web = web(ctx)?;
-    let key = store::read_openclaw_key(&a.path).map_err(ApiError::bad_args)?;
-    store::set_key(&web.creds, &key).map_err(ApiError::bad_args)?;
-    let path = a.path.trim().to_owned();
-    update(&web, |s| {
-        s.import_path = (path != store::default_import_path()).then_some(path);
-    })?;
-    changed(ctx);
-    Ok(json!({"imported": true}))
-}
-
 pub fn register_ops(reg: &mut OpRegistry) {
     reg.blocking("web_search_get", OpClass::Blocking, get)
         .blocking("web_search_save", OpClass::Maintenance, save)
         .blocking("web_search_set_key", OpClass::Maintenance, set_key)
         .blocking("web_search_forget_key", OpClass::Maintenance, forget_key)
-        .blocking("web_search_test", OpClass::Blocking, test)
-        .blocking("web_search_import", OpClass::Maintenance, import);
+        .blocking("web_search_test", OpClass::Blocking, test);
 }
