@@ -39,7 +39,7 @@ import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
 import { usageAnswer } from "../../usage/normalise.ts";
-import { applyConfigLine, applyOauthHeaderLine, applyOwnerGrantLine, asHostToolBridge, createMcpBridge, duplicateMcpRefusal, nativeFromInit, type McpBridge } from "../../mcp/index.ts";
+import { applyConfigLine, applyOauthHeaderLine, applyLoginTicketLine, applyOwnerGrantLine, asHostToolBridge, createMcpBridge, duplicateMcpRefusal, nativeFromInit, type McpBridge } from "../../mcp/index.ts";
 
 /** The largest prompt text the worker will submit. */
 export const MAX_SUBMISSION_TEXT_BYTES = 2 * 1024 * 1024;
@@ -543,6 +543,7 @@ export class ClaudeDriver implements Driver {
     if (cmd.type === "rule_verdict") return this.ruleNotes?.onVerdict(cmd) ?? false;
     if (cmd.type === "mcp_oauth_header") return this.mcp ? applyOauthHeaderLine(this.mcp, cmd) : false;
     if (cmd.type === "mcp_owner_grant") return this.mcp ? applyOwnerGrantLine(this.mcp, cmd) : false;
+    if (cmd.type === "mcp_login_ticket") return this.mcp ? applyLoginTicketLine(this.mcp, cmd) : false;
     return this.mcp ? applyConfigLine(this.mcp, cmd) : false;
   }
 

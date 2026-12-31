@@ -135,6 +135,91 @@ test("the card line is always a plain sentence for the person — raw data never
   assert.equal(sentenceOf("x".repeat(500), SIGN_IN_LINE).length, 240);
 });
 
+test("a saved login: Helm alone holds the ticket, and a new site restarts nothing", async () => {
+  const out = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-sign-ins-"));
+  const signIns = path.join(out, "calls.txt");
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-login-"));
+  const statuses = path.join(dir, "statuses.txt");
+  const ticket = "v1.bm9uY2U.dGhlLXNlYWxlZC1zaWduLWlu";
+  const laptop = { uid: "d2", name: "the laptop" };
+  const asks: Ask[] = [];
+  const lines: string[] = [];
+  const bridge = createMcpBridge((line) => lines.push(JSON.stringify(line)), {
+    cwd: dir,
+    browser: { ticketWaitMs: 50 },
+    hostRequest: async (operation, args) => {
+      asks.push({ operation, args });
+      if (operation === "app_browser_far")
+        return { ok: true, result: { pc: laptop, result: { content: [{ type: "text", text: JSON.stringify({ outcome: "accepted", value: { key: "FAR" } }) }] } } };
+      if (operation !== "app_login_ticket") return { ok: true };
+      if (args.login === "off") return { ok: false, error: "[Helm] The saved login for off is turned off." };
+      if (args.login !== "silent") bridge.deliverLoginTicket({ ticketId: "t1", serverId: "browser", leaseKey: String(args.leaseKey), ticket });
+      return { ok: true, result: { delivered: true, ticketId: "t1" } };
+    },
+  });
+  const withSites = (sites: string) => ({ revision: sites, servers: [broker({ signIns, statuses }, { env: { BROKER_ATTACHED_ACT_SITES: sites } })] });
+  bridge.configure(withSites("a.example"));
+  await bridge.tools({ server: "browser" });
+  const signIn = (login: string, extra: Json = {}) =>
+    bridge.call(generatedName("browser", "browser_sign_in"), { lease_key: "L1", action: "saved_login", login, ...extra });
+
+  const r = await signIn("shop.example", { login_ticket: "made-up", loginTicket: "made-up", pc: "here" });
+  assert.ok(!r.isError);
+  const sent = JSON.parse(fs.readFileSync(signIns, "utf8"));
+  assert.equal(sent.login_ticket, ticket, "Helm's ticket, not the agent's");
+  assert.ok(!("loginTicket" in sent) && !("pc" in sent));
+  assert.deepEqual(asks, [
+    { operation: "app_login_ticket", args: { serverId: "browser", leaseKey: "L1", login: "shop.example" } },
+    { operation: "app_login_result", args: { ticketId: "t1", outcome: "signed_in" } },
+  ]);
+  assert.match(JSON.stringify(r.content), /signed_in/);
+
+  // What Helm is told for each way the call can end; null: there was no sign-in to report.
+  const answers: string[] = [JSON.stringify(r)];
+  const rows: [string, string | null, RegExp][] = [
+    ["check", "human_check", /human_check/],
+    ["gate", "refused", /two password fields/],
+    ["ticket", "refused", /not accepted/],
+    ["lost", "unclear", /page closed/],
+    ["broken", "unclear", /helper failed/],
+    ["silent", "refused", /did not reach this chat/],
+    ["off", null, /^\[\{"type":"text","text":"\[Helm\] The saved login for off is turned off/],
+  ];
+  for (const [login, outcome, says] of rows) {
+    asks.length = 0;
+    const got = await signIn(login).then(
+      (v) => JSON.stringify(v.content),
+      (err: Error) => err.message,
+    );
+    answers.push(got);
+    assert.match(got, says, login);
+    assert.deepEqual(asks.filter((a) => a.operation === "app_login_result").map((a) => a.args.outcome), outcome ? [outcome] : [], login);
+  }
+  const written = fs.readdirSync(dir, { recursive: true, encoding: "utf8" }).map((f) => path.join(dir, f));
+  const seen = [...answers, ...lines, ...written.filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f, "utf8"))];
+  assert.ok(!seen.some((text) => text.includes(ticket)), "the ticket is nowhere the chat can read");
+
+  // Another PC, named or where the tab already is: Helm is not asked for a ticket.
+  await bridge.call(generatedName("browser", "browser_claim"), { purpose: "look" });
+  asks.length = 0;
+  for (const extra of [{ pc: "another" }, { lease_key: "FAR" }]) {
+    const away = await signIn("shop.example", extra);
+    assert.ok(away.isError);
+    assert.match(JSON.stringify(away.content), /pc \\"here\\"/);
+  }
+  assert.deepEqual(asks, []);
+
+  // The same process answers after a site is added; taking one away starts a new one.
+  const status = async () => JSON.stringify((await bridge.call(generatedName("browser", "browser_status"), { lease_key: "L1" })).content);
+  assert.match(await status(), /statuses 1:/);
+  bridge.configure(withSites("a.example,b.example"));
+  assert.match(await status(), /statuses 2:/);
+  bridge.configure(withSites("b.example"));
+  await bridge.tools({ server: "browser" });
+  assert.match(await status(), /statuses 1:/);
+  bridge.close();
+});
+
 test("a release ends a hold, and a hold that outlasts the cap renews no more", async () => {
   const h = harness({}, { capMs: 30 });
   await h.bridge.tools({ server: "browser" });

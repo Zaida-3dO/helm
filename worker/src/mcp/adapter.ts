@@ -106,6 +106,16 @@ export function applyOwnerGrantLine(bridge: McpBridge, cmd: Json): boolean {
   return true;
 }
 
+/** Applies an `mcp_login_ticket` line from the host: the sealed sign-in the worker asked for.
+ * Returns false when it is not one. The ticket is only handed on, never logged. */
+export function applyLoginTicketLine(bridge: McpBridge, cmd: Json): boolean {
+  if (cmd.type !== "mcp_login_ticket") return false;
+  const { ticketId, serverId, leaseKey, ticket } = cmd;
+  if (typeof ticketId !== "string" || typeof serverId !== "string" || typeof leaseKey !== "string" || typeof ticket !== "string") return false;
+  bridge.deliverLoginTicket({ ticketId, serverId, leaseKey, ticket });
+  return true;
+}
+
 /** The natively loaded servers from the CLI's `system/init` message (`mcp_servers: [{name,
  * status}]`), leaving out Helm's own and any that failed to connect. */
 export function nativeFromInit(init: Json): NativeServer[] {

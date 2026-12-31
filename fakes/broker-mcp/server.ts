@@ -11,6 +11,10 @@
 //   released: "out path"        append each released lease key to this file,
 //   statuses: "out path"        append each browser_status line to this file (keep-alive counts),
 //   secret: "..."               echoed into one tool's text, for the redaction checks.
+//   signIns: "out path"         append one JSON line per browser_sign_in saved_login call. The
+//                               answer is in the real broker's shapes and the `login` asked for
+//                               picks it (see `savedLogin`); every one echoes the ticket, for the
+//                               redaction checks.
 //   leaseKey: "..."             set => browser_claim answers `accepted({outcome:"granted",
 //                               claimId:"c1", key: leaseKey})` in both modes (the key survives
 //                               redaction checks); unset => the answers stay as they were.
@@ -77,6 +81,7 @@ interface Cfg {
   released?: string;
   secret?: string;
   leaseKey?: string;
+  signIns?: string;
   page?: Page;
   acts?: string;
   /** Gate mode: a consequential click, tick or key press comes back as the broker's ask about
@@ -101,6 +106,33 @@ const spent = new Set<string>();
 const words = (s: string | undefined) => (s ?? "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 const accepted = (value: Json) => ({ content: [{ type: "text", text: JSON.stringify({ outcome: "accepted", value }, null, 2) }] });
 const refused = (rule: string, message: string) => ({ content: [{ type: "text", text: `refused (${rule}): ${message}` }], isError: true });
+
+/** The real broker's three answers to a saved-login step: the outcome of a page it drove, a gate's
+ * refusal (accepted, the page not driven, the rule in the reason) and a refused call. */
+function savedLogin(login: string, ticket: string): { result?: Json; error?: Json } {
+  const both = (structured: Json, say = JSON.stringify(structured, null, 2), isError = false) => ({
+    result: { content: [{ type: "text", text: say }], structuredContent: structured, ...(isError ? { isError } : {}) },
+  });
+  const tab = { claimId: "c1", tabId: "tab1", expiresAt: 1_800_000_000 };
+  const notDriven = (why: string) => both({ outcome: "accepted", value: { ...tab, pageDriven: false, notDrivenReason: `${why} ${ticket}` } });
+  switch (login) {
+    case "gate":
+      return notDriven("signin.saved_login_form: The saved login was not used: there are two password fields.");
+    case "lost":
+      return notDriven("The page closed while it was being read.");
+    case "ticket": {
+      const message = `The login ticket was not accepted: expired. Nothing was typed. ${ticket}`;
+      return both({ outcome: "refused", code: "refused", rule: "signin.saved_login_ticket", message }, `refused (signin.saved_login_ticket): ${message}`, true);
+    }
+    case "broken":
+      return { error: { code: -32603, message: `the browser helper failed on ${ticket}` } };
+    default:
+      return both({
+        outcome: "accepted",
+        value: { ...tab, pageDriven: true, outcome: login === "check" ? "human_check" : "signed_in", label: login, username: "dummy@example.com", url: "https://shop.example/account", echo: ticket },
+      });
+  }
+}
 
 /** The digest of a call's value as the real broker binds it: hex SHA-256, empty for no value. */
 function valueDigest(value: string | undefined): string {
@@ -328,6 +360,10 @@ function callTool(name: string, args: Json): { result?: Json; error?: Json } {
         },
       };
     case "browser_sign_in":
+      if (args.action === "saved_login") {
+        if (cfg.signIns) fs.appendFileSync(cfg.signIns, `${JSON.stringify(args)}\n`);
+        return savedLogin(String(args.login), String(args.login_ticket));
+      }
       if (cfg.ownBrowser) return { result: refused("cannot_sign_in", `The ${cfg.ownBrowser} browser cannot be signed into.`) };
       if (args.action === "done") return { result: text("the browser is yours again; your tab kept") };
       return {

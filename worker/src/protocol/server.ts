@@ -171,6 +171,11 @@ export function serve(opts: ServeOptions): void {
         // and the line carries the grant, so nothing of it is logged.
         if (!driver.hostLine?.(cmd)) diag("mcp_owner_grant ignored: no MCP client in this worker");
         return;
+      case "mcp_login_ticket":
+        // A sealed sign-in for one browser step. No response is expected, and nothing of the
+        // line is logged.
+        if (!driver.hostLine?.(cmd)) diag("mcp_login_ticket ignored: no MCP client in this worker");
+        return;
       case "set_permission_mode":
         // The composer's permission-mode pick; applied before the next prompt, no response.
         if (!driver.hostLine?.(cmd)) diag("set_permission_mode ignored: this worker has no permission modes");

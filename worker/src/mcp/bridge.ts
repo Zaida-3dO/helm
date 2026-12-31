@@ -25,14 +25,18 @@ import {
   holdFinished,
   isBrokerServer,
   leaseKeysOf,
+  loginOutcome,
   oneControl,
   oneExpression,
   ownBrowserSignIn,
   readControl,
   siteToAsk,
+  SITES_ENV,
+  sitesOf,
   stepClass,
   urlNever,
   withoutGrant,
+  withoutTicket,
   type HoldEvent,
 } from "./browser.ts";
 import { HttpTransport, type Resolver } from "./http.ts";
@@ -66,6 +70,11 @@ const OAUTH_HEADER_OP = "app_mcp_oauth_header";
 const STEP_OP = "app_browser_step";
 /** The host-side tool that runs a browser call on the PC the user is at (see `farCall`). */
 const FAR_OP = "app_browser_far";
+/** The host-side tools behind a saved login: ask for a sealed ticket, say how it ended. */
+const TICKET_OP = "app_login_ticket";
+const LOGIN_RESULT_OP = "app_login_result";
+/** How long the ticket line may take to arrive after the host said it sent it. */
+const TICKET_WAIT_MS = 10_000;
 /** The calls that may start a tab somewhere: everything else follows the tab it names. */
 const STARTS = new Set(["browser_claim", "browser_doctor", "browser_status"]);
 const PC_ARGUMENT = {
@@ -134,8 +143,8 @@ export interface BridgeOptions {
   /** Ask the host an op through the chat's request channel (the header ask above, and the
    * browser hold reports). */
   hostRequest?: (operation: string, args: Json, opts: { timeoutMs: number; mutating?: boolean; limitBytes?: number }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
-  /** Override for the browser lease hold (tests use short timings). */
-  browser?: { renewMs?: number; capMs?: number; watchMs?: number; idleMs?: number };
+  /** Override for the browser lease hold and the saved-login wait (tests use short timings). */
+  browser?: { renewMs?: number; capMs?: number; watchMs?: number; idleMs?: number; ticketWaitMs?: number };
 }
 
 export interface McpBridge {
@@ -154,6 +163,9 @@ export interface McpBridge {
   /** A turn began or ended. Browser tabs nobody waits on are given back a little after the end. */
   turn(open: boolean): void;
   deliverOwnerGrant(line: { requestId: string; serverId: string; leaseKey: string; ref: string; grant: string }): boolean;
+  /** The host's `mcp_login_ticket` line: the sealed sign-in one saved-login step waits for.
+   * False when nothing waits (the ticket is dropped). */
+  deliverLoginTicket(line: { ticketId: string; serverId: string; leaseKey: string; ticket: string }): boolean;
   /** Ids `app_mcp_tools` may name: every enabled server. */
   serverIds(): string[];
   tools(args: { server: string; query?: string }): Promise<DiscoveryResult>;
@@ -191,6 +203,14 @@ interface Entry {
   session?: McpSession;
   connecting?: Promise<McpSession>;
   status: ServerStatus;
+  /** The sites the running process started with: removing one of these needs a new process. */
+  floor?: Set<string>;
+}
+
+/** Two set-ups that differ at most in the list of sites. */
+function sameBesidesSites(a: ResolvedServer, b: ResolvedServer): boolean {
+  const bare = (s: ResolvedServer) => JSON.stringify({ ...s, env: { ...s.env, [SITES_ENV]: undefined } });
+  return isBrokerServer(a) && isBrokerServer(b) && bare(a) === bare(b);
 }
 
 interface Loaded {
@@ -653,6 +673,43 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     dropLoaded(e.server.id);
   };
 
+  // ── Saved logins ────────────────────────────────────────────────────────────────────
+  /** A saved-login step waiting for its ticket line, by server and lease. */
+  const ticketWaiters = new Map<string, (line: { ticketId: string; ticket: string }) => void>();
+
+  /** Ask the host for a sealed sign-in for this lease. A string is why there is none. */
+  const loginTicket = async (e: Entry, leaseKey: string, login: string): Promise<{ ticketId: string; ticket: string } | string> => {
+    if (!opts.hostRequest) return "Saved logins are not available here.";
+    const key = holdKey(e.server.id, leaseKey);
+    if (ticketWaiters.has(key)) return "A sign-in on this tab is already running.";
+    let got: (line: { ticketId: string; ticket: string } | undefined) => void = () => {};
+    const line = new Promise<{ ticketId: string; ticket: string } | undefined>((resolve) => {
+      got = resolve;
+    });
+    // Waiting before asking: the line can arrive ahead of the answer.
+    ticketWaiters.set(key, got);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const r = await opts
+        .hostRequest(TICKET_OP, { serverId: e.server.id, leaseKey, login }, { timeoutMs: 30_000, mutating: true })
+        .catch((err: Error) => ({ ok: false, error: err.message, result: undefined }));
+      // The host's own refusals already say who is speaking.
+      if (!r.ok) return r.error?.replace(/^\[Helm\] /, "") ?? "Helm could not hand out the saved login.";
+      const sent = r.result as { ticketId?: unknown } | undefined;
+      const arrived = await Promise.race([line, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), opts.browser?.ticketWaitMs ?? TICKET_WAIT_MS)))]);
+      if (arrived && arrived.ticketId === sent?.ticketId) return arrived;
+      if (typeof sent?.ticketId === "string") await reportLogin(sent.ticketId, "refused");
+      return "The sign-in did not reach this chat, so nothing was tried. Ask again.";
+    } finally {
+      clearTimeout(timer);
+      ticketWaiters.delete(key);
+    }
+  };
+
+  const reportLogin = async (ticketId: string, outcome: string): Promise<void> => {
+    await opts.hostRequest?.(LOGIN_RESULT_OP, { ticketId, outcome }, { timeoutMs: 10_000, mutating: true }).catch(() => {});
+  };
+
   const transportFor = (s: ResolvedServer): Transport & { start?: () => void } => {
     if (s.transport === "stdio") {
       const red = entries.get(s.id)?.red;
@@ -687,6 +744,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     if (e.server.error) return Promise.reject(new McpError(e.server.error));
     emit(e, "connecting");
     const attempt = (async () => {
+      e.floor = sitesOf(e.server.env);
       const t = transportFor(e.server);
       const session = new McpSession(t, limits, e.server.name);
       t.start?.();
@@ -758,6 +816,16 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         const key = JSON.stringify(s);
         const old = entries.get(id);
         if (old && old.key === key) continue;
+        // A site added to the browser's list, or one removed that was added since it started, is
+        // read from the list's file while it runs: the server is not a changed one.
+        if (old && sameBesidesSites(old.server, s)) {
+          const running = !!(old.session && !old.session.closed) || !!old.connecting;
+          const now = sitesOf(s.env);
+          if (!running || [...(old.floor ?? [])].every((site) => now.has(site))) {
+            old.server = s;
+            continue;
+          }
+        }
         if (old) retire(old);
         const e: Entry = {
           server: s,
@@ -797,6 +865,15 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       return [...entries.keys()];
     },
 
+    deliverLoginTicket(line) {
+      const key = holdKey(line.serverId, line.leaseKey);
+      const waiter = ticketWaiters.get(key);
+      if (!waiter) return false;
+      ticketWaiters.delete(key);
+      waiter({ ticketId: line.ticketId, ticket: line.ticket });
+      return true;
+    },
+
     async tools({ server, query }) {
       const e = entryFor(server);
       if (query !== undefined && query.length > 200) throw new McpError("The query is at most 200 characters.");
@@ -833,6 +910,11 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             ),
             inputSchema: e.red.value(tool.inputSchema),
           };
+          if (isBrokerServer(e.server) && tool.name === "browser_sign_in") {
+            // Helm fills the ticket in: the agent is not offered the argument.
+            const schema = view.inputSchema as { properties?: Json };
+            if (schema.properties) view.inputSchema = { ...schema, properties: withoutTicket(schema.properties) } as typeof view.inputSchema;
+          }
           if (isBrokerServer(e.server) && (tool.name === "browser_claim" || tool.name === "browser_doctor")) {
             const schema = view.inputSchema as { properties?: Json };
             view.inputSchema = { ...schema, properties: { ...schema.properties, pc: PC_ARGUMENT } } as typeof view.inputSchema;
@@ -863,8 +945,9 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       }
       const browser = isBrokerServer(e.server);
       const source = { kind: "mcp" as const, server: e.red.text(e.server.name), tool: e.red.text(l.tool) };
-      // Only Helm's own retry may carry an owner grant: whatever an agent sends is dropped.
-      const given = (browser ? withoutGrant(args ?? {}) : (args ?? {})) as Json;
+      // Only Helm's own retry may carry an owner grant, and only Helm a login ticket: whatever an
+      // agent sends is dropped.
+      const given = (browser ? withoutTicket(withoutGrant(args ?? {})) : (args ?? {})) as Json;
       // `pc` is Helm's own argument: the broker never sees it.
       const { pc: named, ...rest } = given;
       const sent = (browser ? rest : given) as Json;
@@ -899,6 +982,14 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             source,
           };
       }
+      const savedLogin = browser && l.tool === "browser_sign_in" && sent.action === "saved_login";
+      const said = (text: string) => ({ content: [{ type: "text", text: `[Helm] ${e.red.text(text)}` }], isError: true, source });
+      if (savedLogin) {
+        const lease = typeof sent.lease_key === "string" ? sent.lease_key : "";
+        if (!lease || typeof sent.login !== "string" || !sent.login.trim()) return said("Name the tab (lease_key) and the saved login (login, its label from app_logins list).");
+        if (pc && pc.toLowerCase() !== "here") return said('A saved login is used only on this chat\'s own PC: claim a tab with pc "here" and sign in there.');
+        if (farLeases.has(holdKey(e.server.id, lease))) return said('This tab is on another PC, and a saved login is used only on this chat\'s own: claim a tab with pc "here" and sign in there.');
+      }
       return slots.run(async () => {
         let raw: Json | undefined;
         // Where the call runs: a tab stays on the PC it was claimed on; a new one goes to the PC
@@ -922,11 +1013,24 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             return failed(`The browser on ${where} did not answer: ${a.failed} The call may have run there, so look before you repeat it.`);
           }
         }
+        // The ticket goes on this one call and on nothing Helm keeps: `sent` never holds it.
+        let login: { ticketId: string; ticket: string } | undefined;
         if (raw === undefined) {
           try {
             const session = await connect(e);
-            raw = await session.callTool(l.tool, sent, signal);
+            let outgoing = sent;
+            if (savedLogin) {
+              const got = await loginTicket(e, String(sent.lease_key), String(sent.login));
+              if (typeof got === "string") return said(got);
+              login = got;
+              // Scrubbed from anything the server says back.
+              e.red.add(login.ticket);
+              outgoing = { ...sent, login_ticket: login.ticket };
+            }
+            raw = await session.callTool(l.tool, outgoing, signal);
           } catch (err) {
+            // Whether anything was typed is not known.
+            if (login) await reportLogin(login.ticketId, "unclear");
             const pe = publicError(e, err);
             noteSignin(e, pe);
             throw pe;
@@ -935,6 +1039,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         // The broker hands out its lease key on purpose: only that server's own accepted keys,
         // in the broker's minting shape, skip the shape rules (see `leaseKeysOf` and `Redactor.text`).
         let r: { content: Json[]; isError?: boolean } = formatResult(raw, e.red, limits, browser ? leaseKeysOf(raw) : []);
+        // A refusal means the broker typed nothing.
+        if (login) await reportLogin(login.ticketId, r.isError ? "refused" : loginOutcome(textOf(r)));
         if (browser) {
           if (l.tool === "browser_claim" && !r.isError && far) {
             const got = acceptedValue(textOf(r));

@@ -396,6 +396,36 @@ export function acceptedValue(text: string): Record<string, unknown> | null {
   }
 }
 
+// ── Signing in with a saved login ──────────────────────────────────────────────────────────────
+//
+// `browser_sign_in` with action "saved_login" is finished by Helm: the worker asks the host for a
+// sealed one-time ticket, which arrives on its stdin, adds it to that one call and tells the host
+// how it went. The agent never holds it: a `login_ticket` it sends is dropped.
+
+/** The variable that lists the sites chats may click on: the one set-up change a running browser
+ * takes without starting again, since Helm also writes the list to a file the browser re-reads. */
+export const SITES_ENV = "BROKER_ATTACHED_ACT_SITES";
+
+export function sitesOf(env: Record<string, string> | undefined): Set<string> {
+  return new Set((env?.[SITES_ENV] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter((s) => s !== ""));
+}
+
+/** What the sign-in came to, from the broker's accepted answer. An answer that says the page was
+ * not driven and names the rule that stopped it is a refusal: nothing was sent to the site. Without
+ * a rule it is not known how far the step got. */
+export function loginOutcome(text: string): string {
+  const v = acceptedValue(text);
+  if (v?.pageDriven === false && typeof v.notDrivenReason === "string" && /^[a-z_]+\.[a-z_]+: /.test(v.notDrivenReason)) return "refused";
+  const o = v?.outcome;
+  return typeof o === "string" && ["signed_in", "wrong_password", "code_needed", "human_check"].includes(o) ? o : "unclear";
+}
+
+/** The arguments with any login ticket removed: only Helm adds one. */
+export function withoutTicket(args: Record<string, unknown>): Record<string, unknown> {
+  const { login_ticket: _a, loginTicket: _b, ...rest } = args;
+  return rest;
+}
+
 /** The arguments with any owner grant removed: only Helm's own retry may carry one. */
 export function withoutGrant(args: Record<string, unknown>): Record<string, unknown> {
   const { owner_grant: _a, ownerGrant: _b, ...rest } = args;
