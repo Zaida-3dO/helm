@@ -42,6 +42,11 @@
   width: 64px;
 }
 
+/* A time with AM or PM after it has to fit as well. */
+.hub-limit input[type='time'] {
+  width: auto;
+}
+
 .hub-launcher-state {
   margin: -4px 0 8px;
   font-size: 12px;
