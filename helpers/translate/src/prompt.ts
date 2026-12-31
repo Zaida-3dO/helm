@@ -271,7 +271,7 @@ export function lessonSectionPrompt(
     if (feedback.dropped && feedback.dropped.length > 0) {
       notes.push(`Your last answer had blocks that were dropped: ${feedback.dropped.join("; ")}. Send the whole section again with every block, those ones put right.`);
     }
-    if (feedback.tooLong) notes.push(`Your last section was too long: keep it under ${feedback.tooLong} words.`);
+    if (feedback.tooLong) notes.push(`Your last section was too long: keep it under ${feedback.tooLong} words. Cut the other blocks, not the meaning or the examples.`);
     if (notes.length > 0) parts.push(notes.join(" "));
   }
   parts.push(
