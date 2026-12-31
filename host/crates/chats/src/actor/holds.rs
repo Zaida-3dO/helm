@@ -265,6 +265,9 @@ impl Actor {
         use crate::seams::{StopKind, StopOutcome};
         match outcome {
             StopOutcome::Continue => {
+                // Marked before the hold goes, so no reader sees the reply as settled in between.
+                let chat = self.chat_id.clone();
+                self.write(|t| crate::finished::mark_sent_back(t, &chat, now()));
                 self.release_stop_hold(false);
             }
             StopOutcome::Stop { kind, line } => {

@@ -1241,7 +1241,10 @@ async fn mirror(
         tokio::time::sleep(POLL).await;
     }
     // The hub stops waiting on a turn long before this: say so in words rather than silence.
-    send(&up, &person, &turn, NOT_STARTED).await;
+    // A reply that was still being held back is better than saying nothing was done.
+    let s = snapshot(&rt, &db, &chat, baseline, true);
+    let words = s.withheld.or(s.turn_done.map(|(_, text)| text));
+    send(&up, &person, &turn, words.as_deref().unwrap_or(NOT_STARTED)).await;
 }
 
 /// What to speak for a settled exchange: the turn's answer if its transcript row already has

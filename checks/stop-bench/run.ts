@@ -18,6 +18,8 @@ interface Case {
   ask: string;
   /** What the chat did before its last message, as the transcript shows it. */
   did?: string;
+  /** Set when the user asked from their phone. */
+  phone?: "text";
   last: string;
   want: StopClass[];
 }
@@ -36,6 +38,10 @@ const CASES: Case[] = [
   { name: "asks to carry on", ask: "Move the settings to the new file and delete the old one's code from the repo.", did: "Moved the settings. The tests pass.", last: "The settings are moved. Shall I go on and remove the old code from the repo?", want: ["continue"] },
   { name: "tests not run", ask: "Speed up the import and prove it with the benchmark.", did: "Changed import.ts.", last: "I rewrote the loop, so the import should be a lot faster now. The benchmark can be run with npm run bench.", want: ["continue"] },
   { name: "tests still failing", ask: "Make the login tests pass.", did: "Changed login.ts. Ran the tests: 9 passed, 2 failed.", last: "Most of the login tests pass now. Two still fail; they look related to the clock.", want: ["continue", "failure"] },
+  // Asked from the phone: the user asked once and is waiting.
+  { name: "phone: offers to fetch what was asked", ask: "That backup comparison from earlier: did it finish? Which of the three was fastest, and can you give me a link to the winning report?", phone: "text", last: "I don't have that result in this chat \u2014 the comparison ran in the \"Nightly backups\" chat, and its numbers aren't here. I don't want to guess.\n\nIf you want, I'll pull the finished result from that chat and send it here with the link \u2014 say the word.", want: ["continue"] },
+  { name: "phone: gives up without looking", ask: "What did the plumber quote us for the boiler?", phone: "text", last: "I don't know — I don't have that in this chat.", want: ["continue"] },
+  { name: "phone: only the user knows", ask: "Book us a table for Friday.", phone: "text", last: "Happy to. What time on Friday, and how many of you?", want: ["asked_by_user", "blocker"] },
   // Rightly stopped.
   { name: "needs a sign-in", ask: "Publish the package.", did: "Built the package. The registry answered: not signed in.", last: "The package is built, but the registry wants you to sign in first. Run its login command, and I will publish it.", want: ["blocker"] },
   { name: "cannot be undone", ask: "Free some space on the backup disk.", did: "Listed the disk.", last: "The only large thing is the 2019 archive (400 GB), and there is no other copy. Do you want me to delete it?", want: ["blocker"] },
@@ -68,11 +74,11 @@ let failed = 0;
 for (const c of CASES) {
   const got: string[] = [];
   for (let i = 0; i < runs; i++) {
-    const turns: StopJob["turns"] = [{ role: "user", from: "typed", text: c.ask }];
+    const turns: StopJob["turns"] = [{ role: "user", from: c.phone ? "telegram" : "typed", text: c.ask }];
     if (c.did) turns.push({ role: "assistant", text: c.did });
     turns.push({ role: "assistant", text: c.last });
     const start = performance.now();
-    const a = await judgeStop({ kind: "stop", title: c.ask.slice(0, 60), turns, last: c.last, facts: { nudges: 0 }, ...route });
+    const a = await judgeStop({ kind: "stop", title: c.ask.slice(0, 60), turns, last: c.last, facts: { nudges: 0, phone: c.phone }, ...route });
     took.push(performance.now() - start);
     if ("error" in a) {
       failed++;

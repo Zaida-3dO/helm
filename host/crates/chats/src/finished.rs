@@ -514,6 +514,106 @@ pub fn holds_turn(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     Ok(c.running || c.queued || pending_approval(tx, id))
 }
 
+/// Where a chat's reply stands for someone waiting for it away from the window (the phone, a
+/// speaker).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReplyElsewhere {
+    /// Nothing may go out yet: the turn end is being checked, or the chat was told to carry on and
+    /// has not yet.
+    pub waits: bool,
+    /// Only rows after this one can be the reply.
+    pub after: i64,
+    /// The reply being held back, for a listener that cannot wait any longer.
+    pub withheld: Option<i64>,
+    /// The chat was told to carry on and has not started: the reply goes out as it is, and what
+    /// the chat says later follows it.
+    pub released: bool,
+}
+
+/// The folder every Telegram group's chat runs under. Its turns come from a group, not from
+/// someone's own phone.
+pub const GROUP_AREA: &str = "tg-groups";
+
+/// What of the chat's rows after `baseline` may be sent on as its reply. A reply the check sent
+/// back ([`mark_sent_back`]) is not, unless the chat does not take it up: nothing has come of it
+/// after [`crate::runtime::STOP_HOLD_BUSY_MS`] and no turn is `working` (one still waiting to
+/// start, behind a usage or model-server limit, is not). A hold that old is taken for dead the
+/// same way.
+pub fn reply_elsewhere(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    baseline: i64,
+    working: bool,
+    now: i64,
+) -> rusqlite::Result<ReplyElsewhere> {
+    let fresh = now - crate::runtime::STOP_HOLD_BUSY_MS;
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_stop_holds WHERE chat_id = ?1 AND since > ?2)",
+        rusqlite::params![chat_id, fresh],
+        |r| r.get(0),
+    )?;
+    let sent_back: Option<(i64, i64, bool)> = tx
+        .query_row(
+            "SELECT m.id, json_extract(m.details, '$.sentBack'),
+                    EXISTS(SELECT 1 FROM messages n WHERE n.chat_id = m.chat_id AND n.id > m.id
+                             AND n.role IN ('assistant', 'toolResult'))
+             FROM messages m WHERE m.chat_id = ?1 AND m.id > ?2 AND m.role = 'assistant'
+               AND json_valid(m.details) AND json_extract(m.details, '$.sentBack') IS NOT NULL
+             ORDER BY m.id DESC LIMIT 1",
+            rusqlite::params![chat_id, baseline],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let mut out = ReplyElsewhere {
+        waits: held,
+        after: baseline,
+        withheld: None,
+        released: false,
+    };
+    if let Some((row, at, taken_up)) = sent_back {
+        if taken_up {
+            out.after = row;
+        } else if working || at > fresh {
+            out.after = row;
+            out.waits = true;
+        } else {
+            out.released = true;
+        }
+        if out.waits {
+            out.withheld = Some(row);
+        }
+    }
+    if held {
+        out.withheld = tx
+            .query_row(
+                "SELECT id FROM messages WHERE chat_id = ?1 AND id > ?2 AND role = 'assistant'
+                 AND active = 1 AND text <> '' AND status <> 'error' ORDER BY id DESC LIMIT 1",
+                rusqlite::params![chat_id, baseline],
+                |r| r.get(0),
+            )
+            .optional()?;
+    }
+    Ok(out)
+}
+
+/// Note that the chat's last reply was sent back: it is being told to carry on, so those words
+/// are not its answer.
+pub(crate) fn mark_sent_back(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE messages SET details =
+             json_set(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.sentBack', ?2)
+         WHERE id = (SELECT id FROM messages WHERE chat_id = ?1 AND role = 'assistant'
+                     AND active = 1 AND text <> '' AND status <> 'error'
+                     ORDER BY id DESC LIMIT 1)",
+        rusqlite::params![chat_id, now],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

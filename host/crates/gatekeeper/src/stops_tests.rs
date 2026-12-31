@@ -267,6 +267,29 @@ fn carry_on(question: &str, default: &str) -> Value {
 }
 
 #[test]
+fn a_turn_asked_from_the_phone_is_sent_back_or_let_through_as_the_reply() {
+    let t = t();
+    t.mode(Some(workmode::Mode::Run));
+    let now = helm_core::now_ms();
+    t.user_says("telegram", now);
+    t.say(&t.chat, "I can fetch the result \u{2014} say the word.");
+    t.run(
+        "r1",
+        Some(Ok(carry_on("Shall I fetch it?", "Fetch it and answer"))),
+    );
+    assert_eq!(t.last_verdict(), StopOutcome::Continue);
+    assert!(t.sent()[0].contains("has not seen your last reply"));
+    assert_eq!(t.fake.jobs.lock().unwrap()[0]["facts"]["phone"], "text");
+
+    // A question that is really theirs reaches them as the reply, and nothing tells them twice.
+    t.say(&t.chat, "Which Friday did you mean?");
+    let asked = json!({"class": "asked_by_user", "reason": "only they know", "confidence": 0.9});
+    t.run("r2", Some(Ok(asked)));
+    assert!(matches!(t.last_verdict(), StopOutcome::Stop { .. }));
+    assert_eq!(t.flag(), None);
+}
+
+#[test]
 fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
     let t = t();
     let c = t.chat.clone();
@@ -288,16 +311,20 @@ fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
     assert!(t.held(&c, "r4"));
     let now = helm_core::now_ms();
     t.user_says("telegram", now + 10);
-    assert!(!t.held(&c, "r5"), "a live phone conversation");
-    t.user_says("voice", now + 20);
-    assert!(!t.held(&c, "r5"));
-    t.user_says("app", now + 30);
     assert!(
-        !t.held(&c, "r5"),
-        "a note from Helm does not end the conversation"
+        t.held(&c, "r5"),
+        "a question asked from the phone is checked too"
     );
-    t.user_says("typed", now + 40);
-    assert!(t.held(&c, "r6"), "the user typing at the PC brings it back");
+    t.user_says("voice", now + 20);
+    t.say(&c, "The lights are off.");
+    assert!(
+        !t.held(&c, "r5b"),
+        "a spoken reply that just answers is not kept waiting"
+    );
+    t.say(&c, STOPPING);
+    assert!(t.held(&c, "r5c"));
+    t.user_says("typed", now + 30);
+    assert!(t.held(&c, "r6"));
 
     let wait = helm_waits::model::Wait {
         id: "w1".into(),

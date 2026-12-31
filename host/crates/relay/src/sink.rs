@@ -118,6 +118,8 @@ pub struct Snap {
     pub turn_done: Option<(i64, String)>,
     /// The highest transcript row id now.
     pub max_id: i64,
+    /// A reply that may not go out yet, for a listener that cannot wait any longer.
+    pub withheld: Option<String>,
     /// The chat stopped on an error: what the mirror says instead of an answer.
     pub stopped: Option<Stop>,
     /// A message is saved and waiting to be handed to the chat (for the graphics card, say).
@@ -1982,6 +1984,34 @@ pub fn snapshot(
                 .as_ref()
                 .and_then(|(status, error, retrying)| Stop::of(status, error.as_deref(), *retrying));
             let status = chat_row.map(|r| r.0);
+            let busy = status.as_deref().is_some_and(|s| {
+                matches!(
+                    ChatStatus::parse(s),
+                    ChatStatus::Starting | ChatStatus::Running | ChatStatus::Stopping
+                )
+            });
+            let working = status.as_deref().is_some_and(|s| {
+                matches!(
+                    ChatStatus::parse(s),
+                    ChatStatus::Running | ChatStatus::Stopping
+                )
+            });
+            // A reply still being checked, or sent back, is not the answer yet.
+            let reply = helm_chats::finished::reply_elsewhere(
+                tx,
+                chat,
+                baseline,
+                working,
+                helm_core::now_ms(),
+            )?;
+            let withheld: Option<String> = match reply.withheld {
+                Some(id) => tx
+                    .query_row("SELECT text FROM messages WHERE id = ?1", [id], |r| {
+                        r.get(0)
+                    })
+                    .optional()?,
+                None => None,
+            };
             // The few words stored with the call when it has them, otherwise the bare name.
             let mut st = tx.prepare(
                 "SELECT CASE WHEN json_valid(details) THEN \
@@ -1999,19 +2029,23 @@ pub fn snapshot(
                 .query_row(
                     "SELECT text FROM messages WHERE chat_id = ?1 AND id > ?2 AND role = 'assistant'
                      AND active = 1 AND text != '' AND status != 'error' ORDER BY id DESC LIMIT 1",
-                    rusqlite::params![chat, baseline],
+                    rusqlite::params![chat, reply.after],
                     |r| r.get(0),
                 )
                 .optional()?;
             // The last row that ended a turn: its stop reason says the exchange's answer is
-            // complete, which is knowable while the chat is still busy (a queued message opens
-            // the next turn before an idle sample can come).
+            // complete. While the chat is busy it counts only once something came after it (a
+            // queued message opens the next turn before an idle sample can come): until then the
+            // turn is still ending, and its end has yet to be checked.
             let turn_done: Option<(i64, String)> = tx
                 .query_row(
-                    "SELECT id, text FROM messages WHERE chat_id = ?1 AND id > ?2 AND role = 'assistant'
+                    "SELECT id, text FROM messages m WHERE chat_id = ?1 AND id > ?2 AND role = 'assistant'
                      AND active = 1 AND text != '' AND status != 'error' AND json_valid(details)
-                     AND json_extract(details, '$.stopReason') = 'end_turn' ORDER BY id DESC LIMIT 1",
-                    rusqlite::params![chat, baseline],
+                     AND json_extract(details, '$.stopReason') = 'end_turn'
+                     AND (NOT ?3 OR EXISTS(SELECT 1 FROM messages n WHERE n.chat_id = m.chat_id
+                            AND n.id > m.id AND n.role IN ('user', 'assistant', 'toolResult')))
+                     ORDER BY id DESC LIMIT 1",
+                    rusqlite::params![chat, reply.after, busy && !reply.released],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -2025,18 +2059,24 @@ pub fn snapshot(
                 [chat],
                 |r| r.get(0),
             )?;
-            Ok::<_, rusqlite::Error>((status, recent, final_text, turn_done, max_id, stopped, held))
+            let (final_text, turn_done) = if reply.waits {
+                (None, None)
+            } else {
+                (final_text, turn_done)
+            };
+            Ok::<_, rusqlite::Error>((
+                busy || reply.waits,
+                recent,
+                final_text,
+                turn_done,
+                max_id,
+                stopped,
+                held,
+                withheld,
+            ))
         })
         .unwrap_or_default();
-    let (status, recent, final_text, turn_done, max_id, stopped, held) = row;
-    let busy = status
-        .map(|s| {
-            matches!(
-                ChatStatus::parse(&s),
-                ChatStatus::Starting | ChatStatus::Running | ChatStatus::Stopping
-            )
-        })
-        .unwrap_or(false);
+    let (busy, recent, final_text, turn_done, max_id, stopped, held, withheld) = row;
     let live = rt.live_thread(chat);
     // The same few words the dock shows, so the phone and the app describe a call alike.
     let running = live
@@ -2081,6 +2121,7 @@ pub fn snapshot(
         max_id,
         stopped,
         held,
+        withheld,
     }
 }
 

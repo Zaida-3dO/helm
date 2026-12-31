@@ -107,7 +107,7 @@ const WEB_SEARCH: &str = "app_web_search";
 pub const GROUP_SERVERS: [&str; 2] = [crate::lean::MEMORY_ENTRY, "agent_standup"];
 /// The folder under the profile that every group chat runs in. It is not under `telegram/`, so
 /// a group chat is never taken for the person's private Telegram chat.
-pub const AREA: &str = "tg-groups";
+pub const AREA: &str = helm_chats::finished::GROUP_AREA;
 
 /// What a tool answers from any chat that is not a group's own.
 pub const NOT_A_GROUP: &str = "This is not a Telegram group's chat, so nothing was sent.";

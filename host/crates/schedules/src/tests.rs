@@ -3117,6 +3117,16 @@ fn a_run_cut_short_by_a_restart_is_followed_through_the_turn_that_carries_it_on(
     assert_eq!(status(), RunStatus::Started, "carried on");
     one("UPDATE runs SET status = 'complete', ended_at = 40 WHERE id = 'r2'");
     assert_eq!(status(), RunStatus::Done);
+    // A turn that errored as the app closed is put right once the chat has finished what Helm
+    // carried it on with, and by no other turn.
+    one("UPDATE runs SET status = 'error' WHERE id = 'r1';
+         UPDATE schedule_runs SET status = 'failed', error = 'It failed before it finished.'");
+    assert_eq!(status(), RunStatus::Failed, "a later turn of its own");
+    one(&format!(
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('k', '{c}', 't', 'complete', 25);
+         INSERT INTO submission_meta(submission_id, origin, run_id) VALUES ('k', 'app', 'r2');"
+    ));
+    assert_eq!(status(), RunStatus::Done, "finished after all");
     one("UPDATE schedule_runs SET status = 'started'; DELETE FROM submissions WHERE id = 'm'");
     assert_eq!(status(), RunStatus::Uncertain, "its message was deleted");
 }

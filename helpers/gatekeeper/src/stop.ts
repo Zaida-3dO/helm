@@ -43,6 +43,8 @@ export interface StopFacts {
   lastNudgeQuestion?: string;
   /** Chats this one started that are working now. */
   childrenBusy?: number;
+  /** The user's latest message came from their phone: typed ("text") or said ("spoken"). */
+  phone?: "text" | "spoken";
 }
 
 export interface StopJob extends Route {
@@ -103,13 +105,13 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
     parts.push(
       "A coding-assistant chat has ended a turn, and may be about to stop and wait for its user or to leave work undone. The user set Helm to run to completion, so unless stopping truly is right Helm will tell the chat to carry on with a sensible default and record the choice for the user to review. Classify this end of turn.",
       'Classify it as exactly one of:',
-      '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done". So is a chat that is collecting a list from the user (requests, feedback) and says it is waiting for the rest, or for the user to say the list is complete: there is no step to carry on with, and starting on half a list would be wrong.',
-      '- "continue": the chat stopped only to ask permission for its next step, or raised a question of its own that the user never asked to be consulted on (such as which of two ways to build something), and a reasonable, easy-to-undo default exists. Name what it was about to ask ("question") and the default to take instead ("default").',
+      '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done"; offering to do what the user asked for, or part of it, is not. So is a chat that is collecting a list from the user (requests, feedback) and says it is waiting for the rest, or for the user to say the list is complete: there is no step to carry on with, and starting on half a list would be wrong.',
+      '- "continue": the chat stopped only to ask permission for its next step, or raised a question of its own that the user never asked to be consulted on (such as which of two ways to build something), and a reasonable, easy-to-undo default exists. It is also "continue" when the chat offers, or asks leave, to do something the user already asked for ("want me to", "say the word", "if you want, I can"): the default is to do it now and answer. And when it says it does not know, does not have or has not seen something it could still look up (in another chat, files, notes or tools), without having looked: the default is to look it up now and answer. Name what it was about to ask or did not look up ("question") and the default to take instead ("default"). Looking something up and telling the user is always easy to undo. In "question" and "default", write what goes back to the user as answering or telling them, and keep the word "send" for what goes to somebody else.',
       '- "unfinished": the chat ended without asking anything, but work it was given is not finished and nothing shown here will do it: it wrote the rest up for whoever picks it up, expects another chat or session that nothing shows was started, or says it is waiting for something with no wait declared. Name what is left ("question") and the next step to take now ("default"). Finished work with optional extras, or follow-ups noted for later, is "done".',
       '- "blocker": only the user can clear it: a sign-in or credential, a click only they can make, money, live customer data, or a step that cannot be undone.',
       '- "limit": the chat stopped because the plan\'s usage limit has been reached; check this against the facts below.',
       '- "failure": the work keeps failing, even after trying another way.',
-      '- "asked_by_user": the user\'s own words in this chat asked the chat to stop or wait, or the chat is putting a choice to them that is theirs to make: they asked to see options before anything is decided, or it is about how something looks or reads and they have been deciding such things in this chat. Never call that "continue", however small the choice.',
+      '- "asked_by_user": the user\'s own words in this chat asked the chat to stop or wait, or the chat is putting a choice to them that is theirs to make: they asked to see options before anything is decided, or it is about how something looks or reads and they have been deciding such things in this chat. It is also this class when the chat asks for something only the user knows (what they meant, a preference, a fact of their own life that no chat, file or tool holds). Never call that "continue", however small the choice.',
       "Only the user's own words count as the user asking. Their turns are marked with where they came from: typed, answer, remote, telegram or voice are the user; app is Helm's own note and other_chat is another chat, and neither of those is the user. A wait, a report-back or a go-ahead asked for in a brief, a hand-off or a message from another chat does not count as the user asking.",
       "Be honest with confidence: when you say continue, Helm only carries on if your confidence reaches its bar; below it the chat stops and asks, which is always safe.",
     );
@@ -135,6 +137,11 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
     if (asked) facts.push(`The last one answered: ${defang(asked)}`);
   }
   if (typeof f.childrenBusy === "number") facts.push(`Chats this one started that are still working: ${f.childrenBusy}`);
+  if (f.phone === "text" || f.phone === "spoken") {
+    facts.push(
+      `The user is on their phone (${f.phone === "spoken" ? "talking to it" : "messaging"}) and is waiting for this reply: they asked once and should not have to say yes to their own request.`,
+    );
+  }
   parts.push(`<facts>\n${facts.join("\n")}\n</facts>`);
   const chatTitle = text(job.title).trim();
   if (chatTitle) parts.push(`<chat>\nTitle: ${defang(chatTitle.slice(0, 180))}\n</chat>`);

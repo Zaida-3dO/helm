@@ -1051,7 +1051,7 @@ mod tests {
             &svc.rt,
             &chat,
             &nudge_id,
-            &crate::stoproute::nudge_text(&crate::stoproute::Nudge::UseLocal),
+            &crate::stoproute::nudge_text(&crate::stoproute::Nudge::UseLocal, None),
         );
         let origin: String = db
             .snapshot(|tx| {

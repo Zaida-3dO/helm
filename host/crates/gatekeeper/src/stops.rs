@@ -3,10 +3,15 @@
 //!
 //! The chat runtime offers each turn end it may hand over ([`StopJudge::offer`], on the chat's
 //! actor, answered at once). Most never get further: the pure table in [`crate::stoproute`]
-//! passes gather-only chats, check-in chats, side chats, live phone conversations, handed-over
-//! chats that ask nothing, and chats with a declared wait. Every other turn end is held, and the
-//! judging runs on a thread of its own. A chat on a local model is judged by a local model only,
-//! so its words stay on this PC.
+//! passes gather-only chats, check-in chats, side chats, spoken replies that do not read like a
+//! stop, handed-over chats that ask nothing, and chats with a declared wait. Every other turn end
+//! is held, and the judging runs on a thread of its own. A chat on a local model is judged by a
+//! local model only, so its words stay on this PC.
+//!
+//! A turn asked from the phone is judged like any other. While it is held, and while a chat that
+//! was told to carry on has not yet, nothing of the reply goes to the phone
+//! ([`helm_chats::finished::reply_elsewhere`]); a question that is really the user's is let stop,
+//! and reaches them as the reply, with no flag to tell them a second time.
 //!
 //! A turn end that does not read like a stop ([`crate::stoproute::reads_like_stop`]) gets a light
 //! look: a local model is asked first, within limits of its own, the judge acts only when it is
@@ -36,7 +41,7 @@ use crate::route::{self, Slot};
 use crate::scrub;
 use crate::service::Gate;
 use crate::settings::GateSettings;
-use crate::stoproute::{self, Answer, Class, Facts, Nudge, Pre, Route, Skip, Usage};
+use crate::stoproute::{self, Answer, Class, Facts, Nudge, Phone, Pre, Route, Skip, Usage};
 use crate::store::{self, StopRecord};
 use crate::workmode::{self, Mode};
 use helm_chats::runtime::{ChatRuntime, Judge, GATEKEEPER_TIMEOUT};
@@ -55,6 +60,12 @@ const LAST_CHARS: usize = 6_000;
 
 /// The time a light look gets, so a busy local model does not hold a finished chat for long.
 const QUIET_MS: u64 = 20_000;
+
+/// The time any judgement of a spoken exchange gets: someone is waiting to hear the reply.
+const SPOKEN_MS: u64 = 20_000;
+
+/// How long after a message from the phone its sender is taken to be waiting there.
+const PHONE_OPEN_MS: i64 = 15 * 60_000;
 
 /// How long a background job counts as something the chat waits for. A test run or a build ends
 /// and wakes the chat; a dev server or a watcher never does, and must not keep the judge away.
@@ -171,6 +182,9 @@ pub(crate) struct Held {
     started: i64,
     /// It does not read like a stop: a light look.
     quiet: bool,
+    phone: Option<Phone>,
+    /// When the message from the phone arrived.
+    asked_at: i64,
 }
 
 enum Offered {
@@ -185,6 +199,9 @@ struct Seen {
     title: String,
     skip: Option<Skip>,
     quiet: bool,
+    phone: Option<Phone>,
+    /// When the message from the phone arrived.
+    asked_at: i64,
 }
 
 impl StopGate {
@@ -234,6 +251,8 @@ impl StopGate {
                         title,
                         skip: Some(Skip::GatherOnly),
                         quiet: false,
+                        phone: None,
+                        asked_at: 0,
                     }));
                 }
                 // A chat in check-in mode is never looked at further: stop reading here.
@@ -244,15 +263,20 @@ impl StopGate {
                         title,
                         skip: Some(Skip::CheckIn),
                         quiet: false,
+                        phone: None,
+                        asked_at: 0,
                     }));
                 }
                 let last = last_message(tx, chat_id)?;
+                let (phone, asked_at) = phone_of(tx, chat_id)?;
+                let group = phone == Some(Phone::Text) && in_group_area(tx, chat_id)?;
                 let pre = Pre {
                     // A gathering chat returned above; this keeps the table's shape honest.
                     gather_only: false,
                     run_mode,
                     side_chat: side,
-                    live_conversation: live_conversation(tx, chat_id)?,
+                    phone,
+                    group,
                     last: &last,
                     open_wait: !helm_waits::store::open(tx, Some(chat_id))?.is_empty(),
                     handed_over: helm_chats::finished::handed_over(tx, chat_id)?,
@@ -263,6 +287,8 @@ impl StopGate {
                     title,
                     skip: stoproute::pre_model(&pre),
                     quiet: !stoproute::reads_like_stop(&last),
+                    phone,
+                    asked_at,
                 }))
             })
             .ok()
@@ -337,6 +363,8 @@ impl StopGate {
             settings: seen.settings,
             started: now,
             quiet: seen.quiet,
+            phone: seen.phone,
+            asked_at: seen.asked_at,
         }))
     }
 
@@ -433,10 +461,18 @@ impl StopGate {
             "bar": h.settings.bar(),
             "model": h.settings.model,
         });
+        if let Some(phone) = h.phone {
+            job["facts"]["phone"] = json!(match phone {
+                Phone::Text => "text",
+                Phone::Spoken => "spoken",
+            });
+        }
         if let Some(ms) = self.host.helper_ms() {
             job["timeoutMs"] = json!(ms);
         } else if h.quiet {
             job["timeoutMs"] = json!(QUIET_MS);
+        } else if h.phone == Some(Phone::Spoken) {
+            job["timeoutMs"] = json!(SPOKEN_MS);
         }
         let mut by = Judge::Claude;
         let ran = if h.quiet && !read.local {
@@ -576,9 +612,9 @@ impl StopGate {
                     // The record is written before the message goes out.
                     rec.state = "open";
                     self.write_record(h, d.by, &rec, now);
-                    if let Err(e) = self
-                        .host
-                        .send(chat, &h.ask_id, &stoproute::nudge_text(&nudge))
+                    if let Err(e) =
+                        self.host
+                            .send(chat, &h.ask_id, &stoproute::nudge_text(&nudge, h.phone))
                     {
                         // The chat is quiet and nobody was told it finished: put it in front of
                         // the user.
@@ -619,6 +655,11 @@ impl StopGate {
                     let _ = self
                         .db
                         .write(|tx| store::note_stop(tx, chat, class_word(kind), &raised, now));
+                }
+                // While they are on the phone the reply already puts it to them: a flag would
+                // tell them twice. A chat that stops long after still raises it.
+                let in_reply = h.phone.is_some() && now - h.asked_at < PHONE_OPEN_MS;
+                if applied && !in_reply {
                     self.flag(
                         chat,
                         &Some(scrubbed(&asked, 300))
@@ -962,24 +1003,40 @@ fn last_message(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<St
         .unwrap_or_default())
 }
 
-/// Whether the user's latest message in the chat came from the phone (Telegram or voice): a
-/// live conversation, where the question is the reply.
-fn live_conversation(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<bool> {
-    let origin: Option<String> = tx
+/// Whether the chat is a Telegram group's.
+fn in_group_area(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<bool> {
+    let cwd: Option<String> = tx
         .query_row(
-            "SELECT s.origin FROM messages m
+            "SELECT p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?1",
+            [chat_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let area = format!("/{}/", helm_chats::finished::GROUP_AREA);
+    Ok(cwd.is_some_and(|c| c.replace('\\', "/").contains(&area)))
+}
+
+/// The phone channel the user's latest message in the chat came in by, when it did, and when.
+fn phone_of(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<(Option<Phone>, i64)> {
+    let origin: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT s.origin, m.timestamp FROM messages m
              JOIN submission_meta s ON m.source_key = 'u:' || s.submission_id
              WHERE m.chat_id = ?1 AND m.role = 'user' AND m.active = 1
                AND s.origin IN ('typed', 'answer', 'remote', 'telegram', 'voice', 'speaker', 'action', 'notification')
              ORDER BY m.timestamp DESC, m.id DESC LIMIT 1",
             [chat_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(matches!(
-        origin.as_deref(),
-        Some("telegram" | "voice" | "speaker")
-    ))
+    let (origin, at) = origin.unzip();
+    let phone = match origin.as_deref() {
+        Some("telegram") => Some(Phone::Text),
+        Some("voice" | "speaker") => Some(Phone::Spoken),
+        _ => None,
+    };
+    Ok((phone, at.unwrap_or(0)))
 }
 
 /// Local-model chats working, or with a message waiting to start. Read from the database only:

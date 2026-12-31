@@ -999,6 +999,87 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
         ],
         "the last three, in words, with the bare name as fallback"
     );
+    // A reply is not the answer while its turn is still ending, while its end is checked, or once
+    // it was sent back; what the chat says after carrying on is.
+    let say = |key: &str, text: &str, details: &str| {
+        sql(
+            &e.db,
+            "INSERT INTO messages(chat_id, source_key, role, text, status, timestamp, details)
+             VALUES (?1, ?2, 'assistant', ?3, 'complete', 2000, ?4)",
+            &[&chat, &key, &text, &details],
+        );
+    };
+    let ended = r#"{"stopReason":"end_turn"}"#;
+    let answer = |e: &Env| {
+        let s = snapshot(&e.ctx.rt, &e.db, &chat, 0, false);
+        (s.busy, s.turn_done.map(|t| t.1), s.final_text)
+    };
+    say("m:q", "Shall I fetch it?", ended);
+    assert_eq!(answer(&e).1, None, "the turn is still ending");
+    let now = helm_core::now_ms().to_string();
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'idle' WHERE id = ?1",
+        &[&chat],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO chat_stop_holds(chat_id, since) VALUES (?1, CAST(?2 AS INTEGER))",
+        &[&chat, &now],
+    );
+    assert_eq!(answer(&e), (true, None, None), "its end is being checked");
+    sql(&e.db, "DELETE FROM chat_stop_holds", &[]);
+    sql(
+        &e.db,
+        "UPDATE messages SET details = json_set(details, '$.sentBack', CAST(?1 AS INTEGER))
+         WHERE source_key = 'm:q'",
+        &[&now],
+    );
+    assert_eq!(
+        answer(&e),
+        (true, None, None),
+        "sent back, not yet taken up"
+    );
+    say("m:r", "Here it is.", ended);
+    assert_eq!(
+        answer(&e),
+        (
+            false,
+            Some("Here it is.".into()),
+            Some("Here it is.".into())
+        )
+    );
+    sql(&e.db, "DELETE FROM messages WHERE source_key = 'm:r'", &[]);
+    sql(
+        &e.db,
+        "UPDATE messages SET details = json_set(details, '$.sentBack', 1) WHERE source_key = 'm:q'",
+        &[],
+    );
+    assert_eq!(
+        answer(&e).1.as_deref(),
+        Some("Shall I fetch it?"),
+        "never taken up: it goes out after all"
+    );
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'starting' WHERE id = ?1",
+        &[&chat],
+    );
+    assert_eq!(
+        answer(&e),
+        (
+            true,
+            Some("Shall I fetch it?".into()),
+            Some("Shall I fetch it?".into())
+        ),
+        "still waiting to start: it goes out, and the exchange stays open for what follows"
+    );
+    sql(&e.db, "DELETE FROM messages WHERE source_key = 'm:q'", &[]);
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&chat],
+    );
     // An error row is never the answer, even one that carries words (as older rows do).
     let row = |tx: &rusqlite::Transaction<'_>, key: &str, role: &str, text: &str, status: &str| {
         tx.execute(

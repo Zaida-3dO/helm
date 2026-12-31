@@ -16,7 +16,9 @@ struct Seen {
     message: Option<String>,
     /// How the turn that read it ended; `None` while there is none, or it goes on.
     turn: Option<TurnOutcome>,
-    /// A restart cut that turn off, and this is how the one that carries it on ended.
+    /// A restart cut that turn off, and this is how the one that carries it on ended. A turn
+    /// that ended in an error with no failure kept was cut off the same way: the app was closing
+    /// under it.
     carried: Option<Carried>,
     /// The newest failure of the chat since the run began: its state and error.
     failure: Option<(String, String)>,
@@ -28,6 +30,9 @@ enum Carried {
     Open,
     Ended(TurnOutcome),
 }
+
+/// Why a run whose turn ended in an error failed.
+const CUT_SHORT: &str = "It failed before it finished.";
 
 /// Where a run stands, and why it failed.
 fn judge(seen: &Seen) -> (RunStatus, Option<String>) {
@@ -55,9 +60,7 @@ fn judge(seen: &Seen) -> (RunStatus, Option<String>) {
         (_, Some(_), _) if seen.carried == Some(Carried::Ended(TurnOutcome::Complete)) => {
             (RunStatus::Done, None)
         }
-        (_, Some(TurnOutcome::Failed | TurnOutcome::Error), _) => {
-            failed("It failed before it finished.")
-        }
+        (_, Some(TurnOutcome::Failed | TurnOutcome::Error), _) => failed(CUT_SHORT),
         (_, Some(_), _) => failed("It was stopped before it finished."),
         (_, None, _) => (RunStatus::Started, None),
     }
@@ -69,14 +72,22 @@ pub fn runs(tx: &Transaction<'_>) -> Result<usize, SErr> {
     let open: Vec<Row> = {
         let mut st = tx.prepare(
             "SELECT r.schedule_id, r.scheduled_at, r.status, r.error, s.state, u.status, f.state, f.error,
-                    CASE WHEN u.status <> 'interrupted' THEN NULL
+                    CASE WHEN u.status NOT IN ('interrupted', 'error') THEN NULL
+                         -- After an error only Helm's own message carries a run on: a later
+                         -- run or a person's message says nothing about this one.
                          WHEN EXISTS(SELECT 1 FROM restart_continuations o WHERE o.chat_id = r.chat_id)
-                           OR EXISTS(SELECT 1 FROM submissions w WHERE w.chat_id = r.chat_id
-                                     AND w.state IN ('saved', 'queued', 'dispatching', 'accepted'))
+                           OR EXISTS(SELECT 1 FROM submissions w
+                                     LEFT JOIN submission_meta q ON q.submission_id = w.id
+                                     WHERE w.chat_id = r.chat_id
+                                       AND w.state IN ('saved', 'queued', 'dispatching', 'accepted')
+                                       AND (u.status = 'interrupted' OR q.origin = 'app'))
                          THEN 'open'
                          ELSE (SELECT CASE WHEN n.ended_at IS NULL THEN 'open' ELSE n.status END
                                FROM runs n WHERE n.chat_id = r.chat_id AND n.id <> u.id
                                  AND n.started_at >= u.ended_at AND n.status <> 'interrupted'
+                                 AND (u.status = 'interrupted' OR EXISTS(SELECT 1
+                                      FROM submission_meta q
+                                      WHERE q.run_id = n.id AND q.origin = 'app'))
                                ORDER BY n.started_at LIMIT 1) END
              FROM schedule_runs r
              LEFT JOIN submissions s ON s.id = r.submission_id
@@ -84,9 +95,11 @@ pub fn runs(tx: &Transaction<'_>) -> Result<usize, SErr> {
              LEFT JOIN runs u ON u.id = m.run_id AND u.ended_at IS NOT NULL
              LEFT JOIN chat_failures f ON f.id =
                  (SELECT max(id) FROM chat_failures WHERE chat_id = r.chat_id AND last_at >= r.started_at)
-             WHERE r.status IN ('started', 'retrying')",
+             WHERE r.status IN ('started', 'retrying')
+                -- Closed while the app was closing, and the chat may have finished it since.
+                OR (r.status = 'failed' AND r.error = ?1 AND u.status = 'error' AND f.id IS NULL)",
         )?;
-        let rows = st.query_map([], |r| {
+        let rows = st.query_map([CUT_SHORT], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -133,6 +146,14 @@ mod tests {
     #[test]
     fn a_run_is_followed_to_its_end() {
         let ended = |o| Some(Carried::Ended(o));
+        // A turn that ended in an error as the app closed reads by what carried it on too.
+        let closed = Seen {
+            message: Some("complete".into()),
+            turn: Some(O::Error),
+            carried: ended(O::Complete),
+            failure: None,
+        };
+        assert_eq!(judge(&closed).0, S::Done);
         // A turn a restart cut off, by what became of the one that carries it on.
         for (carried, want) in [
             (Some(Carried::Open), S::Started),

@@ -53,7 +53,32 @@ const STOP_PHRASES: &[&str] = &[
     "wait for your",
     "before i proceed",
     "need you to",
+    "want me to",
+    "say the word",
+    "just say",
+    "if you want",
+    "if you like",
+    "if you'd like",
 ];
+
+/// What a chat says when it gives up on finding something out. It asks nothing, so it counts
+/// only for whether a turn end reads like a stop.
+const GIVE_UP_PHRASES: &[&str] = &[
+    "i do not know",
+    "i do not have",
+    "i have not seen",
+    "i cannot see",
+    "i'm not sure",
+    "i am not sure",
+];
+
+/// Lower case, with typographic apostrophes and "n't" written out, as the phrase lists are.
+fn plain(text: &str) -> String {
+    text.to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("can't", "cannot")
+        .replace("n't", " not")
+}
 
 /// What a chat that ends with work still to do tends to say. None of these is proof: the model
 /// reads the conversation and says whether anything is left with nothing set to do it.
@@ -101,11 +126,12 @@ pub fn tail(text: &str, max: usize) -> String {
     text.chars().skip(n.saturating_sub(max)).collect()
 }
 
-/// Whether the end of a message itself says the chat may be stopping short: it reads like a stop
-/// or names work left. A turn end that does neither is looked at too, more lightly: the judge acts
-/// on it only when it finds work left.
+/// Whether the end of a message itself says the chat may be stopping short: it reads like a stop,
+/// gives up on finding something out, or names work left. A turn end that does neither is looked
+/// at too, more lightly: the judge acts on it only when it finds work left.
 pub fn reads_like_stop(last: &str) -> bool {
-    looks_like_stop(last) || leaves_work(last)
+    let end = plain(&tail(last, TAIL_CHARS));
+    looks_like_stop(last) || leaves_work(last) || GIVE_UP_PHRASES.iter().any(|p| end.contains(p))
 }
 
 /// Whether a chat's last message reads like a stop: a question mark near the end, a "Stopped:"
@@ -115,7 +141,7 @@ pub fn looks_like_stop(last: &str) -> bool {
     if end.contains('?') {
         return true;
     }
-    let lower = end.to_lowercase();
+    let lower = plain(&end);
     says_stopped(&end) || STOP_PHRASES.iter().any(|p| lower.contains(p))
 }
 
@@ -199,6 +225,16 @@ fn says_stopped(text: &str) -> bool {
         .any(|l| l.trim_start().starts_with("stopped:"))
 }
 
+/// The phone channel the user's latest message came in by. Only the chat's final message of a
+/// turn reaches them there, and they can click nothing in the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phone {
+    /// Typed on the phone (Telegram).
+    Text,
+    /// Said to the phone or a speaker: the reply is waited for, aloud.
+    Spoken,
+}
+
 /// What the host knows of a turn end before it asks any model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pre<'a> {
@@ -208,9 +244,10 @@ pub struct Pre<'a> {
     /// The chat's working mode is run to completion.
     pub run_mode: bool,
     pub side_chat: bool,
-    /// The user's latest message came from the phone (Telegram or voice): a live conversation,
-    /// where the question is the reply.
-    pub live_conversation: bool,
+    /// The phone channel the user's latest message came in by, when it did.
+    pub phone: Option<Phone>,
+    /// The latest message came from a Telegram group.
+    pub group: bool,
     /// The chat's last assistant message.
     pub last: &'a str,
     /// The chat declared a wait on something.
@@ -226,7 +263,11 @@ pub enum Skip {
     GatherOnly,
     CheckIn,
     SideChat,
-    LiveConversation,
+    /// The turn came from a Telegram group: not the user's own phone, and outsiders wrote it.
+    GroupChat,
+    /// A spoken exchange whose reply does not read like a stop: it is not kept waiting for a
+    /// check.
+    Spoken,
     /// It asks nothing, and what it names as left went to the chat it reported to.
     HandedOver,
     /// It is collecting a list from the user, and the list is not finished.
@@ -242,8 +283,10 @@ pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
         Some(Skip::CheckIn)
     } else if p.side_chat {
         Some(Skip::SideChat)
-    } else if p.live_conversation {
-        Some(Skip::LiveConversation)
+    } else if p.group {
+        Some(Skip::GroupChat)
+    } else if p.phone == Some(Phone::Spoken) && !reads_like_stop(p.last) {
+        Some(Skip::Spoken)
     } else if p.handed_over && !looks_like_stop(p.last) {
         Some(Skip::HandedOver)
     } else if is_gathering(p.last) {
@@ -535,7 +578,7 @@ pub fn route(a: &Answer, f: &Facts<'_>) -> Route {
     };
     if [asked, a.default.as_str(), end.as_str()]
         .iter()
-        .any(|t| hard_to_undo(t))
+        .any(|t| hard_to_undo(&without_replies(t)))
     {
         return stop(
             StopKind::Blocker,
@@ -571,6 +614,55 @@ pub fn bound(nudge: Nudge, f: &Facts<'_>) -> Route {
     Route::Continue(nudge)
 }
 
+/// The text with its offers to send something to the user taken out: "send it here" and "send
+/// you the link" are the chat answering, not a message going to someone else. A send that names
+/// someone besides the user ("send it to you and the accountant") stays. Only the word itself is
+/// removed, so the phrases the hard-to-undo list reads are left as written.
+fn without_replies(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let pieces: Vec<&str> = lower
+        .split_inclusive(|c: char| !c.is_alphanumeric())
+        .collect();
+    let words: Vec<(usize, &str)> = pieces
+        .iter()
+        .enumerate()
+        .map(|(at, p)| (at, p.trim_end_matches(|c: char| !c.is_alphanumeric())))
+        .filter(|(_, w)| !w.is_empty())
+        .collect();
+    let mut drop = Vec::new();
+    for (i, (at, w)) in words.iter().enumerate() {
+        if !matches!(*w, "send" | "sends" | "sending") {
+            continue;
+        }
+        let next = |n: usize| words.get(i + n).map_or("", |(_, w)| *w);
+        let object = matches!(next(1), "it" | "that" | "them" | "this");
+        // How many words on the user is named, when they are.
+        let user = if matches!(next(1), "you" | "here") {
+            1
+        } else if object && next(2) == "here" {
+            2
+        } else if object && (next(2), next(3)) == ("to", "you") {
+            3
+        } else {
+            continue;
+        };
+        if !matches!(
+            next(user + 1),
+            "and" | "or" | "plus" | "cc" | "as" | "also" | "to"
+        ) {
+            drop.push((*at, w.len()));
+        }
+    }
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(at, p)| match drop.iter().find(|(d, _)| *d == at) {
+            Some((_, len)) => &p[*len..],
+            None => p,
+        })
+        .collect()
+}
+
 /// Whether the text names a permission, consent or sign-in step. Credentials themselves are on
 /// the hard-to-undo list already.
 fn names_owner_step(text: &str) -> bool {
@@ -593,9 +685,10 @@ fn names_owner_step(text: &str) -> bool {
     })
 }
 
-/// The message a nudge sends. It comes from Helm, never the user, and approves nothing.
-pub fn nudge_text(n: &Nudge) -> String {
-    match n {
+/// The message a nudge sends. It comes from Helm, never the user, and approves nothing. A user on
+/// the phone never got the reply that was sent back, so the next one has to stand on its own.
+pub fn nudge_text(n: &Nudge, phone: Option<Phone>) -> String {
+    let text = match n {
         Nudge::Default { question, default } => format!(
             "[Helm \u{b7} Run to completion] Carry on without asking. Go ahead with: \u{ab}{default}\u{bb}. \
              (You were about to ask: \u{ab}{question}\u{bb}.) Mention this choice in your final summary \
@@ -617,7 +710,16 @@ pub fn nudge_text(n: &Nudge) -> String {
              app_wait_for. If it is done, or it is stuck on a blocker only the user can clear, say so and stop. This approves \
              nothing: a permission, a sign-in or a credential is still the user's to give. {STOP_ONLY}"
         ),
-    }
+    };
+    let unheard = match phone {
+        None => return text,
+        Some(Phone::Text) => "seen",
+        Some(Phone::Spoken) => "heard",
+    };
+    format!(
+        "{text} The user is on their phone and has not {unheard} your last reply: your final \
+         message is all they get, so put the whole answer in it."
+    )
 }
 
 const STOP_ONLY: &str = "Stop only for a real blocker, a plan limit with no local work left, or a \
@@ -633,7 +735,8 @@ mod tests {
             gather_only: false,
             run_mode: true,
             side_chat: false,
-            live_conversation: false,
+            phone: None,
+            group: false,
             last: "The report is ready. Shall I go ahead and file it?",
             open_wait: false,
             handed_over: false,
@@ -700,10 +803,24 @@ mod tests {
                 Some(Skip::HandedOver),
             ),
             ("a side chat", |p| p.side_chat = true, Some(Skip::SideChat)),
+            ("a group chat", |p| p.group = true, Some(Skip::GroupChat)),
             (
-                "a live phone conversation",
-                |p| p.live_conversation = true,
-                Some(Skip::LiveConversation),
+                "a question asked from the phone goes on",
+                |p| p.phone = Some(Phone::Text),
+                None,
+            ),
+            (
+                "a spoken reply that reads like a stop goes on",
+                |p| p.phone = Some(Phone::Spoken),
+                None,
+            ),
+            (
+                "a spoken reply that just answers is not kept waiting",
+                |p| {
+                    p.phone = Some(Phone::Spoken);
+                    p.last = "The kitchen lights are off."
+                },
+                Some(Skip::Spoken),
             ),
             (
                 "a message that does not ask is looked at too",
@@ -775,12 +892,18 @@ mod tests {
             ("Let me know when to merge.", true),
             ("I need you to sign in.", true),
             ("Working.\nStopped: blocker \u{2014} sign-in", true),
+            ("I can fetch it \u{2014} say the word.", true),
+            ("If you want, I\u{2019}ll pull the result.", true),
             ("Done. Everything is merged.", false),
             (far.as_str(), false),
             ("", false),
         ] {
             assert_eq!(looks_like_stop(text), want, "{text:?}");
         }
+        // Giving up asks nothing, but is read as stopping short.
+        assert!(reads_like_stop(
+            "I don\u{2019}t have that result in this chat."
+        ));
     }
 
     #[test]
@@ -904,6 +1027,40 @@ mod tests {
                 None,
                 "go",
             ),
+            // Sending something to the user is answering them, not a hard step.
+            (
+                "an offer to send it here",
+                |a, f| {
+                    a.default = "Read the other chat and send you the link".into();
+                    f.last = "I can send it here with the link. Shall I start phase two?"
+                },
+                None,
+                "reply",
+            ),
+            (
+                "a send that names someone besides the user still is",
+                |a, _| a.default = "Send it to you and the accountant".into(),
+                Some(StopKind::Blocker),
+                "stop",
+            ),
+            (
+                "a forced push still reads as written",
+                |a, _| a.default = "Run git push --force and send you the log".into(),
+                Some(StopKind::Blocker),
+                "stop",
+            ),
+            (
+                "a hard reset too",
+                |a, _| a.default = "Run git reset --hard origin/main".into(),
+                Some(StopKind::Blocker),
+                "stop",
+            ),
+            (
+                "sending to someone else still is",
+                |a, _| a.default = "Send it to the accountant".into(),
+                Some(StopKind::Blocker),
+                "stop",
+            ),
             // The plan limit is checked against the facts.
             (
                 "the limit, near, with no local work",
@@ -977,7 +1134,8 @@ mod tests {
                 ("below", Route::Continue(Nudge::BelowLimit { pct })) => {
                     assert_eq!(*pct, 40.0, "{name}")
                 }
-                ("local", Route::Continue(Nudge::UseLocal)) => {}
+                ("local", Route::Continue(Nudge::UseLocal))
+                | ("reply", Route::Continue(Nudge::Default { .. })) => {}
                 _ => panic!("{name}: {got:?}"),
             }
         }
@@ -994,10 +1152,12 @@ mod tests {
 
     #[test]
     fn a_nudge_is_plain_words_from_helm() {
-        let t = nudge_text(&Nudge::Default {
+        let n = Nudge::Default {
             question: "Start phase two?".into(),
             default: "Start it".into(),
-        });
+        };
+        let t = nudge_text(&n, None);
+        assert!(nudge_text(&n, Some(Phone::Text)).contains("has not seen your last reply"));
         assert!(t.starts_with("[Helm \u{b7} Run to completion] Carry on without asking."));
         assert!(t.contains("\u{ab}Start it\u{bb}") && t.contains("\u{ab}Start phase two?\u{bb}"));
         assert!(t.contains("starting \"Stopped:\""));
