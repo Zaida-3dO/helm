@@ -1,13 +1,13 @@
 //! The rendering part, as tables: each test is one table of cases or one flow.
 
-use super::check::{adds_markup, choose, hard_words, judge, Aim, Facts, Verdict};
+use super::check::{adds_markup, choose, judge, Aim, Facts, Verdict};
 use super::phone::PhoneOut;
 use super::plan::{chunks, clip, own_text, plan, Kind};
 use super::protect::{placeholders, protect, restore, RestoreError, Span, SpanKind};
 use super::service::{Config, RenderOpts, Renderer};
 use super::translator::{FixtureTranslator, Translator, NO_LOCAL_MODEL};
 use super::types::{EsFix, EsMode, EsRenderState};
-use crate::learner::types::{Analysis, Band, EsChatMode, Lang, LongReplies, Token};
+use crate::learner::types::{Band, EsChatMode, Lang, LongReplies};
 use crate::learner::{load_cell, Learner};
 use crate::settings::{self, FixedZone};
 use helm_core::db::{Database, MigrationRegistry};
@@ -574,84 +574,26 @@ fn a_rendering_passes_when_it_is_known_enough_and_whole() {
 }
 
 #[test]
-fn the_better_attempt_is_kept_and_broken_ones_never() {
-    let v = |known: f32, passed: bool, ok: bool| Verdict {
+fn the_first_whole_attempt_is_kept_and_broken_ones_never() {
+    let v = |known: f32, ok: bool| Verdict {
         placeholders_ok: ok,
-        passed,
+        passed: false,
         known,
         new: 0,
     };
     let rows: Vec<(&str, Vec<Verdict>, Option<usize>)> = vec![
-        ("the first passes", vec![v(0.97, true, true)], Some(0)),
+        ("hard, but whole", vec![v(0.4, true)], Some(0)),
         (
-            "the second passes",
-            vec![v(0.8, false, true), v(0.96, true, true)],
+            "the first is broken, however easy",
+            vec![v(0.99, false), v(0.4, true)],
             Some(1),
         ),
-        (
-            "both pass, the first stays",
-            vec![v(0.96, true, true), v(0.99, true, true)],
-            Some(0),
-        ),
-        (
-            "neither passes, the more known",
-            vec![v(0.85, false, true), v(0.9, false, true)],
-            Some(1),
-        ),
-        (
-            "neither passes, the first is better",
-            vec![v(0.9, false, true), v(0.85, false, true)],
-            Some(0),
-        ),
-        (
-            "a tie goes to the later",
-            vec![v(0.9, false, true), v(0.9, false, true)],
-            Some(1),
-        ),
-        (
-            "a better one with a placeholder lost is not kept",
-            vec![v(0.9, false, true), v(0.99, false, false)],
-            Some(0),
-        ),
-        (
-            "both broken",
-            vec![v(0.9, false, false), v(0.99, false, false)],
-            None,
-        ),
+        ("both broken", vec![v(0.9, false), v(0.99, false)], None),
         ("nothing", vec![], None),
     ];
     for (name, verdicts, want) in rows {
         assert_eq!(choose(&verdicts), want, "{name}");
     }
-}
-
-#[test]
-fn the_second_try_names_the_weakest_words_first() {
-    let t = |lemma: &str, strength: u8, counted: bool| Token {
-        surface: lemma.to_owned(),
-        key: lemma.to_owned(),
-        lemma: lemma.to_owned(),
-        strength,
-        weak: strength < 60,
-        new: strength < 20,
-        counted,
-        gloss: None,
-        variant: None,
-    };
-    let analysis = Analysis {
-        tokens: vec![
-            t("casa", 90, true),
-            t("perro", 59, true),
-            t("zorro", 5, true),
-            t("gato", 30, true),
-            t("zorro", 5, true),
-            t("Madrid", 0, false),
-        ],
-        known_share: 0.5,
-        new_lemmas: vec![],
-        counted: 5,
-    };
-    assert_eq!(hard_words(&analysis), ["zorro", "gato", "perro"]);
 }
 
 // ---- The test translator ----
@@ -733,16 +675,16 @@ impl Translator for Script {
                 "grammar": ["present"]
             })),
             // The job carries the protected text, so match on its prose, never on the code.
-            _ if text.contains("tests passed") => {
-                if job.get("feedback").is_some() {
-                    Ok(json!({"spanish": "Hola, gracias. Hoy bueno ⟦1⟧ grande ⟦2⟧.", "words": []}))
-                } else {
-                    Ok(json!({
-                        "spanish": "Hoy gracias ⟦1⟧ psicolingüística epistemológica ⟦2⟧.",
-                        "words": []
-                    }))
-                }
-            }
+            _ if text.contains("tests passed") => Ok(json!({
+                "spanish": "Hoy gracias ⟦1⟧ psicolingüística epistemológica ⟦2⟧.",
+                "words": []
+            })),
+            // Loses the placeholder, until it is told so.
+            _ if text.contains("SLIPS") => Ok(if job.get("feedback").is_some() {
+                json!({"spanish": "Hola ⟦1⟧, gracias.", "words": []})
+            } else {
+                json!({"spanish": "Hola, gracias.", "words": []})
+            }),
             _ if text.contains("BROKEN") => Ok(json!({"spanish": "Hola ⟦1⟧", "words": []})),
             // A Spanish with a word below the known line, for the prepared word-card answers.
             _ if text.contains("psychologist") => {
@@ -1046,6 +988,21 @@ fn only_what_arrived_while_the_layer_was_on_is_translated_on_its_own() {
 }
 
 #[test]
+fn a_placeholder_lost_once_is_asked_for_again_and_the_whole_text_kept() {
+    let w = world();
+    let opts = RenderOpts::default();
+    let slips = w.msg("assistant", "It SLIPS on `cargo build`", w.t0 + 5_000);
+    w.render(slips, opts);
+    assert!(w.wait());
+    let mended = w.render(slips, opts);
+    assert_eq!(
+        mended.spanish.as_deref(),
+        Some("Hola `cargo build`, gracias.")
+    );
+    assert_eq!(mended.check.unwrap().attempts, 2);
+}
+
+#[test]
 fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     let w = world();
     let [code_reply, broken, _short_reply, his_english, his_spanish] = w.ids;
@@ -1064,19 +1021,19 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
         .iter()
         .any(|e| e["chatId"] == "c1" && e["ids"] == json!([code_reply])));
 
-    // Too hard the first time: asked again naming the hard words; the better one is kept, and
-    // the code and the path are exactly as written.
+    // Far too hard, and kept: it is never asked for easier words, which would cost the meaning.
+    // The code and the path are exactly as written.
     let ready = w.render(code_reply, opts);
     assert_eq!(ready.state, EsRenderState::Ready);
     assert_eq!(
         ready.spanish.as_deref(),
-        Some("Hola, gracias. Hoy bueno `cargo build` grande src/main.rs.")
+        Some("Hoy gracias `cargo build` psicolingüística epistemológica src/main.rs.")
     );
     let check = ready.check.clone().unwrap();
-    assert_eq!((check.attempts, check.passed), (2, true));
-    assert!(ready.words.is_empty(), "every word is one he knows");
+    assert_eq!((check.attempts, check.passed), (1, false));
+    assert!(!ready.words.is_empty(), "the hard words are marked");
     let calls = w.script.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 1);
     assert!(calls
         .iter()
         .all(|j| j["localBaseUrl"] == "http://127.0.0.1:1" && j["model"] == "m"));
@@ -1087,15 +1044,11 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
         "{asked}"
     );
     assert!(calls[0].get("feedback").is_none());
-    assert_eq!(calls[1]["feedback"]["knownPct"], 50);
-    assert!(calls[1]["feedback"]["hard"]
-        .to_string()
-        .contains("psicoling"));
     assert!(calls[0]["known"].as_array().is_some_and(|k| !k.is_empty()));
 
     // Asked again, it comes from the cache: no new call.
     assert_eq!(w.render(code_reply, opts).state, EsRenderState::Ready);
-    assert_eq!(w.script.calls().len(), 2);
+    assert_eq!(w.script.calls().len(), 1);
 
     // Placeholders lost in every attempt: the message stays in English, and it is not asked
     // again at once.
@@ -1177,7 +1130,7 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
 
     // What he did with it is learned from: a lookup of a word that is in the message counts, a
     // word that is not in it does not.
-    let hovered = vec!["hola".to_owned(), "zebra".to_owned()];
+    let hovered = vec!["hoy".to_owned(), "zebra".to_owned()];
     w.r.view(
         &w.pid,
         "c1",
@@ -1188,11 +1141,11 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
         crate::learner::types::Source::Desktop,
     )
     .unwrap();
-    let hola =
-        w.db.snapshot(|tx| load_cell(tx, &w.pid, "hola"))
+    let hoy =
+        w.db.snapshot(|tx| load_cell(tx, &w.pid, "hoy"))
             .unwrap()
             .unwrap();
-    assert_eq!(hola.looked_up, 1);
+    assert_eq!(hoy.looked_up, 1);
     assert_eq!(
         w.count("SELECT COUNT(*) FROM es_strength WHERE lemma = 'zebra'"),
         0

@@ -19,9 +19,9 @@ export const LEVELS: Array<{ value: Level; label: string }> = [
 ];
 
 export const STRICTNESS: Array<{ value: Strictness; label: string; note: string }> = [
-  { value: 'gentle', label: 'Gentle', note: 'Almost every word is one you know. New words are rare.' },
-  { value: 'normal', label: 'Normal', note: 'About 95 of every 100 words are ones you know, with a few new ones to learn from.' },
-  { value: 'stretch', label: 'Stretch', note: 'About 90 of every 100 words are ones you know. More new words, so you meet them sooner.' },
+  { value: 'gentle', label: 'Gentle', note: 'The plainest words and very short sentences.' },
+  { value: 'normal', label: 'Normal', note: 'Words you know wherever they say the same thing, common ones for the rest.' },
+  { value: 'stretch', label: 'Stretch', note: 'More natural Spanish, with more words that are new to you.' },
 ];
 
 export const LONG_REPLIES: Array<{ value: LongReplies; label: string }> = [

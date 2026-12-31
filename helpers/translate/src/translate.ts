@@ -45,7 +45,6 @@ export interface TranslateJob {
   bandWords?: string;
   dialectRules?: string;
   coveragePct?: number;
-  maxNew?: number;
   grammar?: string;
   nextGrammar?: string;
   known?: string[];

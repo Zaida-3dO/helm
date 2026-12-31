@@ -35,7 +35,6 @@ const PITCH = {
   bandWords: "beginner",
   dialectRules: "Spain Spanish: tú",
   coveragePct: 95,
-  maxNew: 3,
   grammar: "present tense, ser/estar",
   nextGrammar: "the preterite",
   known: ["ser", "casa", "tener"],
@@ -114,8 +113,12 @@ test("a span answer is the bare text", () => {
 test("the prompts carry the pitch, the placeholder rule and the feedback line", () => {
   const p = renderPrompt({ mode: "full", text: "Hello ⟦1⟧", ...PITCH }, false);
   assert.match(p, /Learner level: A1 \(beginner\)\. Dialect: Spain Spanish: tú\./);
-  assert.match(p, /About 95 of every 100 words/);
-  assert.match(p, /at most 3 words that are not in KNOWN WORDS/);
+  assert.match(p, /1\. The meaning comes first\./);
+  // No quota of known words: a model keeps to one by changing the story. The setting picks the words instead.
+  assert.ok(!/of every 100|at most \d+ words/.test(p));
+  assert.match(p, /use the most common Spanish word/);
+  assert.match(renderPrompt({ mode: "full", text: "Hi", ...PITCH, coveragePct: 97 }, false), /use the plainest everyday Spanish word/);
+  assert.match(renderPrompt({ mode: "full", text: "Hi", ...PITCH, coveragePct: 90 }, false), /naturally choose, even a less common one/);
   assert.match(p, /Keep every placeholder such as ⟦3⟧ exactly once/);
   assert.match(p, /KNOWN WORDS: ser, casa, tener/);
   assert.match(p, /TARGET WORDS: trabajar \(to work\), hoy/);
@@ -123,13 +126,9 @@ test("the prompts carry the pitch, the placeholder rule and the feedback line", 
   assert.ok(!p.includes("Your last version"));
   assert.ok(!p.includes("Answer only in the form asked"));
 
-  const again = renderPrompt({ mode: "full", text: "Hi", ...PITCH, feedback: { hard: ["compilar", "fusionar"], knownPct: 88 } }, true);
-  assert.match(again, /Your last version used too many hard words: compilar, fusionar\. Only 88% were known; aim for 95%\./);
-  assert.match(again, /Answer only in the form asked/);
-  assert.ok(!again.includes("placeholder, or added"));
-  const lost = renderPrompt({ mode: "full", text: "Hi ⟦1⟧", ...PITCH, feedback: { hard: [], knownPct: 97, placeholders: true } }, false);
+  const lost = renderPrompt({ mode: "full", text: "Hi ⟦1⟧", ...PITCH, feedback: { placeholders: true } }, true);
   assert.match(lost, /Your last version lost, repeated or changed a placeholder/);
-  assert.ok(!lost.includes("too many hard words"));
+  assert.match(lost, /Answer only in the form asked/);
 
   assert.match(renderPrompt({ mode: "own", text: "Hi", ...PITCH }, false), /The learner wrote this in English/);
   assert.match(renderPrompt({ mode: "summary", text: "Hi", ...PITCH }, false), /2 to 5 sentences/);

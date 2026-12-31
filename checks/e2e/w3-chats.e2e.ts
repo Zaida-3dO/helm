@@ -323,6 +323,16 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
       // A selection let go inside the Spanish opens the card with its English.
       await reply.locator(tid("es-body")).click({ clickCount: 3, position: { x: 40, y: 12 } });
       await esPage().locator(tid("es-card-meaning")).filter({ hasText: /You said: hello/ }).waitFor({ timeout: 20_000 });
+      // A drag may begin on the first letter of a marked word: it selects, and opens the card.
+      await esPage().keyboard.press("Escape");
+      await esPage().evaluate(() => getSelection()?.removeAllRanges());
+      const from = (await reply.locator(tid("es-word")).filter({ hasText: "ordenador" }).boundingBox())!;
+      await esPage().mouse.move(from.x + 1, from.y + from.height / 2);
+      await esPage().mouse.down();
+      await esPage().mouse.move(from.x + from.width + 40, from.y + from.height / 2, { steps: 8 });
+      await esPage().mouse.up();
+      assert.match(await esPage().evaluate(() => String(getSelection())), /^ordenador es/);
+      await esPage().locator(tid("es-card")).filter({ hasText: /ordenador es/ }).waitFor({ timeout: 5_000 });
       // The history is exactly what was typed and what the agent said: no Spanish in it.
       const page = (await api(esPage(), "transcript_page", { chatId: chat })) as { messages: { role: string; text: string }[] };
       assert.equal(page.messages.find((m) => m.role === "user")?.text, typed);

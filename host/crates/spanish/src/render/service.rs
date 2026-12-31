@@ -1230,7 +1230,6 @@ impl Renderer {
             "bandWords": snap.band_words,
             "dialectRules": snap.dialect.rules(),
             "coveragePct": (aim.coverage * 100.0).round() as u32,
-            "maxNew": aim.max_new,
             "grammar": snap.grammar,
             "nextGrammar": snap.next_grammar,
             "known": snap.known,
@@ -1259,8 +1258,9 @@ impl Renderer {
         Ok((spanish, words))
     }
 
-    /// A reply or his English message put into Spanish: one try, and one more with feedback when
-    /// it was too hard (or its placeholders were broken); the better one is kept.
+    /// A reply or his English message put into Spanish: one try, and one more when
+    /// its placeholders were broken. Never one for easier words: asked for those, a model swaps
+    /// the meaning for them ("the parcel" became "the thing"), so a hard but true text stays.
     fn render_text(
         &self,
         job: &RenderJob,
@@ -1291,7 +1291,7 @@ impl Renderer {
         }
         let mut attempts: Vec<(Verdict, Attempt)> = Vec::new();
         let mut feedback: Option<Value> = None;
-        for round in 0..2 {
+        for _ in 0..2 {
             let mut spanish: Vec<String> = Vec::new();
             let mut glossed: Vec<Glossed> = Vec::new();
             let mut failure: Option<String> = None;
@@ -1332,8 +1332,6 @@ impl Renderer {
                 },
                 aim,
             );
-            let hard = check::hard_words(&analysis);
-            let known_pct = (analysis.known_share * 100.0).round() as u32;
             attempts.push((
                 verdict,
                 Attempt {
@@ -1342,19 +1340,11 @@ impl Renderer {
                     analysis,
                 },
             ));
-            if verdict.passed || pieces.len() > 1 || round == 1 {
+            if placeholders_ok || pieces.len() > 1 {
                 break;
             }
-            // The second try is told what went wrong: the words that were too hard, and whether
-            // a placeholder was lost or changed (or markup added), so it is not asked the same.
-            let broken = !verdict.placeholders_ok;
-            feedback = (!hard.is_empty() || broken).then(|| {
-                let mut f = json!({ "hard": hard, "knownPct": known_pct });
-                if broken {
-                    f["placeholders"] = json!(true);
-                }
-                f
-            });
+            // It is told what went wrong, so it is not asked the same again.
+            feedback = Some(json!({ "placeholders": true }));
         }
         let verdicts: Vec<Verdict> = attempts.iter().map(|(v, _)| *v).collect();
         let Some(i) = check::choose(&verdicts) else {

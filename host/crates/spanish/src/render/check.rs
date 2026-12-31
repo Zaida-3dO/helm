@@ -1,7 +1,6 @@
 //! Judging a rendering. Pure: the numbers come in, a verdict goes out. The aims are constants
 //! here and in `learner/targets.rs`, so tuning them is a change in one place.
 
-use crate::learner::types::Analysis;
 use serde::{Deserialize, Serialize};
 
 /// A rendering passes with this much less known than the aim.
@@ -12,8 +11,6 @@ pub const NEW_SLACK: u32 = 1;
 pub const MIN_LENGTH_RATIO: f32 = 0.5;
 /// ... or this many times more.
 pub const MAX_LENGTH_RATIO: f32 = 2.5;
-/// A second try names at most this many words that were too hard.
-pub const MAX_HARD_WORDS: usize = 12;
 
 /// What was measured about one attempt.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,23 +58,10 @@ pub fn judge(f: Facts, aim: Aim) -> Verdict {
     }
 }
 
-/// Which attempt to keep, by index: one with its placeholders intact, the first that passes,
-/// else the one that is most known (the later on a tie, which had the feedback). `None` when no
-/// attempt has its placeholders intact: the message stays in English.
+/// Which attempt to keep, by index: the first with its placeholders intact. `None` when no attempt
+/// has them: the message stays in English.
 pub fn choose(verdicts: &[Verdict]) -> Option<usize> {
-    let intact: Vec<usize> = (0..verdicts.len())
-        .filter(|i| verdicts[*i].placeholders_ok)
-        .collect();
-    if let Some(i) = intact.iter().find(|i| verdicts[**i].passed) {
-        return Some(*i);
-    }
-    intact.into_iter().max_by(|a, b| {
-        verdicts[*a]
-            .known
-            .partial_cmp(&verdicts[*b].known)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.cmp(b))
-    })
+    verdicts.iter().position(|v| v.placeholders_ok)
 }
 
 /// Whether the model's text, outside the placeholders that carry the original's own code and
@@ -100,19 +84,4 @@ pub fn adds_markup(rendered: &str) -> bool {
         || cs.windows(3).any(|w| {
             w[1] == '@' && w[0].is_alphanumeric() && (w[2].is_alphanumeric() || w[2] == '.')
         })
-}
-
-/// The words of a rendering that were too hard, weakest first, each once, for the second try.
-pub fn hard_words(a: &Analysis) -> Vec<String> {
-    let mut seen: Vec<(String, u8)> = Vec::new();
-    for t in a.tokens.iter().filter(|t| t.counted && t.weak) {
-        if !seen.iter().any(|(l, _)| *l == t.lemma) {
-            seen.push((t.lemma.clone(), t.strength));
-        }
-    }
-    seen.sort_by_key(|(_, s)| *s);
-    seen.into_iter()
-        .take(MAX_HARD_WORDS)
-        .map(|(l, _)| l)
-        .collect()
 }

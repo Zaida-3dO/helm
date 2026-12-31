@@ -135,6 +135,54 @@ export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: rea
   return count;
 }
 
+/** What `decorate` draws of a text's words and fixes: the same key means the same marks. Strengths
+ * move with every word looked at, and are not drawn. */
+export function marksKey(words: readonly EsWord[], fixes: readonly EsFix[]): string {
+  return JSON.stringify([words.map((w) => [w.key, w.surface, w.lemma, w.gloss, w.isNew]), fixes.map((f) => [f.written, f.fixed])]);
+}
+
+let pressed = false;
+/** The pointer went down in a Spanish text, on `word` if it is a marked one: a selection may be
+ * starting. A pressed word that takes the focus leaves the browser no selection to extend when the
+ * press is on the edge of its first letter, so it cannot be focused until the pointer is up. */
+export function pressStarts(word: HTMLElement | null): void {
+  pressed = true;
+  word?.removeAttribute('tabindex');
+  const over = () => {
+    pressed = false;
+    if (word) word.tabIndex = 0;
+    document.removeEventListener('pointerup', over, true);
+    document.removeEventListener('pointercancel', over, true);
+  };
+  document.addEventListener('pointerup', over, true);
+  document.addEventListener('pointercancel', over, true);
+}
+
+/** Runs `draw` now, or, while the reader is selecting in `root` or has something selected there,
+ * once that is over: drawing replaces the text nodes, and the selection would go with them.
+ * Returns what calls a waiting one off. */
+export function whenUnselected(root: HTMLElement, draw: () => void): () => void {
+  const held = () => {
+    const s = document.getSelection();
+    return pressed || (!!s && !s.isCollapsed && s.rangeCount > 0 && s.getRangeAt(0).intersectsNode(root));
+  };
+  if (!held()) {
+    draw();
+    return () => undefined;
+  }
+  // After the event, so the click that follows a mouse-up still finds its word.
+  const look = () => window.setTimeout(() => live && !held() && (stop(), draw()), 0);
+  let live = true;
+  const stop = () => {
+    live = false;
+    document.removeEventListener('selectionchange', look);
+    document.removeEventListener('mouseup', look);
+  };
+  document.addEventListener('selectionchange', look);
+  document.addEventListener('mouseup', look);
+  return stop;
+}
+
 /** Where the open card's unit words stand in `root`, the words already marked left out. */
 export function unitRanges(root: HTMLElement, units: ReadonlySet<string>): Range[] {
   if (units.size === 0) return [];

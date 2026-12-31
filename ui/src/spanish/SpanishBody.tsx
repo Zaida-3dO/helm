@@ -4,7 +4,7 @@
 // agent receives are never touched. A marked word opens the word card on hover or focus; a click
 // pins it; the selection opens the same card by itself (see select-card.ts).
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import type { EsRendering } from '../api/generated/spanish/index.ts';
@@ -12,7 +12,7 @@ import { Markdown } from '../markdown/index.ts';
 import type { LinkTarget } from '../markdown/index.ts';
 import { useShell } from '../shell/context.ts';
 import { WheelMark } from '../ui/status/WheelMark.tsx';
-import { decorate, unitRanges } from './decorate.ts';
+import { decorate, marksKey, pressStarts, unitRanges, whenUnselected } from './decorate.ts';
 import { lettersOf, noteFor, showsSpanish, splitSentences } from './model.ts';
 import { sentenceIn } from './select-card.ts';
 import { closeCard, markUnits, openCard } from './WordCard.tsx';
@@ -95,10 +95,38 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     const unit = store.unitFor(cardState.sentence, cardState.head);
     return new Set(unit ? [...unit.matchAll(/[\p{L}\p{M}ñ]+/gu)].map((m) => m[0].toLowerCase()) : []);
   }, [store, cardState?.sentence, cardState?.head, card]);
-  // Every run of the decorate callback splits the text nodes, which drops a selection being made.
-  // So it depends on the words alone, and a card that opens or closes only paints over them.
-  const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes), [words, fixes]);
-  useEffect(() => (root.current ? markUnits(unitRanges(root.current, unitKeys)) : undefined), [unitKeys, mark, r.spanish]);
+  // Drawing the marks replaces the text nodes, which drops a selection. So a card that opens or
+  // closes only paints over them, fresh words that look the same are not drawn again (every word
+  // looked at sends them all anew), and a change waits until nothing is selected here.
+  const units = useRef(unitKeys);
+  const unpaint = useRef<() => void>(() => undefined);
+  const undraw = useRef<() => void>(() => undefined);
+  const paint = useCallback(() => {
+    unpaint.current();
+    unpaint.current = root.current ? markUnits(unitRanges(root.current, units.current)) : () => undefined;
+  }, []);
+  useEffect(() => {
+    units.current = unitKeys;
+    paint();
+  }, [unitKeys, paint]);
+  const drawn = marksKey(words, fixes);
+  const mark = useMemo(
+    () => (el: HTMLElement) => {
+      undraw.current();
+      undraw.current = whenUnselected(el, () => {
+        decorate(el, words, fixes);
+        paint();
+      });
+    },
+    [drawn, paint],
+  );
+  useEffect(
+    () => () => {
+      unpaint.current();
+      undraw.current();
+    },
+    [],
+  );
 
   // A view that counts: on screen in Spanish.
   useEffect(() => (root.current ? observeRow(root.current, store.views, row.chatId, row.id) : undefined), [store, row.chatId, row.id]);
@@ -229,11 +257,14 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         onMouseOver={over}
         onMouseOut={out}
         // Pressing is the start of a click or a selection: a card still waiting to open would
-        // re-draw the words under it and drop what is being selected.
-        onMouseDown={clear}
+        // stand in the way of what is being selected.
+        onPointerDown={(e) => {
+          clear();
+          pressStarts(markOf(e));
+        }}
         onClick={click}
         onFocus={(e) => {
-          // From the keyboard only. A press focuses the word too, and may be the start of a drag.
+          // From the keyboard only: the pointer has its own ways to open the card.
           const el = markOf(e);
           if (el?.matches(':focus-visible')) open(el);
         }}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
-import { fold, splitWords, wordKey } from './decorate.ts';
+import { fold, marksKey, splitWords, wordKey } from './decorate.ts';
 import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
@@ -445,4 +445,12 @@ test('a table form splits at its changing ending', () => {
   assert.deepEqual(endingSplit('hacer', 'haré'), ['ha', 'ré']);
   // The vote reasons a thumbs down offers.
   assert.deepEqual(VOTE_REASONS.map((r) => r.value), ['wrong', 'confusing', 'too_long']);
+});
+
+test('fresh words that look the same are not drawn again', () => {
+  // Every word looked at sends the words anew with other strengths; drawing them drops a selection.
+  const word = { surface: 'Casa', key: 'casa', lemma: 'casa', gloss: 'house', strength: 10, weak: true, isNew: true, variant: null };
+  assert.equal(marksKey([{ ...word, strength: 24 }], []), marksKey([word], []));
+  assert.notEqual(marksKey([{ ...word, isNew: false }], []), marksKey([word], []));
+  assert.notEqual(marksKey([], []), marksKey([word], []));
 });

@@ -13,9 +13,9 @@ export interface Pitch {
   band: string;
   bandWords: string;
   dialectRules: string;
-  /** The percentage of every 100 words that should come from the known list (95, not 0.95). */
+  /** How close to the reader's level to stay: the percentage of words that would ideally be known
+   * ones (95, not 0.95). It picks the wording of the rule and is never quoted to the model. */
   coveragePct: number;
-  maxNew: number;
   grammar: string;
   nextGrammar: string;
   known: string[];
@@ -24,8 +24,6 @@ export interface Pitch {
 
 /** Why the last attempt was not good enough, for a second try. */
 export interface Feedback {
-  hard: string[];
-  knownPct: number;
   /** The last version lost, repeated or changed a placeholder, or added markup of its own. */
   placeholders?: boolean;
 }
@@ -48,11 +46,12 @@ export function systemPrompt(p: Pitch): string {
     "you only say the same thing in Spanish.",
     `Learner level: ${p.band} (${p.bandWords}). Dialect: ${p.dialectRules}.`,
     "Rules:",
-    `1. About ${p.coveragePct} of every 100 words must come from KNOWN WORDS (any form of a word counts: conjugations, plurals,`,
-    `   gender). Use at most ${p.maxNew} words that are not in KNOWN WORDS.`,
+    // Never a quota: told how many words must be known ones, a model keeps to it by telling an easier story.
+    "1. The meaning comes first. Every sentence of the message is there and says the same thing: nothing left out, swapped or invented.",
+    `   Then keep it easy: where a KNOWN WORD (in any form: conjugations, plurals, gender) says the same thing, use it. Where none does, use ${wordChoice(p.coveragePct)}. The list is short, so many words will not be on it.`,
     "2. Use a TARGET WORD when it fits naturally. Never force one in.",
     `3. Grammar: use ${p.grammar}. You may use ${p.nextGrammar} once or twice. Nothing harder.`,
-    "4. Short sentences. Keep the meaning; drop nuance before you reach for a hard word. Never invent facts.",
+    "4. Short sentences. Split a long one; do not drop part of it.",
     "5. Keep names, product names and technical terms (commit, branch, bug, API, pull request...) exactly as written.",
     "6. Keep every placeholder such as ⟦3⟧ exactly once and unchanged. They stand for code, paths, links, numbers and ids.",
     "7. Keep the Markdown structure: headings, list items, bold, line breaks.",
@@ -69,6 +68,13 @@ export function systemPrompt(p: Pitch): string {
   ].join("\n");
 }
 
+/** The words to reach for when no known one says it. */
+function wordChoice(coveragePct: number): string {
+  if (coveragePct > 95) return "the plainest everyday Spanish word that is right, and keep every sentence very short";
+  if (coveragePct < 95) return "the word a Spanish speaker would naturally choose, even a less common one";
+  return "the most common Spanish word that is right";
+}
+
 /** The user turn for a rendering. `strict` is the retry after an answer in the wrong form. */
 export function renderPrompt(job: PromptJob, strict: boolean): string {
   const pitch = pitchOf(job);
@@ -79,18 +85,10 @@ export function renderPrompt(job: PromptJob, strict: boolean): string {
   } else if (mode === "summary") {
     parts.push("Write only a short summary in Spanish: 2 to 5 sentences saying what the message says and what it needs from the reader.");
   }
-  if (job.feedback) {
-    const f = job.feedback;
-    if (f.placeholders) {
-      parts.push(
-        "Your last version lost, repeated or changed a placeholder, or added a link or code of its own. Keep every placeholder such as ⟦1⟧ exactly once and exactly as written, and add no links, addresses, HTML or code.",
-      );
-    }
-    if (f.hard.length > 0) {
-      parts.push(
-        `Your last version used too many hard words: ${f.hard.join(", ")}. Only ${f.knownPct}% were known; aim for ${pitch.coveragePct}%. Rewrite it with simpler words from KNOWN WORDS.`,
-      );
-    }
+  if (job.feedback?.placeholders) {
+    parts.push(
+      "Your last version lost, repeated or changed a placeholder, or added a link or code of its own. Keep every placeholder such as ⟦1⟧ exactly once and exactly as written, and add no links, addresses, HTML or code.",
+    );
   }
   parts.push(`<message>\n${job.text}\n</message>`);
   if (strict) parts.push("Answer only in the form asked: <es>the Spanish</es> then <words>…</words>. No other text.");
@@ -291,7 +289,6 @@ function pitchOf(job: PromptJob): Pitch {
     bandWords: job.bandWords ?? "beginner",
     dialectRules: job.dialectRules ?? "Spain Spanish",
     coveragePct: job.coveragePct ?? 95,
-    maxNew: job.maxNew ?? 3,
     grammar: job.grammar ?? "the present tense",
     nextGrammar: job.nextGrammar ?? "the next tense",
     known: job.known ?? [],

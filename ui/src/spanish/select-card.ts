@@ -85,6 +85,9 @@ function rowIdOf(node: Node | null): number | null {
 
 /** Installs the listener; the returned function removes it. */
 export function installSelectionCard(): () => void {
+  // The Spanish text the mouse went down in. A selection outlives a click on a button, in a lesson
+  // over it say, and that click must not open its card again.
+  let pressedIn: Element | null = null;
   const onUp = (e: MouseEvent) => {
     const t = e.target as Element | null;
     if (t?.closest?.('.selection-toolbar, .es-card')) return;
@@ -98,7 +101,7 @@ export function installSelectionCard(): () => void {
     const row = rowIdOf(s.anchorNode);
     // A triple click ends just past the message: it is still a selection of this one.
     const end = range.endOffset === 0 ? null : rowIdOf(range.endContainer);
-    if (!body || row === null || rowIdOf(s.focusNode) === null || (end !== null && end !== row)) return;
+    if (!body || body !== pressedIn || row === null || rowIdOf(s.focusNode) === null || (end !== null && end !== row)) return;
     const { text, runs } = bodyText(body);
     const at = covered(runs, range);
     if (!at) return;
@@ -137,6 +140,7 @@ export function installSelectionCard(): () => void {
   };
   const onDown = (e: MouseEvent) => {
     const t = e.target as Element | null;
+    pressedIn = t?.closest?.('[data-es-body]') ?? null;
     if (t?.closest?.('.es-card, .selection-toolbar')) return;
     closeCard();
   };
