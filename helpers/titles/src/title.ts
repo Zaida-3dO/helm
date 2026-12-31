@@ -18,9 +18,10 @@
 //   claude child as its own sign-in (never for a local job, never on the command line) and the
 //   hand-over name itself never reaches the child.
 // - Thinking is off for the child by default (`MAX_THINKING_TOKENS=0`, also on a local route, where
-//   the budget would otherwise be the chat effort's). These are quick looks: Haiku left to think on
-//   a naming prompt takes 15 to 30 seconds instead of one or two. A judging caller passes
-//   `think: true` and the variable is left as the environment has it.
+//   the budget would otherwise be the chat effort's; there the request body also says
+//   `thinking: disabled`, because a local server in gateway mode reads a missing budget as "think").
+//   These are quick looks: Haiku left to think on a naming prompt takes 15 to 30 seconds instead of
+//   one or two. A judging caller passes `think: true` and both are left as they are.
 // - The child is stopped gently: its input is already closed, so it is given a moment to exit on
 //   its own before it is killed. A claude killed in the middle of refreshing its sign-in can leave
 //   its lock behind.
@@ -259,6 +260,10 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
         : { claudeToken: takeClaudeToken({ ...process.env } as Record<string, string | undefined>) },
     );
     if (!opts.think) env.MAX_THINKING_TOKENS = "0";
+    // In gateway mode Claude Code leaves `thinking` out of the body when the budget is zero, and
+    // a local server then reads "absent" as "think": the job writes thousands of reasoning tokens.
+    // Say it off in the body too, so the two agree.
+    if (!opts.think && launch.local) env.CLAUDE_CODE_EXTRA_BODY = JSON.stringify({ thinking: { type: "disabled" } });
     const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let out = "";
     let done = false;

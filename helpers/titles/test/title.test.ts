@@ -197,7 +197,7 @@ test("a configured model is asked by name, and a local job keeps to the loopback
   fs.writeFileSync(
     script,
     `import fs from "node:fs";
-const wanted = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "HELM_LOCAL_MODEL_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "MAX_THINKING_TOKENS"];
+const wanted = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "HELM_LOCAL_MODEL_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "MAX_THINKING_TOKENS", "CLAUDE_CODE_EXTRA_BODY"];
 fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: Object.fromEntries(wanted.map((k) => [k, process.env[k] ?? null])) }));
 process.stdin.resume();
 process.stdin.on("end", () => {
@@ -229,6 +229,7 @@ process.stdin.on("end", () => {
       delete process.env.MAX_THINKING_TOKENS;
     }
     assert.equal(read().env.MAX_THINKING_TOKENS, want, `think=${think} env=${env}`);
+    assert.equal(read().env.CLAUDE_CODE_EXTRA_BODY, null, "a Claude job never carries a thinking body");
   }
   assert.deepEqual(await makeTitle({ firstRequest: "plan it", command: process.execPath, commandArgs: [script], model: "qwen-turbo" }), { title: "Plan the release" });
   let seen = read();
@@ -256,7 +257,25 @@ process.stdin.on("end", () => {
   assert.equal(seen.env.CLAUDE_CODE_USE_GATEWAY, "1");
   assert.equal(seen.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "8192");
   assert.equal(seen.env.MAX_THINKING_TOKENS, "0", "a local job does not take the chat effort's thinking budget");
+  assert.equal(
+    seen.env.CLAUDE_CODE_EXTRA_BODY,
+    JSON.stringify({ thinking: { type: "disabled" } }),
+    "a local job says thinking off in the body too, or the server reads the missing budget as think",
+  );
   assert.equal(seen.env.HELM_LOCAL_MODEL_KEY, null, "the hand-over name never reaches the child");
+  // A judging caller on a local route asks to think: neither the budget nor the body is touched.
+  process.env.HELM_LOCAL_MODEL_KEY = "sk-fake-bg-key";
+  try {
+    await askClaude(
+      { firstRequest: "", command: process.execPath, commandArgs: [script], model: "small-4k", localBaseUrl: "http://127.0.0.1:19999" },
+      "judge it",
+      { think: true },
+    );
+  } finally {
+    delete process.env.HELM_LOCAL_MODEL_KEY;
+  }
+  assert.equal(read().env.CLAUDE_CODE_EXTRA_BODY, null, "a local job that was asked to think keeps its thinking");
+  assert.equal(read().env.MAX_THINKING_TOKENS, null, "the budget is left as the environment has it");
   assert.equal(seen.env.ANTHROPIC_API_KEY, null);
   assert.equal(seen.env.CLAUDE_CODE_OAUTH_TOKEN, null, "the local route never carries the user's sign-in");
   const s = seen.argv.indexOf("--settings");
