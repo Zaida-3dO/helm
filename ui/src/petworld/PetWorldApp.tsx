@@ -21,8 +21,8 @@ const GRAB_PX = 4;
 /** Poses in which the eyes blink. */
 const AWAKE: Pose[] = ['idle', 'working', 'waiting', 'celebrate'];
 
-type BodyState = 'idle' | 'walk' | 'think' | 'fall' | 'land' | 'held';
-const BODY_STATES: readonly BodyState[] = ['idle', 'walk', 'think', 'fall', 'land', 'held'];
+type BodyState = 'idle' | 'walk' | 'fall' | 'land' | 'held';
+const BODY_STATES: readonly BodyState[] = ['idle', 'walk', 'fall', 'land', 'held'];
 
 export function PetWorldApp({ api, bus }: { api: Api; bus: EventBus }) {
   const brain = useMemo(() => new PetBrain(), []);
@@ -69,7 +69,7 @@ export function PetWorldApp({ api, bus }: { api: Api; bus: EventBus }) {
       }),
     [bus],
   );
-  // The mood steers wandering: no walks while a chat works or waits, none at all with motion off.
+  // The mood steers wandering: a sleeping pet rests, and with motion off none walks at all.
   useEffect(() => {
     void api('petworld_mood', { pose: view.pose, still: !moving }).catch(() => undefined);
   }, [api, view.pose, moving]);
