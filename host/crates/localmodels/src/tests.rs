@@ -3181,14 +3181,74 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
         assert_eq!(r.svc().can_run(id), can, "{id}");
     }
 
-    // Known missing: only against a list the server gave.
-    assert!(r.svc().missing("ollama", "gone"));
-    assert!(!r.svc().missing("ollama", "llama3"));
+    // Known missing: only against a list the server gave. A server that never listed, or that
+    // listed nothing, has not said a model is gone.
+    for (server, model, gone) in [
+        ("ollama", "gone", true),
+        ("ollama", "llama3", false),
+        ("strata", "anything", false),
+        ("nowhere", "x", false),
+    ] {
+        assert_eq!(r.svc().missing(server, model), gone, "{server}/{model}");
+    }
+}
+
+/// A server that answers but names no model has not said what it holds — a Strata lists nothing
+/// until its load is done. The list last seen stands across such an answer and across a restart,
+/// and only a list that lacks a model says it is gone.
+#[test]
+fn a_server_that_names_no_model_does_not_say_a_model_is_gone() {
+    let r = rig();
+    let listed: Arc<Mutex<Vec<String>>> = Arc::default();
+    let say = listed.clone();
+    let s = Fake::start(move |q| {
+        if q.auth != format!("Bearer {KEY}") {
+            return (401, json!({"error": "bad key"}));
+        }
+        match (q.method.as_str(), q.path.as_str()) {
+            ("GET", "/health") => (
+                200,
+                json!({"status": "ok", "loaded": null, "max_context": 262_144}),
+            ),
+            ("GET", "/v1/models") => (
+                200,
+                json!({"data": say
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|id| json!({"id": id}))
+                    .collect::<Vec<_>>()}),
+            ),
+            _ => (404, json!({})),
+        }
+    });
+    r.svc().save(&servers(&s.base, &dead_url())).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+
+    // Never asked yet: nothing is known to be gone.
+    assert!(!r.svc().missing("strata", "qwen-flash"));
+
+    // It lists two, then answers with nothing while its load runs: the list last seen stands.
+    *listed.lock().unwrap() = vec!["qwen-flash".into(), "qwen-small".into()];
+    r.svc().catalogue(true);
+    assert!(!r.svc().missing("strata", "qwen-small"));
+    *listed.lock().unwrap() = vec![];
+    r.svc().catalogue(true);
     assert!(
-        r.svc().missing("strata", "anything"),
-        "Strata gave no list and names no model: nothing is known to be there"
+        !r.svc().missing("strata", "qwen-flash"),
+        "an answer of no models is not a removal"
     );
-    assert!(!r.svc().missing("nowhere", "x"));
+
+    // The list last seen survives a restart: a service built fresh reads it from the disk.
+    let again = r.service();
+    assert!(!again.missing("strata", "qwen-flash"));
+    assert!(!again.missing("strata", "qwen-small"));
+
+    // A list that lacks it is a removal, and the one it names stays.
+    *listed.lock().unwrap() = vec!["qwen-small".into()];
+    r.svc().catalogue(true);
+    assert!(r.svc().missing("strata", "qwen-flash"));
+    assert!(!r.svc().missing("strata", "qwen-small"));
 }
 
 /// What the made-up graphics-card service says next, and the leases it was asked for.

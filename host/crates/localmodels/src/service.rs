@@ -203,6 +203,28 @@ fn able() -> bool {
     true
 }
 
+/// What an answer that says nothing about the models leaves behind: the list last seen stays,
+/// greyed, so the picker still shows them and nothing reads as gone on a server that has not
+/// said. Whether it answered is the caller's; the models are never dropped here.
+fn kept_models(prev: Option<&SeenServer>, reachable: bool, note: Option<String>) -> SeenServer {
+    SeenServer {
+        reachable,
+        checked_at: None,
+        note,
+        models: prev
+            .map(|p| {
+                p.models
+                    .iter()
+                    .map(|m| SeenModel {
+                        loaded: None,
+                        ..m.clone()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
 /// Where `model` is on a server's last-seen list. An Ollama variant (`-helm-<n>k`) counts as its
 /// base model (`variants` also finds the variant's own entry). A llama.cpp server runs one model
 /// per process: when its list holds just that one, it is the chat's model whatever name the chat
@@ -1157,24 +1179,9 @@ impl LocalService {
         prev: Option<SeenServer>,
         may_start: bool,
     ) -> SeenServer {
-        let down = |why: String| SeenServer {
-            reachable: false,
-            checked_at: None,
-            note: Some(why),
-            // The models last seen stay listed, greyed, so the picker still shows them.
-            models: prev
-                .as_ref()
-                .map(|p| {
-                    p.models
-                        .iter()
-                        .map(|m| SeenModel {
-                            loaded: None,
-                            ..m.clone()
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        };
+        let kept =
+            |reachable: bool, note: Option<String>| kept_models(prev.as_ref(), reachable, note);
+        let down = |why: String| kept(false, Some(why));
         let conn = match self.conn_or_say(s) {
             Ok(c) => c,
             Err(e) => return down(e),
@@ -1239,18 +1246,26 @@ impl LocalService {
                     Ok(l) => l,
                     Err(e) => return down(e),
                 };
-                let listed = srv::strata_models(&self.http, &conn)
+                // A Strata answers an empty list until its load is done, and a list it cannot
+                // give at all says the same. Neither is a claim that it holds nothing, so the
+                // models last seen stand rather than being dropped: a model does not read as
+                // gone because the server has not said yet. Only a server that gave no list at
+                // all is told to be given a model name.
+                let asked = srv::strata_models(&self.http, &conn);
+                let silent = asked.is_none();
+                let listed = asked
+                    .filter(|l| !l.is_empty())
                     .or_else(|| s.model.clone().map(|m| vec![srv::Listed::named(m)]));
                 let Some(listed) = listed else {
-                    return SeenServer {
-                        reachable: true,
-                        checked_at: None,
-                        note: Some(format!(
-                            "{} did not list its models. Give it a model name in Settings > Local models.",
-                            s.name
-                        )),
-                        models: Vec::new(),
-                    };
+                    return kept(
+                        true,
+                        silent.then(|| {
+                            format!(
+                                "{} did not list its models. Give it a model name in Settings > Local models.",
+                                s.name
+                            )
+                        }),
+                    );
                 };
                 // A model that does not name its own window takes the server's, which `/health`
                 // reports as `max_context`. Without it the worker would run the chat with no
@@ -1336,18 +1351,20 @@ impl LocalService {
             }
             Err(e) => return down(e.say(&s.name, &s.base_url)),
         };
+        // As with Strata: a list of no models says nothing about what the server holds, so the
+        // models last seen stand rather than being dropped.
         let listed = srv::llama_models(&self.http, conn)
+            .filter(|l| !l.is_empty())
             .or_else(|| llama::expected_model(s).map(|m| vec![srv::Listed::named(m)]));
         let Some(listed) = listed else {
-            return SeenServer {
-                reachable: true,
-                checked_at: None,
-                note: Some(format!(
+            return kept_models(
+                prev,
+                true,
+                Some(format!(
                     "{} did not list its models. Give it a model name in Settings > Local models.",
                     s.name
                 )),
-                models: Vec::new(),
-            };
+            );
         };
         let props = srv::llama_props(&self.http, conn);
         let window = props
@@ -3499,6 +3516,9 @@ impl LocalModels for LocalService {
         })
     }
 
+    /// Whether `model` is known to be gone from `server_id`, and only against a list that server
+    /// gave and lacks it. An empty list says nothing: a Strata that is still loading, or a server
+    /// never asked, has not said the model is gone, and the check before a turn covers that case.
     fn missing(&self, server_id: &str, model: &str) -> bool {
         let Some(s) = self
             .settings()
@@ -3514,11 +3534,6 @@ impl LocalModels for LocalService {
             .get(server_id)
             .map(|l| l.models.iter().map(|m| m.model.clone()).collect())
             .unwrap_or_default();
-        // A Strata loads (and fetches) whatever model a request names, so with no list seen only
-        // the model its settings name counts as there.
-        if s.kind == LocalServerKind::Strata && seen.is_empty() {
-            return s.model.as_deref() != Some(model);
-        }
         routine::missing(s.kind, &seen, model)
     }
 }
