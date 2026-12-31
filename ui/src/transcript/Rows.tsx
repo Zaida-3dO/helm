@@ -353,7 +353,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const telegram = kind === 'telegram' ? row.details?.telegram : undefined;
     if (telegram) {
       return (
-        <div className={`row row-user from-them named${place}`} {...common}>
+        <div className={`row row-user from-them named${place}`} data-tone="second" {...common}>
           <TelegramSentBubble sent={telegram} row={row} ctx={ctx} />
         </div>
       );

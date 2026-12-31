@@ -275,7 +275,7 @@ process.stdin.on("end", () => {
     delete process.env.HELM_LOCAL_MODEL_KEY;
   }
   assert.equal(read().env.CLAUDE_CODE_EXTRA_BODY, null, "a local job that was asked to think keeps its thinking");
-  assert.equal(read().env.MAX_THINKING_TOKENS, null, "the budget is left as the environment has it");
+  assert.equal(read().env.MAX_THINKING_TOKENS, "16384", "the budget is the local route's own");
   assert.equal(seen.env.ANTHROPIC_API_KEY, null);
   assert.equal(seen.env.CLAUDE_CODE_OAUTH_TOKEN, null, "the local route never carries the user's sign-in");
   const s = seen.argv.indexOf("--settings");
