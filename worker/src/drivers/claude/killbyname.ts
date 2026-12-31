@@ -331,10 +331,12 @@ export function commandWords(words: string[]): string[] {
 
 /** The command string a shell is given (`bash -c '…'`, `cmd /c …`), if `words` starts one. */
 function shellString(words: string[]): string | undefined {
-  if (!SHELLS_WITH_C.has(baseName(words[0]))) return undefined;
+  const shell = baseName(words[0]);
+  if (!SHELLS_WITH_C.has(shell)) return undefined;
   const args = words.slice(1);
-  // `-lc`, `-ic`: bash takes its flags together.
-  const k = args.findIndex((a) => /^(-[a-z]*c|\/c|\/k|-c?ommand)$/i.test(a));
+  // `-lc`, `-ic`: bash takes its flags together. PowerShell does not, and its `-Exec` ends in c too.
+  const flag = /^(cmd|powershell|pwsh)$/.test(shell) ? /^(-c|\/c|\/k|-c?ommand)$/i : /^-[a-z]*c$/i;
+  const k = args.findIndex((a) => flag.test(a));
   return k !== -1 && args[k + 1] !== undefined ? args.slice(k + 1).join(" ") : undefined;
 }
 

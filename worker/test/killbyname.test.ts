@@ -15,6 +15,8 @@ const KILLS: [string, boolean][] = [
   ["Stop-Process -Name node -Force", true],
   ["Stop-Process -ProcessName node,chrome", true],
   ['powershell -Command "Stop-Process -Name node"', true],
+  ['powershell -NoProfile -Exec Bypass -Command "Stop-Process -Name node -Force"', true],
+  ['powershell -nop -exec bypass -c "taskkill /F /IM node.exe"', true],
   ["kill -Name claude", true],
   ["Get-Process node | Stop-Process -Force", true],
   ["Get-Process -Name node | Stop-Process", true],
