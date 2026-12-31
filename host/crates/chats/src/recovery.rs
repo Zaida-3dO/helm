@@ -794,7 +794,10 @@ fn go_back(rt: &ChatRuntime, now: i64) {
                 },
             );
             if let Err(e) = back {
+                // Still on the stand-in: the note stays, so the next tick tries again, instead
+                // of the chat keeping the local model with nothing left to say so.
                 log::info!("chat {chat_id}: not moved back to Claude: {}", e.message);
+                continue;
             }
         }
         if let Err(e) = rt.db().write(|tx| {

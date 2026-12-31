@@ -253,7 +253,7 @@ The hub never reads `op` or `args`; it carries the call to the device with that 
 seconds, and returns the answer under the sender's id. Its own errors are `scope` (no `peer` scope),
 `bad_request` (the sender has not announced a device, or `op` is empty or over 64 bytes), `offline`
 (no such device, or it is not up), `timeout` (no answer in 30 s, or the target's line dropped mid
-call: it may or may not have run), `too_large` (a call or an answer over 1 MiB) and `busy` (the
+call: it may or may not have run), `too_large` (a call or an answer over 1 MiB) and `hub_busy` (the
 sender already has 8 calls waiting; the call was not passed on). A `dev_push` for
 a device that is not up is dropped without a word. Frames the hub does not know are ignored, so an
 older Helm is not disturbed. The largest frame the hub takes from a Helm is 4 MiB (it was 2 MiB; a

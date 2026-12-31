@@ -313,6 +313,10 @@ fn summary(s: &Value) -> Value {
         out["nextRunAt"] = json!(ms);
         out["nextRunAtUtc"] = iso(ms);
     }
+    // What it is for, read back: a schedule made with one answers with it, as the tools promise.
+    if !d["description"].is_null() {
+        out["description"] = d["description"].clone();
+    }
     out
 }
 

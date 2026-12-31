@@ -857,7 +857,7 @@ async fn devices_see_each_other_and_calls_pushes_and_refusals_pass_between_them(
         .await;
     }
     let r = next_of(&mut bea, "dev_result").await;
-    assert_eq!((r["id"].as_str(), code(&r).as_str()), (Some("b8"), "busy"));
+    assert_eq!((r["id"].as_str(), code(&r).as_str()), (Some("b8"), "hub_busy"));
     for _ in 0..8 {
         let c = next_of(&mut ann, "dev_call").await;
         let r = json!({ "type": "dev_result", "id": c["id"], "ok": true, "result": null });
