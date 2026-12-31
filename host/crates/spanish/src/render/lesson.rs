@@ -210,6 +210,14 @@ pub fn guide_for(part: &str, sentence: Option<&str>) -> String {
     if topics.is_empty() {
         topics = guide_topics(part, sentence);
     }
+    // A verb picked out of "se le olvidó" is still that construction: the "se" just before it
+    // decides what the lesson says.
+    let before = sentence.and_then(|s| fold(s).split(&fold(part)).next().map(str::to_owned));
+    let led_by_se = before.is_some_and(|b| b.split_whitespace().rev().take(2).any(|w| w == "se"));
+    if led_by_se && !topics.contains(&"se") {
+        topics.insert(0, "se");
+        topics.truncate(3);
+    }
     guide_entries(&topics)
 }
 
@@ -323,23 +331,45 @@ pub fn parse_parts(answer: &Value, selection: &str) -> Option<Vec<EsLessonPart>>
     }
 }
 
-/// A short selection of one clause is its own part, so the model is not asked to split it: a
-/// phrase such as "cuando llegue" reads worse in halves.
-pub fn lone_part(selection: &str) -> Option<EsLessonPart> {
+/// The parts that need no asking: several sentences are a part each, and a short selection of one
+/// clause is its own, since a phrase such as "cuando llegue" reads worse in halves.
+pub fn own_parts(selection: &str) -> Option<Vec<EsLessonPart>> {
     let text = selection.trim();
+    let mut sentences: Vec<&str> = Vec::new();
+    let mut from = 0;
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        let closes = matches!(c, '.' | '!' | '?' | '…')
+            && text[end..].chars().next().is_none_or(char::is_whitespace);
+        if closes || end == text.len() {
+            let one = text[from..end].trim();
+            if !tokenize(one).is_empty() {
+                sentences.push(one);
+            }
+            from = end;
+        }
+    }
+    let part = |text: &str, kind| EsLessonPart {
+        text: text.to_owned(),
+        kind,
+    };
+    if sentences.len() > 1 {
+        return Some(
+            sentences
+                .into_iter()
+                .take(MAX_PARTS)
+                .map(|s| part(s, EsLessonPartKind::Sentence))
+                .collect(),
+        );
+    }
     let words = tokenize(text).len();
-    let one_clause = !text
-        .trim_end_matches(['.', '!', '?', '…'])
-        .contains(['.', '!', '?', ';', ':']);
-    (words > 0 && words <= LONE_PART_WORDS && one_clause && text.chars().count() <= MAX_PART_CHARS)
-        .then(|| EsLessonPart {
-            text: text.to_owned(),
-            kind: if words == 1 {
-                EsLessonPartKind::Word
-            } else {
-                EsLessonPartKind::Unit
-            },
-        })
+    let kind = if words == 1 {
+        EsLessonPartKind::Word
+    } else {
+        EsLessonPartKind::Unit
+    };
+    let short = words > 0 && words <= LONE_PART_WORDS && text.chars().count() <= MAX_PART_CHARS;
+    (short && !text.contains([';', ':'])).then(|| vec![part(text, kind)])
 }
 
 // ---- The blocks ----
@@ -379,37 +409,61 @@ pub fn parse_section(answer: &Value, selection: &str, max_words: usize) -> Secti
     }
 }
 
-/// The meaning keeps the person of the English original: a sentence about "I" is not explained as
-/// being about "you", nor the other way round. An original with both, or neither, says nothing.
+/// The meaning keeps the person of the English original: what the sentence says of "I" is not
+/// said of "you", nor the other way round. Only the sentence's own words count ("I forgot" told as
+/// "you forgot"), so "not a word you say" is left alone, and so is anything quoted.
 pub fn keep_person(check: &mut SectionCheck, english: Option<&str>) {
-    const FIRST: [&str; 6] = ["i", "i'm", "i've", "i'll", "i'd", "my"];
-    const SECOND: [&str; 6] = ["you", "you're", "you've", "you'll", "you'd", "your"];
+    const SWAPS: [(&str, &str); 6] = [
+        ("i", "you"),
+        ("i'm", "you're"),
+        ("i've", "you've"),
+        ("i'll", "you'll"),
+        ("i'd", "you'd"),
+        ("my", "your"),
+    ];
     let Some(english) = english else { return };
-    // Quoted words are the ones being talked about, not the explanation's own voice.
-    let says = |text: &str, any: &[&str]| {
+    // Each word with the one after it, the quoted ones left out.
+    let pairs = |text: &str| -> Vec<(String, String)> {
         let mut quoted = false;
-        text.to_lowercase()
+        let words: Vec<String> = text
+            .to_lowercase()
             .replace('’', "'")
             .split(|c: char| c.is_whitespace() || ",.;:!?()—".contains(c))
-            .any(|w| {
+            .filter(|w| !w.is_empty())
+            .map(|w| {
                 let inside = quoted || w.starts_with(['"', '“']);
                 if w.matches(['"', '“', '”']).count() % 2 == 1 {
                     quoted = !quoted;
                 }
-                !inside && any.contains(&w)
+                if inside {
+                    String::new()
+                } else {
+                    w.to_owned()
+                }
             })
+            .collect();
+        words
+            .windows(2)
+            .map(|w| (w[0].clone(), w[1].clone()))
+            .collect()
     };
-    let first = says(english, &FIRST) || says(english, &["me"]);
-    let second = says(english, &SECOND);
-    let other: &[&str] = match (first, second) {
-        (true, false) => &SECOND,
-        (false, true) => &FIRST,
-        _ => return,
-    };
+    let mut wrong: Vec<(String, String)> = Vec::new();
+    let said = pairs(english);
+    for (who, next) in &said {
+        for (first, second) in SWAPS {
+            for (from, to) in [(first, second), (second, first)] {
+                // The original must not say it of the other person too.
+                let swapped = (to.to_owned(), next.clone());
+                if who == from && !said.contains(&swapped) {
+                    wrong.push(swapped);
+                }
+            }
+        }
+    }
     let before = check.blocks.len();
-    check
-        .blocks
-        .retain(|b| !matches!(b, EsLessonBlock::Meaning { text } if says(text, other)));
+    check.blocks.retain(|b| {
+        !matches!(b, EsLessonBlock::Meaning { text } if pairs(text).iter().any(|p| wrong.contains(p)))
+    });
     if check.blocks.len() < before {
         check.dropped.push(
             "The meaning block swaps \"I\" and \"you\"; keep the person of the sentence."
@@ -443,14 +497,21 @@ pub fn keep_to_text(check: &mut SectionCheck, selection: &str, sentence: Option<
     }
 }
 
-/// Drop blocks from the end (never the meaning) until the section fits its word bound.
+/// Drop blocks until the section fits its word bound: from the end, never the meaning, and the
+/// examples only when nothing else is left to go.
 pub fn trim_too_long(mut blocks: Vec<EsLessonBlock>, max_words: usize) -> Vec<EsLessonBlock> {
     while blocks.len() > 1 {
         let total: usize = blocks.iter().map(EsLessonBlock::words).sum();
         if total <= max_words {
             break;
         }
-        blocks.pop();
+        let spare = blocks.iter().rposition(|b| {
+            !matches!(
+                b,
+                EsLessonBlock::Meaning { .. } | EsLessonBlock::Examples { .. }
+            )
+        });
+        blocks.remove(spare.unwrap_or(blocks.len() - 1));
     }
     blocks
 }

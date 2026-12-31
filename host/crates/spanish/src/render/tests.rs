@@ -1578,7 +1578,8 @@ fn the_lesson_blocks_are_checked_before_they_are_shown() {
         ("You forgot the key.", "I forgot the key.", false),
         ("I forgot the key, not \"you\".", "I forgot the key.", true),
         ("I am to be told.", "You have to tell me.", true),
-        ("My turn to tell.", "You have to tell us.", false),
+        ("I have to tell.", "You have to tell us.", false),
+        ("That is not a word you say.", "I forgot the key.", true),
     ] {
         let one = json!({"blocks": [{"kind": "meaning", "text": meaning}]});
         let mut check = super::lesson::parse_section(&one, "olvidar", 170);
@@ -1601,18 +1602,16 @@ fn the_lesson_blocks_are_checked_before_they_are_shown() {
         assert_eq!(check.blocks.len(), left, "{second}");
     }
 
-    // A short selection of one clause is its own part; a longer or a two-clause one is split.
-    for (selection, lone) in [
-        ("cuando llegue", true),
-        ("Me gustan los perros.", true),
-        ("por el parque para comprar pan", false),
-        ("Ven. Ya está.", false),
+    // Several sentences are a part each and a short clause is its own, without asking; a longer
+    // single sentence is split by the model.
+    for (selection, parts) in [
+        ("cuando llegue", 1),
+        ("Me gustan los perros.", 1),
+        ("por el parque para comprar pan", 0),
+        ("Ven. Ya está lista la comida de hoy.", 2),
     ] {
-        assert_eq!(
-            super::lesson::lone_part(selection).is_some(),
-            lone,
-            "{selection}"
-        );
+        let got = super::lesson::own_parts(selection).map_or(0, |p| p.len());
+        assert_eq!(got, parts, "{selection}");
     }
 
     // A bad section: a block nobody wrote, a table form outside the word list, and examples that

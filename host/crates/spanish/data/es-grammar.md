@@ -12,6 +12,8 @@ it is what a lesson says when it explains.
 - In "se me ha olvidado" the thing forgotten is the subject and "me" says it slipped from me: the
   verb agrees with the thing, not the person ("se me olvidó la llave", "se me olvidaron las
   llaves"). It is one unit with the verb; never translate "se" word for word.
+- Explain that construction as "the key slipped my mind". Never say the thing "forgot itself", and
+  never that the person did the forgetting on purpose.
 - Pronominal verbs carry the pronoun as part of their meaning: "darse cuenta (de)" = to realize,
   "llamarse" = to be called, "acordarse (de)" = to remember, "levantarse" = to get up.
 - "se" can also be impersonal ("se habla aquí" = people speak here) or passive ("se venden casas").

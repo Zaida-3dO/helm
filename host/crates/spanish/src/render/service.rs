@@ -2209,8 +2209,8 @@ impl Renderer {
             // 1. The parts (chips): a quick call without thinking, unless they are already there.
             let parts = if !job.again && !stored.parts.is_empty() {
                 stored.parts.clone()
-            } else if let Some(part) = lesson::lone_part(&job.selection) {
-                vec![part]
+            } else if let Some(parts) = lesson::own_parts(&job.selection) {
+                parts
             } else {
                 let mut v = json!({ "task": "lesson_parts", "text": job.selection });
                 if let Some(s) = &job.sentence {
@@ -2326,6 +2326,8 @@ impl Renderer {
         }
         let mut feedback: Option<Value> = None;
         let mut last: Option<(EsRenderState, String)> = None;
+        // A good meaning from the first answer, should the retry come without one.
+        let mut meaning = None;
         for round in 0..2 {
             let mut v = json!({
                 "task": "lesson_section",
@@ -2367,7 +2369,16 @@ impl Renderer {
             }
             if round == 1 {
                 // The one retry is spent: drop the bad blocks and show what is left.
-                let blocks = lesson::trim_too_long(check.blocks, limit);
+                let mut blocks = check.blocks;
+                let explains = |b: &super::types::EsLessonBlock| {
+                    matches!(b, super::types::EsLessonBlock::Meaning { .. })
+                };
+                if !blocks.iter().any(explains) {
+                    if let Some(m) = meaning.take() {
+                        blocks.insert(0, m);
+                    }
+                }
+                let blocks = lesson::trim_too_long(blocks, limit);
                 if blocks.is_empty() {
                     return Err((
                         EsRenderState::Failed,
@@ -2379,6 +2390,11 @@ impl Renderer {
                     blocks,
                 });
             }
+            meaning = check
+                .blocks
+                .iter()
+                .find(|b| matches!(b, super::types::EsLessonBlock::Meaning { .. }))
+                .cloned();
             let mut f = json!({});
             if !check.dropped.is_empty() {
                 f["dropped"] = json!(check.dropped);
