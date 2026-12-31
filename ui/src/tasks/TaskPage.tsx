@@ -59,9 +59,18 @@ function useLinkedChats(itemId: string): ChatRecord[] | null {
       if (live) setChats(got.flatMap((r) => (r.status === 'fulfilled' ? [r.value.chat] : [])));
     };
     void read();
-    const off = bus.on('item_links', () => void read());
-    // A link changed on another PC.
-    const offFar = bus.on('devices_item_links', () => void read());
+    const off = bus.on('item_links', (ev) => {
+      const ids = ev.itemIds;
+      if (Array.isArray(ids) && !ids.includes(itemId)) return;
+      void read();
+    });
+    // A link changed on another PC: only when the change was about this item. An older Helm
+    // names no items, and the page reads as it always did.
+    const offFar = bus.on('devices_item_links', (ev) => {
+      const ids = ev.itemIds;
+      if (Array.isArray(ids) && !ids.includes(itemId)) return;
+      void read();
+    });
     return () => {
       live = false;
       off();

@@ -54,7 +54,9 @@ pub mod code {
     /// The hub's: the frame was over the size limit.
     pub const TOO_LARGE: &str = "too_large";
     /// The hub's: this line already has as many calls waiting as it may. Nothing was sent on.
-    pub const BUSY: &str = "busy";
+    /// Its own code: a device's own "busy" — a chat mid-turn — is a different thing, and a call
+    /// that reached a device is never made again as though the hub had not passed it on.
+    pub const HUB_BUSY: &str = "hub_busy";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

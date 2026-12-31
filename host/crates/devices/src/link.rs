@@ -99,8 +99,8 @@ impl Rpc {
                 };
                 let found = lock(&rpc.pending).remove(&id);
                 if let Some(mut p) = found {
-                    // A busy answer is not the call's own: it is made again, and marked then.
-                    if !matches!(&r, Err(e) if e.code == code::BUSY) {
+                    // A hub-busy answer is not the call's own: it is made again, and marked then.
+                    if !matches!(&r, Err(e) if e.code == code::HUB_BUSY) {
                         if let Some(arrived) = p.arrival.take() {
                             arrived();
                         }
@@ -170,7 +170,7 @@ impl Rpc {
             let (r, unmarked) = self.ask(to, op, args.clone(), act, arrival).await;
             match r {
                 // The hub refused it before sending it on, so asking again does nothing twice.
-                Err(e) if e.code == code::BUSY && pause <= BUSY_LAST_PAUSE => {
+                Err(e) if e.code == code::HUB_BUSY && pause <= BUSY_LAST_PAUSE => {
                     arrival = unmarked;
                     tokio::time::sleep(pause).await;
                     pause *= 2;
@@ -311,7 +311,7 @@ const MAX_DEV_CALLS: usize = 8;
 
 /// An in-process stand-in for the hub: it knows the devices that connect to it, tells the ones
 /// allowed to use the household who is there, routes requests and their results by device id, and
-/// gives the same errors the hub gives (`offline`, `timeout`, `scope`, `too_large`, `busy`).
+/// gives the same errors the hub gives (`offline`, `timeout`, `scope`, `too_large`, `hub_busy`).
 #[derive(Clone, Default)]
 pub struct MemRouter(Arc<Mutex<State>>);
 
@@ -477,7 +477,7 @@ impl MemRouter {
                     machine_person_id: own,
                 };
                 if st.calls.values().filter(|(asker, _)| asker == from).count() >= MAX_DEV_CALLS {
-                    st.fail(from, &id, code::BUSY, "Too many calls are waiting.");
+                    st.fail(from, &id, code::HUB_BUSY, "Too many calls are waiting.");
                     return true;
                 }
                 let hub_id = format!("hub-{}", st.next);
@@ -603,5 +603,114 @@ impl DeviceLink for MemLink {
 
     fn people(&self) -> Vec<String> {
         lock(&self.people).clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A line that keeps what was sent up and lets the test bring frames down.
+    struct Stub {
+        sent: Mutex<Vec<Frame>>,
+        cb: Mutex<Option<FrameCb>>,
+    }
+
+    impl DeviceLink for Stub {
+        fn send(&self, frame: Frame) -> bool {
+            self.sent.lock().unwrap().push(frame);
+            true
+        }
+        fn subscribe(&self, cb: FrameCb) {
+            *self.cb.lock().unwrap() = Some(cb);
+        }
+        fn up(&self) -> bool {
+            true
+        }
+        fn person_id(&self) -> Option<String> {
+            Some("me".into())
+        }
+    }
+
+    impl Stub {
+        fn say(&self, frame: Frame) {
+            if let Some(cb) = self.cb.lock().unwrap().as_ref() {
+                cb(frame);
+            }
+        }
+        fn ids(&self) -> Vec<String> {
+            self.sent
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|f| match f {
+                    Frame::Dev { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    async fn sent(stub: &Stub, n: usize) {
+        for _ in 0..300 {
+            if stub.ids().len() >= n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the line never sent {n} calls");
+    }
+
+    /// A "busy" the device itself answers — a chat mid-turn — comes back at once and is never
+    /// made again: only the hub's own refusal, which nothing was sent on for, is made again.
+    #[tokio::test]
+    async fn a_device_s_own_busy_is_answered_once_and_not_made_again() {
+        let stub = Arc::new(Stub {
+            sent: Mutex::new(Vec::new()),
+            cb: Mutex::new(None),
+        });
+        let rpc = Rpc::new(stub.clone());
+        let caller = {
+            let rpc = rpc.clone();
+            tokio::spawn(async move { rpc.call("desk", "hello", json!({})).await })
+        };
+        sent(&stub, 1).await;
+        let id = stub.ids()[0].clone();
+        stub.say(Frame::result(
+            &id,
+            Err(WireError::new("busy", "The chat is busy.")),
+        ));
+        let e = caller.await.unwrap().unwrap_err();
+        assert_eq!(e.code, "busy");
+        assert_eq!(stub.ids().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_hub_s_busy_is_made_again_and_the_call_then_goes_through() {
+        let stub = Arc::new(Stub {
+            sent: Mutex::new(Vec::new()),
+            cb: Mutex::new(None),
+        });
+        let rpc = Rpc::new(stub.clone());
+        let caller = {
+            let rpc = rpc.clone();
+            tokio::spawn(async move { rpc.call("desk", "hello", json!({})).await })
+        };
+        sent(&stub, 1).await;
+        let id = stub.ids()[0].clone();
+        stub.say(Frame::result(
+            &id,
+            Err(WireError::new(
+                code::HUB_BUSY,
+                "Too many calls are waiting.",
+            )),
+        ));
+        sent(&stub, 2).await;
+        let id = stub.ids()[1].clone();
+        stub.say(Frame::result(&id, Ok(json!({ "ok": true }))));
+        let v = caller.await.unwrap().unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(stub.ids().len(), 2);
     }
 }

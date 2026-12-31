@@ -852,10 +852,17 @@ impl Inner {
             "chat_removed" => lock(&self.subs).chat_removed(&chat_id),
             // A flag, a wait or a card changed here, or the profiles did: a PC showing these
             // chats reads them again.
-            "attention" => lock(&self.subs).list_news("attention"),
-            // A board item's chats changed: a PC showing them reads the links again.
-            "item_links" => lock(&self.subs).list_news("item_links"),
-            "profiles_changed" => lock(&self.subs).list_news("hello"),
+            "attention" => lock(&self.subs).list_news("attention", json!({})),
+            // A board item's chats changed: a PC showing them reads the links again. The items
+            // ride along, so a page holding another item does not read at all.
+            "item_links" => lock(&self.subs).list_news(
+                "item_links",
+                match ev.fields.get("itemIds") {
+                    Some(ids) if !ids.is_null() => json!({ "itemIds": ids.clone() }),
+                    _ => json!({}),
+                },
+            ),
+            "profiles_changed" => lock(&self.subs).list_news("hello", json!({})),
             // A roll over (or a chat opening another) moves whoever is looking at the old one.
             // Without the chat it came from, it is this PC's own notification and stays here.
             "shell_open_chat" => match ev.fields.get("ifViewing").and_then(Value::as_str) {

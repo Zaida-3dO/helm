@@ -158,8 +158,15 @@ impl Subs {
     }
 
     /// Something beside the chat records changed: every list subscription hears which.
-    pub fn list_news(&mut self, kind: &str) -> Vec<Out> {
-        let event = json!({ "kind": kind });
+    pub fn list_news(&mut self, kind: &str, extra: Value) -> Vec<Out> {
+        // Whatever `extra` names rides along, so a listener can tell whether the news concerns
+        // it: the items a link change was about, and not every change's.
+        let mut event = json!({ "kind": kind });
+        if let Value::Object(map) = extra {
+            for (k, v) in map {
+                event[k] = v;
+            }
+        }
         let mut out = Vec::new();
         for (uid, w) in &mut self.watchers {
             if let Some(s) = &mut w.chats {

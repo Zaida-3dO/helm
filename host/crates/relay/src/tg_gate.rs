@@ -901,7 +901,7 @@ fn send_plain(
             said.push(p.text.trim());
         }
     }
-    let text = joined(said);
+    let text = joined(said.iter().copied());
     let last = db
         .snapshot(|tx| tg_sent::just_sent(tx, &ch.profile_id, now - APPEND_MS, now))
         .ok()
@@ -916,7 +916,7 @@ fn send_plain(
         };
         if on_line(l.tg_message(&ch.person, edit)).is_ok() {
             let wrote = db.write(|tx| {
-                tg_sent::record_edit(tx, &ch.profile_id, number, &whole, now)?;
+                tg_sent::record_joined_edit(tx, &ch.profile_id, number, &whole, &said, now)?;
                 for p in &going {
                     mark_sent(tx, p.row, &p.text, p.reason.as_deref(), now)?;
                 }
@@ -961,7 +961,16 @@ fn send_plain(
             mark_sent(tx, p.row, &p.text, p.reason.as_deref(), now)?;
         }
         let kind = SentKind::Message;
-        tg_sent::record_sent(tx, &ch.profile_id, put.number, kind, &text, false, now)
+        tg_sent::record_joined(
+            tx,
+            &ch.profile_id,
+            put.number,
+            kind,
+            &text,
+            &said,
+            false,
+            now,
+        )
     });
     if wrote.is_err() {
         // The phone has it; the ledger still shows it open and the fallback may send it again.
@@ -1556,7 +1565,9 @@ fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
             tg_ledger::decide(tx, &row.id, State::Fallback, Some(&text), None, None, now)?;
         }
         let kind = SentKind::Message;
-        tg_sent::record_sent(tx, &ch.profile_id, None, kind, &text, false, now)
+        // The words inside the joined text, so a later send of one of them reads as the repeat.
+        let parts: Vec<&str> = going.iter().map(|r| r.text.trim()).collect();
+        tg_sent::record_joined(tx, &ch.profile_id, None, kind, &text, &parts, false, now)
     });
     if let Err(e) = wrote {
         log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
@@ -2056,12 +2067,16 @@ fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
             for r in &open {
                 tg_ledger::decide(tx, &r.id, State::Fallback, Some(&text), None, None, now)?;
             }
-            tg_sent::record_sent(
+            // The words inside the joined text, so a later send of one of them reads as the
+            // repeat it is.
+            let parts: Vec<&str> = open.iter().map(|r| r.text.trim()).collect();
+            tg_sent::record_joined(
                 tx,
                 &ch.profile_id,
                 None,
                 SentKind::Message,
                 &text,
+                &parts,
                 false,
                 now,
             )
@@ -2870,6 +2885,7 @@ mod tests {
             replied_at: replied.then_some(1),
             urgent: false,
             unpinned: false,
+            parts: vec![],
         };
         let on_phone = [
             OnPhone {

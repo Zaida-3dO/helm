@@ -40,7 +40,8 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              edited_at INTEGER,
              replied_at INTEGER,
              urgent INTEGER NOT NULL DEFAULT 0,
-             unpinned INTEGER NOT NULL DEFAULT 0
+             unpinned INTEGER NOT NULL DEFAULT 0,
+             parts TEXT
          );
          CREATE INDEX IF NOT EXISTS tg_sent_by_person ON tg_sent(profile_id, sent_at);
          CREATE TABLE IF NOT EXISTS tg_standing (
@@ -52,14 +53,23 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              PRIMARY KEY (profile_id, key)
          );",
     )?;
-    // A table made before pins were tracked gets the column too.
-    let has: bool = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('tg_sent') WHERE name = 'unpinned'",
-        [],
-        |r| r.get::<_, i64>(0).map(|n| n > 0),
-    )?;
-    if !has {
-        tx.execute_batch("ALTER TABLE tg_sent ADD COLUMN unpinned INTEGER NOT NULL DEFAULT 0")?;
+    // A table made before pins, or before the words of a joined message were kept, gets those
+    // columns too.
+    for (column, add) in [
+        (
+            "unpinned",
+            "ALTER TABLE tg_sent ADD COLUMN unpinned INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("parts", "ALTER TABLE tg_sent ADD COLUMN parts TEXT"),
+    ] {
+        let has: bool = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tg_sent') WHERE name = ?1",
+            [column],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !has {
+            tx.execute_batch(add)?;
+        }
     }
     Ok(())
 }
@@ -106,10 +116,13 @@ pub(crate) struct SentMessage {
     pub urgent: bool,
     /// A standing message that went up but could not be pinned yet; the next refresh pins it.
     pub unpinned: bool,
+    /// The words a joined message was made of, for the repeat check; empty when the message
+    /// went as one text, or was edited whole since into something else.
+    pub parts: Vec<String>,
 }
 
 const COLUMNS: &str =
-    "id, message_id, kind, text, sent_at, edited_at, replied_at, urgent, unpinned";
+    "id, message_id, kind, text, sent_at, edited_at, replied_at, urgent, unpinned, parts";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentMessage> {
     let kind: String = r.get(2)?;
@@ -129,6 +142,10 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentMessage> {
         replied_at: r.get(6)?,
         urgent: r.get::<_, i64>(7)? != 0,
         unpinned: r.get::<_, i64>(8)? != 0,
+        parts: r
+            .get::<_, Option<String>>(9)?
+            .and_then(|p| serde_json::from_str::<Vec<String>>(&p).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -157,7 +174,40 @@ pub(crate) fn record_sent(
     Ok(())
 }
 
-/// Note that a message on the phone now reads `text`. `false` when no such message is noted.
+/// Note a message that reached the phone as several words joined into one: `parts` are the
+/// words inside it, so a later send of any one of them reads as the repeat it is, even though
+/// the phone only ever showed the joined text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_joined(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    message_id: Option<i64>,
+    kind: SentKind,
+    text: &str,
+    parts: &[&str],
+    urgent: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let parts = serde_json::to_string(parts).unwrap_or_else(|_| "[]".to_owned());
+    tx.execute(
+        "INSERT INTO tg_sent (profile_id, message_id, kind, text, sent_at, urgent, parts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            profile_id,
+            message_id,
+            kind.as_str(),
+            text,
+            now,
+            urgent as i64,
+            parts
+        ],
+    )?;
+    Ok(())
+}
+
+/// Note that a message on the phone now reads `text`. The words it was made of go with the old
+/// text: the phone no longer shows them, so they are no longer repeats of it. `false` when no
+/// such message is noted.
 pub(crate) fn record_edit(
     tx: &Transaction<'_>,
     profile_id: &str,
@@ -166,8 +216,40 @@ pub(crate) fn record_edit(
     now: i64,
 ) -> rusqlite::Result<bool> {
     Ok(tx.execute(
-        "UPDATE tg_sent SET text = ?3, edited_at = ?4 WHERE profile_id = ?1 AND message_id = ?2",
+        "UPDATE tg_sent SET text = ?3, edited_at = ?4, parts = NULL WHERE profile_id = ?1 AND message_id = ?2",
         params![profile_id, message_id, text, now],
+    )? > 0)
+}
+
+/// Note that a joined message on the phone grew: it now reads `text`, and the words it was made
+/// of grow by `added`, so each of them still reads as the repeat it is. `false` when no such
+/// message is noted.
+pub(crate) fn record_joined_edit(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    message_id: i64,
+    text: &str,
+    added: &[&str],
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let was: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT text, parts FROM tg_sent WHERE profile_id = ?1 AND message_id = ?2",
+            params![profile_id, message_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((was_text, was_parts)) = was else {
+        return Ok(false);
+    };
+    let mut parts: Vec<String> = was_parts
+        .and_then(|p| serde_json::from_str::<Vec<String>>(&p).ok())
+        .unwrap_or_else(|| vec![was_text]);
+    parts.extend(added.iter().map(|s| (*s).to_owned()));
+    let parts = serde_json::to_string(&parts).unwrap_or_else(|_| "[]".to_owned());
+    Ok(tx.execute(
+        "UPDATE tg_sent SET text = ?3, edited_at = ?4, parts = ?5 WHERE profile_id = ?1 AND message_id = ?2",
+        params![profile_id, message_id, text, now, parts],
     )? > 0)
 }
 
@@ -309,7 +391,9 @@ pub(crate) fn same_text(
     let rows = stmt.query_map(params![profile_id, now - REPEAT_WINDOW_MS], map_row)?;
     for r in rows {
         let r = r?;
-        if normalised(&r.text) == want {
+        // The words inside a joined message count too: the phone only ever showed the joined
+        // text, but one of its words sent again is the repeat it is.
+        if normalised(&r.text) == want || r.parts.iter().any(|p| normalised(p) == want) {
             return Ok(Some(r));
         }
     }
@@ -817,6 +901,7 @@ mod tests {
             replied_at: None,
             urgent: false,
             unpinned: false,
+            parts: vec![],
         };
         let now = 10 * STANDING_DELETE_MS;
         let fresh = now - 3_600_000;
@@ -913,5 +998,59 @@ mod tests {
             1,
             "the ordinary message stays"
         );
+    }
+
+    #[test]
+    fn a_joined_message_keeps_the_words_inside_it_for_the_repeat_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        reg.initializer("relay-tg-sent", init);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        let t0 = 100 * H;
+        let found = |text: &str, at: i64| {
+            db.snapshot(|tx| same_text(tx, "p", text, at))
+                .unwrap()
+                .and_then(|m| m.message_id)
+        };
+        db.write(|tx| {
+            record_joined(
+                tx,
+                "p",
+                Some(40),
+                SentKind::Message,
+                "The tea is ready.\n\nThe post came.",
+                &["The tea is ready.", "The post came."],
+                false,
+                t0,
+            )
+        })
+        .unwrap();
+        // The phone only ever showed the joined text, but one of its words sent again is the
+        // repeat it is.
+        assert_eq!(found("The tea is ready.", t0 + H), Some(40));
+        assert_eq!(found("The post came.", t0 + H), Some(40));
+        assert_eq!(
+            found("The tea is ready.\n\nThe post came.", t0 + H),
+            Some(40),
+            "the whole is a repeat too"
+        );
+        // Growing the message keeps every word inside it.
+        db.write(|tx| {
+            record_joined_edit(
+                tx,
+                "p",
+                40,
+                "The tea is ready.\n\nThe post came.\n\nThe milk is bought.",
+                &["The milk is bought."],
+                t0 + H,
+            )
+        })
+        .unwrap();
+        assert_eq!(found("The milk is bought.", t0 + 2 * H), Some(40));
+        // An edit of the whole takes the old words away with it: the phone no longer shows them.
+        db.write(|tx| record_edit(tx, "p", 40, "Everything is done.", t0 + 2 * H))
+            .unwrap();
+        assert_eq!(found("The tea is ready.", t0 + 3 * H), None);
+        assert_eq!(found("Everything is done.", t0 + 3 * H), Some(40));
     }
 }

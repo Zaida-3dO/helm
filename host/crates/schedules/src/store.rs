@@ -167,7 +167,8 @@ pub fn submission_id(schedule_id: &str, scheduled_at: i64) -> String {
 /// The refusal text for a title or message that cannot be saved, or `None`.
 pub fn check_text(kind: ScheduleKind, title: &str, message: &str) -> Option<String> {
     let t = title.trim();
-    if t.is_empty() || t.len() > MAX_TITLE || t.chars().any(char::is_control) {
+    // Characters, not bytes: an accented name is not shorter than its letters.
+    if t.is_empty() || t.chars().count() > MAX_TITLE || t.chars().any(char::is_control) {
         return Some("The name must be 1 to 160 characters with no control characters.".into());
     }
     let empty = message.trim().is_empty();
@@ -187,7 +188,8 @@ pub fn check_text(kind: ScheduleKind, title: &str, message: &str) -> Option<Stri
 /// schedule saved before the field keeps working without it, and an update may take one away.
 pub fn check_description(description: Option<&str>) -> Option<String> {
     let d = description.map(str::trim).filter(|d| !d.is_empty())?;
-    if d.len() > MAX_DESCRIPTION || d.chars().any(char::is_control) {
+    // Characters, not bytes: an accented description is not shorter than its letters.
+    if d.chars().count() > MAX_DESCRIPTION || d.chars().any(char::is_control) {
         return Some(
             "The description must be 1 to 200 characters with no control characters.".into(),
         );

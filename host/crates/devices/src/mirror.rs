@@ -1174,7 +1174,15 @@ impl Inner {
                         }
                     }
                     "attention" => self.emit(AppEvent::new("devices_attention")),
-                    "item_links" => self.emit(AppEvent::new("devices_item_links")),
+                    "item_links" => {
+                        // The items the change was about, when the other Helm named them: a page
+                        // holding another item then knows it need not read.
+                        let mut ev = AppEvent::new("devices_item_links");
+                        if let Some(ids) = p.event.get("itemIds").filter(|v| !v.is_null()) {
+                            ev = ev.with("itemIds", ids.clone());
+                        }
+                        self.emit(ev);
+                    }
                     "hello" => {
                         let i = self.clone();
                         let device = device.to_owned();
