@@ -25,6 +25,7 @@ const rendering = (over: Partial<EsRendering> = {}): EsRendering => ({
   messageId: 1,
   state: 'ready',
   reason: null,
+  askable: false,
   mode: 'full',
   spanish: 'Hola.',
   words: [],
@@ -174,6 +175,7 @@ test('what a row shows and what its menu offers, by state', () => {
     { name: 'on and no model', state: active(), r: rendering({ state: 'waiting', spanish: null, reason: 'No local model is reachable.' }), flags: NO_FLAGS, spanish: false, menu: ['translate-again'] },
     { name: 'on and failed', state: active(), r: rendering({ state: 'failed', spanish: null }), flags: NO_FLAGS, spanish: false, menu: ['translate-again'] },
     { name: 'on, not a message the layer renders', state: active(), r: rendering({ state: 'off', spanish: null }), flags: NO_FLAGS, spanish: false, menu: [] },
+    { name: 'on, arrived while the view was off', state: active(), r: rendering({ state: 'off', spanish: null, askable: true }), flags: NO_FLAGS, spanish: false, menu: ['show-spanish'] },
     { name: 'a chat on another computer', state: active({ active: false, reason: 'remote' }), r: undefined, flags: NO_FLAGS, spanish: false, menu: [] },
     { name: 'state not read yet', state: undefined, r: undefined, flags: NO_FLAGS, spanish: false, menu: [] },
   ];
@@ -219,9 +221,8 @@ test('small rules: the next 04:00, clock text, the hover card lines, the selecti
   assert.equal(nextFourAm(evening), new Date(2026, 11, 8, 4, 0).getTime());
   assert.equal(nextFourAm(small), new Date(2026, 11, 8, 4, 0).getTime(), 'a late night still counts as the same evening');
   assert.equal(clockText(new Date(2026, 11, 8, 4, 5).getTime()), '04:05');
-  assert.deepEqual(wordLines({ gloss: 'juice', strength: 33.6, variant: 'jugo' }), ['juice · strength 34 · Latin America: jugo']);
-  assert.deepEqual(wordLines({ gloss: 'juice', strength: 10, variant: 'zumo' }, 'Spain'), ['juice · strength 10 · Spain: zumo']);
-  assert.deepEqual(wordLines({ gloss: null, strength: 10, variant: null }), ['Select it to translate']);
+  assert.deepEqual(wordLines({ gloss: 'juice' }), ['juice'], 'the meaning and nothing else');
+  assert.deepEqual(wordLines({ gloss: null }), ['Select it to translate']);
   const rows: [string, boolean, object][] = [
     ['the sky is blue', false, { ok: true, to: 'es', text: 'the sky is blue' }],
     ['el cielo\n  es azul', true, { ok: true, to: 'en', text: 'el cielo es azul' }],
@@ -287,7 +288,8 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   assert.equal(store.rendering(1)?.spanish, 'Hola 1.');
   // The host says row 2 has its answer: it is asked again, and the old answer is replaced.
   store.bus.dispatch({ kind: 'spanish', what: 'rendering', chatId: 'c1', ids: [2] });
-  assert.equal(timers.length, 1);
+  assert.equal(timers.length, 2, 'the batch, and the poll that guards a missed event while it is pending');
+  timers.shift()!(); // the poll asks row 2 again; the ask joins the batch below
   timers.shift()!();
   await settle();
   assert.equal(store.rendering(2)?.state, 'ready');

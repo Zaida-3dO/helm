@@ -41,7 +41,8 @@ export type RowMenuId = 'show-original' | 'show-spanish' | 'translate-again' | '
 export function rowMenuIds(state: EsActive | undefined, r: EsRendering | undefined, flags: RowFlags): RowMenuId[] {
   if (!state || state.reason === 'remote') return [];
   // Asked for and refused: not a message the layer puts into Spanish (code only, a note, a page).
-  if (r?.state === 'off' && wantsRendering(state, flags)) return [];
+  // One that merely arrived while the view was off is still worth asking for by hand.
+  if (r?.state === 'off' && wantsRendering(state, flags)) return r.askable ? ['show-spanish'] : [];
   if (showsSpanish(state, r, flags)) {
     return ['show-original', 'translate-again', 'copy-spanish', ...(r?.mode === 'summary' ? (['translate-all'] as const) : [])];
   }
@@ -103,16 +104,10 @@ export function chipModel(settings: EsSettings | null, state: EsActive | undefin
   return { visible: true, on: state.active, tooltip: why[state.reason], pausedToday };
 }
 
-/** The lines the hover card shows for a marked word. */
-export function wordLines(w: Pick<EsWord, 'gloss' | 'strength' | 'variant'>, dialectLabel = 'Latin America'): string[] {
-  const parts: string[] = [];
-  if (w.gloss) {
-    parts.push(w.gloss);
-    parts.push(`strength ${Math.round(w.strength)}`);
-    if (w.variant) parts.push(`${dialectLabel}: ${w.variant}`);
-    return [parts.join(' · ')];
-  }
-  return ['Select it to translate'];
+/** The lines the hover card shows for a marked word: its meaning and nothing else. The strength
+ * lives on the Progress page, and the other dialect's word is not shown. */
+export function wordLines(w: Pick<EsWord, 'gloss'>): string[] {
+  return w.gloss ? [w.gloss] : ['Select it to translate'];
 }
 
 /** The hover card for a word of the reader's own Spanish that was put right. */

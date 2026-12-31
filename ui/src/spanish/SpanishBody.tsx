@@ -81,7 +81,6 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
   const [wrote, setWrote] = useState(false);
   const { words, fixes } = r;
   const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes), [words, fixes]);
-  const dialectLabel = store.settings()?.dialect === 'es-419' ? 'Spain' : 'Latin America';
 
   // A view that counts: on screen in Spanish.
   useEffect(() => (root.current ? observeRow(root.current, store.views, row.chatId, row.id) : undefined), [store, row.chatId, row.id]);
@@ -106,7 +105,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     const w = words.find((x) => x.key === el.dataset.key);
     const lemma = w?.lemma ?? el.dataset.lemma ?? '';
     if (lemma) store.views.hover(row.chatId, row.id, lemma);
-    setCard({ rect, kind: 'word', lines: w ? wordLines(w, dialectLabel) : wordLines({ gloss: null, strength: 0, variant: null }) });
+    setCard({ rect, kind: 'word', lines: w ? wordLines(w) : wordLines({ gloss: null }) });
   };
   const markOf = (e: { target: EventTarget | null }): HTMLElement | null => {
     const el = (e.target as Element | null)?.closest?.('.es-w, .es-fix') as HTMLElement | null;

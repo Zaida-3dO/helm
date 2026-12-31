@@ -765,20 +765,13 @@ pub(crate) fn analyse_text(
         let s = cells.get(&lemma).map_or(0.0, |c| c.current(now));
         let weak = is_counted && s < KNOWN;
         let new = is_counted && s < NEW_BELOW;
-        let mut gloss = hint
+        let gloss = hint
             .and_then(|g| g.gloss.clone())
             .filter(|g| !g.trim().is_empty())
             .or_else(|| lex.gloss(&lemma));
-        let mut variant = None;
-        if let Some((other, dialect)) = lex.variant(&lemma) {
-            variant = Some(other.to_owned());
-            let twin_known = cells.get(other).is_some_and(|c| c.current(now) >= KNOWN);
-            if weak && twin_known {
-                if let Some(g) = &gloss {
-                    gloss = Some(format!("{g} ({}: {other})", dialect.other_label()));
-                }
-            }
-        }
+        // The other dialect's word stays a fact of the row (the Progress page reads it), but it is
+        // never added to the gloss: the hover card shows one meaning, the reader's dialect's.
+        let variant = lex.variant(&lemma).map(|(other, _)| other.to_owned());
         if is_counted {
             counted += 1;
             if s >= KNOWN {

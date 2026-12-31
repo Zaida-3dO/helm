@@ -10,7 +10,7 @@ use crate::learner::types::{
 };
 use crate::learner::{load_cell, Learner};
 use crate::lexicon::{fold, tokenize, Lexicon};
-use crate::settings::{effective, off_today_until, parse_strict, save, FixedZone};
+use crate::settings::{arrived_active, effective, off_today_until, parse_strict, save, FixedZone};
 use helm_core::db::{Database, MigrationRegistry};
 use std::sync::Arc;
 
@@ -777,4 +777,144 @@ fn import_pitch_and_rotation() {
     assert!(candidates(dir.path(), "../person-1").is_empty());
     assert!(candidates(dir.path(), "someone-else").is_empty());
     assert_eq!(EsChatMode::parse("on"), Some(EsChatMode::On));
+}
+
+#[test]
+fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
+    let (_dir, db) = test_db();
+    let this: String = db
+        .snapshot(|tx| tx.query_row("SELECT uid FROM device_self LIMIT 1", [], |r| r.get(0)))
+        .unwrap();
+    db.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO projects (id, name, created_at) VALUES ('p', 'P', 0);
+             INSERT INTO chats (id, project_id, created_at, updated_at, host_device_id) VALUES
+               ('c1', 'p', 0, 0, '{this}'), ('c-on', 'p', 0, 0, '{this}'),
+               ('c-off', 'p', 0, 0, '{this}'), ('c-remote', 'p', 0, 0, 'another-device');"
+        ))
+    })
+    .unwrap();
+    let zone = FixedZone(0);
+    let hour = |h: i64| D + h * 3_600_000;
+    fn hist(tx: &rusqlite::Transaction<'_>, profile: &str, at: i64, value: &str) {
+        tx.execute(
+            "INSERT INTO es_settings_hist (profile_id, at, value) VALUES (?1, ?2, ?3)",
+            rusqlite::params![profile, at, value],
+        )
+        .unwrap();
+    }
+    fn chat_hist(tx: &rusqlite::Transaction<'_>, chat: &str, at: i64, mode: &str) {
+        tx.execute(
+            "INSERT INTO es_chat_hist (chat_id, at, mode) VALUES (?1, ?2, ?3)",
+            rusqlite::params![chat, at, mode],
+        )
+        .unwrap();
+    }
+    db.write(|tx| {
+        hist(tx, "p", hour(0), r#"{"enabled": true, "window": null}"#);
+        hist(tx, "p", hour(6), r#"{"enabled": false}"#);
+        hist(
+            tx,
+            "w",
+            hour(0),
+            r#"{"enabled": true, "window": {"from": "19:00", "to": "23:00"}}"#,
+        );
+        hist(
+            tx,
+            "m",
+            hour(0),
+            r#"{"enabled": true, "window": {"from": "22:00", "to": "02:00"}}"#,
+        );
+        hist(
+            tx,
+            "o",
+            hour(0),
+            &format!(
+                r#"{{"enabled": true, "window": null, "offUntil": {}}}"#,
+                hour(5)
+            ),
+        );
+        chat_hist(tx, "c-on", hour(0), "on");
+        chat_hist(tx, "c-off", hour(0), "off");
+        Ok::<(), rusqlite::Error>(())
+    })
+    .unwrap();
+    type Row = (&'static str, &'static str, &'static str, i64, bool);
+    let rows: Vec<Row> = vec![
+        (
+            "nothing recorded yet: nothing that arrived then is on",
+            "q",
+            "c1",
+            hour(3),
+            false,
+        ),
+        ("on when it arrived", "p", "c1", hour(3), true),
+        (
+            "the record in force at the moment is what counts",
+            "p",
+            "c1",
+            hour(5),
+            true,
+        ),
+        ("off by the time it arrived", "p", "c1", hour(9), false),
+        (
+            "outside the hours when it arrived",
+            "w",
+            "c1",
+            hour(12),
+            false,
+        ),
+        (
+            "inside the hours when it arrived",
+            "w",
+            "c1",
+            hour(20),
+            true,
+        ),
+        (
+            "a window across midnight, inside it",
+            "m",
+            "c1",
+            hour(23),
+            true,
+        ),
+        (
+            "a window across midnight, after midnight",
+            "m",
+            "c1",
+            hour(25),
+            true,
+        ),
+        (
+            "a window across midnight, outside it",
+            "m",
+            "c1",
+            hour(24 + 12),
+            false,
+        ),
+        ("off today when it arrived", "o", "c1", hour(3), false),
+        ("back on after off today", "o", "c1", hour(6), true),
+        ("the chat's switch off", "p", "c-off", hour(3), false),
+        (
+            "the chat's switch on although the person is off",
+            "p",
+            "c-on",
+            hour(9),
+            true,
+        ),
+        (
+            "a chat on another computer",
+            "p",
+            "c-remote",
+            hour(3),
+            false,
+        ),
+    ];
+    db.snapshot(|tx| {
+        for (name, profile, chat, at, want) in rows {
+            assert_eq!(arrived_active(tx, profile, chat, at, &zone), want, "{name}");
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
 }

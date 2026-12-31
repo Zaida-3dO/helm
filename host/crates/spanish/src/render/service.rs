@@ -328,12 +328,14 @@ impl Renderer {
             .unwrap_or(false)
     }
 
-    fn load_message(&self, chat_id: &str, id: i64) -> Option<(String, String, String, Value)> {
+    /// A message's role, status, text, details and the moment it arrived (the row's timestamp:
+    /// for a reply the moment its streaming began, one consistent moment for the whole message).
+    fn load_message(&self, chat_id: &str, id: i64) -> Option<(String, String, String, Value, i64)> {
         self.db
             .snapshot(|tx| {
                 use rusqlite::OptionalExtension;
                 tx.query_row(
-                    "SELECT role, status, text, details FROM messages
+                    "SELECT role, status, text, details, timestamp FROM messages
                      WHERE id = ?1 AND chat_id = ?2 AND active = 1",
                     rusqlite::params![id, chat_id],
                     |r| {
@@ -345,6 +347,7 @@ impl Renderer {
                             details
                                 .and_then(|d| serde_json::from_str(&d).ok())
                                 .unwrap_or(Value::Null),
+                            r.get::<_, i64>(4)?,
                         ))
                     },
                 )
@@ -352,6 +355,21 @@ impl Renderer {
             })
             .ok()
             .flatten()
+    }
+
+    /// Whether the layer was on for this person and chat when the message arrived.
+    fn arrived_active(&self, profile: &str, chat_id: &str, at: i64) -> bool {
+        self.db
+            .snapshot(|tx| {
+                Ok::<_, rusqlite::Error>(settings::arrived_active(
+                    tx,
+                    profile,
+                    chat_id,
+                    at,
+                    &*self.zone,
+                ))
+            })
+            .unwrap_or(false)
     }
 
     /// The answer for each of these messages of a chat. Never waits on a model.
@@ -414,7 +432,7 @@ impl Renderer {
         now: i64,
     ) -> EsRendering {
         let off = |why: &str| EsRendering::without(id, EsRenderState::Off, Some(why.into()));
-        let Some((role, status, text, details)) = self.load_message(chat_id, id) else {
+        let Some((role, status, text, details, at)) = self.load_message(chat_id, id) else {
             return off("That message is not there any more.");
         };
         let Some((kind, text)) = plan::own_text(&role, &status, &text, &details) else {
@@ -466,6 +484,18 @@ impl Renderer {
                     self.unpause(&key);
                 } else if let Some((state, why)) = self.paused(&key, now) {
                     return stand_in(state, Some(why));
+                }
+                // Only what arrived while the layer was on is put into Spanish on its own; an
+                // older message stays in English unless the reader asks for it.
+                if !opts.force && !opts.again && !self.arrived_active(profile, chat_id, at) {
+                    return EsRendering {
+                        askable: true,
+                        ..off("This arrived while the Spanish view was off.")
+                    };
+                }
+                // Already in the line, or being made: answer with what it is, do not queue it twice.
+                if !opts.again && self.queue.has(&key) {
+                    return stand_in(EsRenderState::Pending, None);
                 }
                 let class = if kind == Kind::Own {
                     Class::Own
@@ -628,6 +658,7 @@ impl Renderer {
             message_id: id,
             state: EsRenderState::Ready,
             reason: None,
+            askable: false,
             mode: Some(row.mode),
             spanish: Some(spanish),
             words: words_of(&analysis),
@@ -658,7 +689,8 @@ impl Renderer {
         spans: &[String],
         source: Source,
     ) -> Result<(), String> {
-        let Some((role, status, text, details)) = self.load_message(chat_id, message_id) else {
+        let Some((role, status, text, details, _at)) = self.load_message(chat_id, message_id)
+        else {
             return Ok(());
         };
         let Some((kind, text)) = plan::own_text(&role, &status, &text, &details) else {

@@ -790,6 +790,8 @@ struct World {
     /// The chat's five messages, oldest first: a reply with code, a reply that cannot be put
     /// into Spanish whole, a short reply, his English and his Spanish.
     ids: [i64; 5],
+    /// The moment the person's record was first saved: the messages above arrive after it.
+    t0: i64,
 }
 
 impl World {
@@ -817,6 +819,28 @@ impl World {
         self.db
             .write(|tx| settings::save(tx, &self.pid, &s))
             .unwrap();
+    }
+
+    /// One more message of the chat, with its own arrival moment.
+    fn msg(&self, role: &str, text: &str, at: i64) -> i64 {
+        self.db
+            .write(|tx| {
+                let n: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM messages WHERE chat_id = 'c1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                tx.execute(
+                    "INSERT INTO messages (chat_id, source_key, role, text, timestamp)
+                     VALUES ('c1', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![format!("k-extra-{n}"), role, text, at],
+                )
+                .unwrap();
+                Ok::<i64, rusqlite::Error>(tx.last_insert_rowid())
+            })
+            .unwrap()
     }
 
     fn count(&self, sql: &str) -> i64 {
@@ -861,6 +885,7 @@ fn world() -> World {
         ("user", "Hello there"),
         ("user", "¿Yo quiro cafe por favor?"),
     ];
+    let t0 = helm_core::now_ms();
     let mut ids = [0i64; 5];
     db.write(|tx| {
         tx.execute(
@@ -871,16 +896,17 @@ fn world() -> World {
             "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES ('c1', 'p', 0, 0)",
             [],
         )?;
+        let on = settings::parse_strict(&json!({"enabled": true, "window": null})).unwrap();
+        settings::save(tx, &pid, &on)?;
+        // The messages arrive after the record above: the layer was on when they did.
         for (i, (role, text)) in texts.iter().enumerate() {
             tx.execute(
                 "INSERT INTO messages (chat_id, source_key, role, text, timestamp)
                  VALUES ('c1', ?1, ?2, ?3, ?4)",
-                rusqlite::params![format!("k{i}"), role, text, i as i64 + 1],
+                rusqlite::params![format!("k{i}"), role, text, helm_core::now_ms() + i as i64],
             )?;
             ids[i] = tx.last_insert_rowid();
         }
-        let on = settings::parse_strict(&json!({"enabled": true, "window": null})).unwrap();
-        settings::save(tx, &pid, &on)?;
         Ok::<_, rusqlite::Error>(())
     })
     .unwrap();
@@ -908,7 +934,40 @@ fn world() -> World {
         events,
         pid,
         ids,
+        t0,
     }
+}
+
+#[test]
+fn only_what_arrived_while_the_layer_was_on_is_translated_on_its_own() {
+    let w = world();
+    let opts = RenderOpts::default();
+    // A message from before the record was first saved: it stays in English, and no job is made.
+    // Its own text: a rendering is kept by text, so a repeat of a fixture message would find one.
+    let old = w.msg("assistant", "Something older", w.t0 - 60_000);
+    let first = w.render(old, opts);
+    assert_eq!(
+        first.state,
+        EsRenderState::Off,
+        "an old message is not put into Spanish on its own"
+    );
+    assert!(first.askable, "the reader can still ask for it");
+    assert!(w.wait());
+    assert!(w.script.calls().is_empty(), "it never enters the line");
+    // Asking for it by hand works on any message.
+    let forced = w.render(
+        old,
+        RenderOpts {
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(forced.state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert!(!w.script.calls().is_empty(), "the ask puts it into Spanish");
+    // A message that arrived while the layer was on is translated on its own.
+    assert_eq!(w.render(w.ids[2], opts).state, EsRenderState::Pending);
+    assert!(w.wait());
 }
 
 #[test]

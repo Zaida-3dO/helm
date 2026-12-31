@@ -73,6 +73,21 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              chat_id  TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
              mode     TEXT NOT NULL
          );
+         -- What was in force, and from when: only messages that arrived while the layer was on
+         -- are put into Spanish on their own, so the answer at a message's moment is read back
+         -- from these, not from today's record.
+         CREATE TABLE IF NOT EXISTS es_settings_hist (
+             profile_id TEXT NOT NULL,
+             at         INTEGER NOT NULL,
+             value      TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS es_settings_hist_by_profile ON es_settings_hist(profile_id, at);
+         CREATE TABLE IF NOT EXISTS es_chat_hist (
+             chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+             at      INTEGER NOT NULL,
+             mode    TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS es_chat_hist_by_chat ON es_chat_hist(chat_id, at);
          CREATE TABLE IF NOT EXISTS es_meta (
              key    TEXT PRIMARY KEY,
              value  TEXT

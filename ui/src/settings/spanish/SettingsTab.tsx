@@ -118,7 +118,8 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
     <div className="es-settings" data-testid="es-settings">
       <p className="es-note">
         Spanish shows your chats, and what you write, in Spanish pitched just above your level. The agent never sees it: your chats stay in English, and the Spanish is made on this
-        computer by a local model, so nothing is sent anywhere else.
+        computer by a local model, so nothing is sent anywhere else. Only messages that arrive while it is on are put into Spanish; the ones already there stay in English unless you
+        ask for one.
       </p>
       {error && (
         <p className="es-error" role="alert" data-testid="es-settings-error">

@@ -110,6 +110,11 @@ pub struct EsRendering {
     pub state: EsRenderState,
     /// One plain sentence saying why, when there is no Spanish.
     pub reason: Option<String>,
+    /// The reader may still ask for this one although the layer did not put it into Spanish on its
+    /// own: true when it arrived while the view was off (an older message, or one from outside the
+    /// hours). The interface then still offers "Show in Spanish" for it.
+    #[serde(default)]
+    pub askable: bool,
     pub mode: Option<EsMode>,
     /// The Spanish, with code, paths and links exactly as written.
     pub spanish: Option<String>,
@@ -131,6 +136,7 @@ impl EsRendering {
             message_id,
             state,
             reason,
+            askable: false,
             mode: None,
             spanish: None,
             words: Vec::new(),

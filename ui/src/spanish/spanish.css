@@ -4,12 +4,13 @@
 .es-wrap {
   position: relative;
 }
+/* In the flow after the text, never over it: a mark pinned to a corner sat on the words of a
+   narrow bubble and of a long reply. */
 .es-mark {
-  position: absolute;
-  top: 0;
-  right: 0;
   display: inline-flex;
   align-items: center;
+  vertical-align: top;
+  margin-left: 6px;
   line-height: 1;
 }
 .es-note {

@@ -14,6 +14,9 @@ export const BATCH_MS = 150;
 export const BATCH_MAX = 20;
 /** After a word crosses the known line, the drawn rows are asked again at most this often. */
 export const WORDS_MS = 1000;
+/** While a row is still pending, it is asked again at this pace: a missed `spanish` event must
+ * not leave its wheel spinning for ever (the host answers with the state it is in now). */
+export const PENDING_POLL_MS = 4_000;
 
 /** What one batch of ids is asked with: the options go to the host as given. */
 export interface AskOptions {
@@ -100,6 +103,7 @@ export class SpanishStore {
   private readonly batcher: RequestBatcher;
   private readonly timers: Timers;
   private wordsPending = false;
+  private pollHandle: unknown = null;
   private started = false;
   private stopTracker: (() => void) | null = null;
   /** Bumped on every change so a React snapshot read sees a new value. */
@@ -286,7 +290,7 @@ export class SpanishStore {
       .catch((err: unknown) => {
         console.error('the Spanish layer could not be asked', err);
         // Remember "no answer" so the rows do not ask again in a loop.
-        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
+        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
       });
   }
 
@@ -299,6 +303,21 @@ export class SpanishStore {
       this.bumpRow(r.messageId);
     }
     this.bump();
+    if ([...this.renderings.values()].some((r) => r.state === 'pending')) this.schedulePoll();
+  }
+
+  /** Look again at the drawn pending rows now and then, so a row whose event never arrives is
+   * not left with its wheel for ever. */
+  private schedulePoll(): void {
+    if (this.pollHandle !== null) return;
+    this.pollHandle = this.timers.set(() => {
+      this.pollHandle = null;
+      for (const [id, r] of this.renderings) {
+        if (r.state !== 'pending') continue;
+        const chat = this.rowChat.get(id);
+        if (chat && this.mounted.has(id)) this.batcher.add(chat, id, this.forcedRows.has(id) ? { force: true } : {});
+      }
+    }, PENDING_POLL_MS);
   }
 
   // ---- The reader's choices ----
@@ -318,12 +337,13 @@ export class SpanishStore {
     this.bump();
   }
 
-  /** "Show in Spanish": back from the original, or a one-off when the view is off for the chat. */
+  /** "Show in Spanish": back from the original, or a one-off when the view is off for the chat,
+   * or when the layer left the row in English because it arrived while the view was off. */
   showSpanish(rowId: number, chatId: string, windowChatId: string): void {
     this.original.delete(rowId);
-    if (!wantsRendering(this.states.get(windowChatId), NO_FLAGS)) {
+    const r = this.renderings.get(rowId);
+    if (!wantsRendering(this.states.get(windowChatId), NO_FLAGS) || r?.state === 'off') {
       this.forcedRows.add(rowId);
-      const r = this.renderings.get(rowId);
       if (r?.state === 'off') this.renderings.delete(rowId);
     }
     this.bumpRow(rowId);
@@ -338,7 +358,7 @@ export class SpanishStore {
     if (forced) this.forcedRows.add(rowId);
     const r = this.renderings.get(rowId);
     if (r?.state !== 'ready') {
-      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
+      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
     }
     this.rowChat.set(rowId, chatId);
     this.windowChat.set(rowId, windowChatId);
@@ -399,6 +419,8 @@ export class SpanishStore {
   dispose(): void {
     this.stopTracker?.();
     this.stopTracker = null;
+    if (this.pollHandle !== null) this.timers.clear(this.pollHandle);
+    this.pollHandle = null;
   }
 }
 

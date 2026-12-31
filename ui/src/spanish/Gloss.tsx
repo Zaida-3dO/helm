@@ -1,5 +1,6 @@
-// The hover card for a marked word: its meaning, how well the reader knows it, the other dialect's
-// word; or, for a word of the reader's own Spanish that was put right, what they wrote.
+// The hover card for a marked word: its meaning and nothing else (the strength lives on the
+// Progress page, the other dialect's word is not shown); or, for a word of the reader's own Spanish
+// that was put right, what they wrote.
 
 import { createPortal } from 'react-dom';
 

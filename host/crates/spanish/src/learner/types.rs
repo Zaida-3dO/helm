@@ -120,14 +120,6 @@ impl Dialect {
             Dialect::LatinAmerica => "Latin American Spanish: tú and ustedes, words such as computadora, celular, carro, jugo, papa",
         }
     }
-
-    /// How a gloss names the other dialect's word.
-    pub fn other_label(self) -> &'static str {
-        match self {
-            Dialect::Spain => "Latin America",
-            Dialect::LatinAmerica => "Spain",
-        }
-    }
 }
 
 /// How close to the reader's level the Spanish is pitched.
