@@ -297,8 +297,8 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | Hook | Element | Attributes |
 |---|---|---|
 | `health-place` / `health-checked` / `health-refresh` | The Health place's content, the "Looked at …" line under its header, and the Re-check button | |
-| `health-group-<id>` | One group in it: The hub, Local models, Tool servers or Schedules | `<id>`: `hub` `models` `tools` `schedules` |
-| `health-row-<id>` | One row: its tile, title, what that surface says about itself, and the button that opens its settings | `<id>` names the surface: `hub-line`, `telegram`, `voice`, `speaker`, `models`, `models-none`, `model-<server>`, `tools`, `tool-<server>`, `google`, `sched-run-<schedule>-<time>`, `sched-approval-<schedule>`, `sched-summary` or `schedules` (a read that failed); `data-tone` on the row's tile and its words carries its state |
+| `health-group-<id>` | One group in it: Services on this PC, The hub, Local models, Tool servers or Schedules | `<id>`: `services` `hub` `models` `tools` `schedules` |
+| `health-row-<id>` | One row: its tile, title, what that surface says about itself, and the button that opens its settings | `<id>` names the surface: `services` (a read that failed), `service-<n>`, `hub-line`, `telegram`, `voice`, `speaker`, `models`, `models-none`, `model-<server>`, `tools`, `tool-<server>`, `google`, `sched-run-<schedule>-<time>`, `sched-approval-<schedule>`, `sched-summary` or `schedules` (a read that failed); `data-tone` on the row's tile and its words carries its state |
 
 ## Profiles and the household
 
