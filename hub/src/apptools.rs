@@ -22,7 +22,7 @@ pub const FORWARDED: &[&str] = &[
 ];
 
 /// The tools only the Remote page and the phone app may call: what waits for the user, an answer to
-/// it, a new chat, and the colours messages are shown in. They are not offered over MCP (not in `FORWARDED` or [`tool_list`]), so an
+/// it, a new chat, the colours messages are shown in, and the Health page's rows. They are not offered over MCP (not in `FORWARDED` or [`tool_list`]), so an
 /// agent cannot answer a prompt or start a chat through the hub; Helm refuses them for any call the hub did not stamp
 /// as coming from the page.
 pub const REMOTE_ONLY: &[&str] = &[
@@ -30,6 +30,7 @@ pub const REMOTE_ONLY: &[&str] = &[
     "app_answer_waiting",
     "app_create_chat",
     "app_palettes",
+    "app_health",
 ];
 
 const NOTE: &str = " Runs in Helm on one of the caller's own computers through the hub. When Helm \

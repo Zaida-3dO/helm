@@ -908,9 +908,10 @@ unless the proxy asks for a login.
 | `GET /remote`, `/remote/app.js`, `/remote/app.css` | The page. Open (a browser cannot send a header when it opens a page) and secret-free. Every response carries `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` and `X-Frame-Options: DENY`; no CORS; no inline script; chat text is shown as text only |
 | `POST /remote/api/call` | `{"name": "app_list_chats", "args": {...}, "machine": "Desk"?}`. A `remote` token only (401 no or bad token, 403 another scope or a tool the page may not call, 400 a body that is not a call, 413 over 64 KiB, 429 over the allowance with `Retry-After`). Always `200 {"ok", "result"\|"error", "offline"?, "unknown"?, "line", "machines"}` for what Helm says: `line` is whether the chosen line is up, `machines` the person's connected computers |
 
-Only the six Helm tools of the `app` scope and four of this route's own can be called:
+Only the six Helm tools of the `app` scope and five of this route's own can be called:
 `app_list_waiting`, `app_answer_waiting`, `app_palettes` (each person's colours on each of their computers, so the
-phone app shows a message in the colour it was written in), and `app_create_chat` (`message`, with `projectId`, `title`
+phone app shows a message in the colour it was written in), `app_health` (the Health page's rows, made on the PC,
+with a reason that did not come from Helm replaced by a fixed sentence), and `app_create_chat` (`message`, with `projectId`, `title`
 and `requestKey` if wanted), which starts a chat of the person's own and answers `{chatId, title,
 link}`; the same `requestKey` within ten minutes answers with the chat already started.
 `app_read_chat` also takes `messageId` here: that one message whole, up to 200 KB. None of these is

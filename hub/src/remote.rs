@@ -371,6 +371,7 @@ mod tests {
             ("app_list_attention", Kind::Read),
             ("app_list_projects", Kind::Read),
             ("app_palettes", Kind::Read),
+            ("app_health", Kind::Read),
         ] {
             assert_eq!(Kind::of(tool), kind, "{tool}");
         }

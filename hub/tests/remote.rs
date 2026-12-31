@@ -279,6 +279,7 @@ async fn with_no_computer_connected_every_allowed_tool_says_nothing_was_sent() {
         "app_answer_waiting",
         "app_create_chat",
         "app_palettes",
+        "app_health",
     ] {
         let (status, _, text) = send(&h.app, api(Some(&phone), &call_body(name, json!({})))).await;
         assert_eq!(status, StatusCode::OK, "{name}");
@@ -569,7 +570,12 @@ async fn an_agents_mcp_surface_never_offers_or_forwards_the_pages_two_tools() {
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.contains(&"app_stop_chat".to_owned()), "{names:?}");
-    for page_only in ["app_list_waiting", "app_answer_waiting", "app_palettes"] {
+    for page_only in [
+        "app_list_waiting",
+        "app_answer_waiting",
+        "app_palettes",
+        "app_health",
+    ] {
         assert!(!names.contains(&page_only.to_owned()), "{page_only}");
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": page_only, "arguments": {"chatId": "c", "requestId": "r", "index": 0, "label": "Allow"}}});

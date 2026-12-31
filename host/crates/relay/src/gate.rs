@@ -617,6 +617,10 @@ mod tests {
             "chatId is required"
         );
         assert!(admit("app_list_attention", &json!(null)).is_ok());
+        // app_health takes nothing: a call with arguments is refused before anything runs.
+        assert!(admit("app_health", &json!({})).is_ok());
+        assert!(admit("app_health", &json!(null)).is_ok());
+        assert!(admit("app_health", &json!({"machine": "Desk"})).is_err());
     }
 
     #[test]
