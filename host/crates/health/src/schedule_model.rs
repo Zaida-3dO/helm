@@ -2,7 +2,9 @@
 //! a repeat is in trouble, what a run came to, whether a program waits for approval, and the two
 //! time phrases. The pane keeps its own copy; these are the Health rows' copy of the same words.
 
-use helm_schedules::types::{Definition, Run, RunStatus, Schedule, ScheduleKind, ScheduleState, Timing};
+use helm_schedules::types::{
+    Definition, Run, RunStatus, Schedule, ScheduleKind, ScheduleState, Timing,
+};
 
 /// A repeat this often or oftener is in trouble only when several runs in a row go wrong.
 const OFTEN_SECONDS: u64 = 6 * 3600;
@@ -16,7 +18,10 @@ fn unfinished(status: RunStatus) -> bool {
 }
 
 fn wrong(status: RunStatus) -> bool {
-    matches!(status, RunStatus::Failed | RunStatus::Blocked | RunStatus::Uncertain)
+    matches!(
+        status,
+        RunStatus::Failed | RunStatus::Blocked | RunStatus::Uncertain
+    )
 }
 
 /// The run to report a schedule as in trouble with, or `None`: its newest finished run went wrong,
@@ -45,11 +50,7 @@ pub fn troubled_run<'a>(
 pub fn needs_approval(s: &Schedule) -> bool {
     s.state == ScheduleState::Active
         && s.definition.kind == ScheduleKind::Script
-        && s
-            .definition
-            .script
-            .as_deref()
-            .is_none_or(str::is_empty)
+        && s.definition.script.as_deref().is_none_or(str::is_empty)
 }
 
 /// Whether a schedule may send its message to a chat: a reminder never does, nor does a program
@@ -155,7 +156,11 @@ mod tests {
     fn a_repeat_is_in_trouble_only_when_its_last_runs_all_went_wrong() {
         // [seconds between runs, statuses newest first, the run reported or none]
         let judged: [(u64, Vec<RunStatus>, Option<RunStatus>); 8] = [
-            (86_400, vec![RunStatus::Failed, RunStatus::Done], Some(RunStatus::Failed)),
+            (
+                86_400,
+                vec![RunStatus::Failed, RunStatus::Done],
+                Some(RunStatus::Failed),
+            ),
             (86_400, vec![RunStatus::Done, RunStatus::Failed], None),
             (
                 86_400,
@@ -174,11 +179,7 @@ mod tests {
             ),
             (
                 21_600,
-                vec![
-                    RunStatus::Failed,
-                    RunStatus::Failed,
-                    RunStatus::Done,
-                ],
+                vec![RunStatus::Failed, RunStatus::Failed, RunStatus::Done],
                 None,
             ),
             (21_600, vec![RunStatus::Failed, RunStatus::Failed], None),
@@ -193,7 +194,11 @@ mod tests {
                 ],
                 Some(RunStatus::Blocked),
             ),
-            (21_601, vec![RunStatus::Failed, RunStatus::Done], Some(RunStatus::Failed)),
+            (
+                21_601,
+                vec![RunStatus::Failed, RunStatus::Done],
+                Some(RunStatus::Failed),
+            ),
         ];
         for (seconds, statuses, want) in judged {
             let timing = Timing::Interval {
@@ -217,10 +222,16 @@ mod tests {
         // A program with no message has nothing to send: its failure is its own.
         let mut script = prompt_def("");
         script.kind = ScheduleKind::Script;
-        assert_eq!(run_text(&run(RunStatus::Failed, NOW), &script), "Did not work");
+        assert_eq!(
+            run_text(&run(RunStatus::Failed, NOW), &script),
+            "Did not work"
+        );
         script.message = "a note".into();
         assert_eq!(run_text(&run(RunStatus::Failed, NOW), &script), "Failed");
-        assert_eq!(run_text(&run(RunStatus::Blocked, NOW), &d), "Chat unavailable");
+        assert_eq!(
+            run_text(&run(RunStatus::Blocked, NOW), &d),
+            "Chat unavailable"
+        );
     }
 
     #[test]
@@ -240,7 +251,11 @@ mod tests {
             ended_reason: None,
             run_count: 0,
         };
-        assert!(needs_approval(&s(ScheduleKind::Script, None, ScheduleState::Active)));
+        assert!(needs_approval(&s(
+            ScheduleKind::Script,
+            None,
+            ScheduleState::Active
+        )));
         assert!(!needs_approval(&s(
             ScheduleKind::Script,
             Some("check.ps1"),
@@ -263,8 +278,14 @@ mod tests {
         assert_eq!(relative_future(NOW - 1000, NOW), "now");
         assert_eq!(relative_future(NOW + 30_000, NOW), "in under a minute");
         assert_eq!(relative_future(NOW + 25 * 60_000, NOW), "in 25 min");
-        assert_eq!(relative_future(NOW + 2 * 3_600_000 + 5 * 60_000, NOW), "in 2h 5m");
-        assert_eq!(relative_future(NOW + 3 * 86_400_000 + 4 * 3_600_000, NOW), "in 3d 4h");
+        assert_eq!(
+            relative_future(NOW + 2 * 3_600_000 + 5 * 60_000, NOW),
+            "in 2h 5m"
+        );
+        assert_eq!(
+            relative_future(NOW + 3 * 86_400_000 + 4 * 3_600_000, NOW),
+            "in 3d 4h"
+        );
         assert_eq!(date_time_text(NOW), "Fri, Jan 15, 08:00 AM");
     }
 }

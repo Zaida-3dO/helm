@@ -168,7 +168,9 @@ mod tests {
         let cases: Vec<(Option<serde_json::Value>, &str, Tone, Option<&str>)> = vec![
             (None, "Could not look", Tone::Warn, None),
             (
-                Some(json!({"name": "a", "up": true, "ramBytes": 912 * 1024u64 * 1024, "cpuPercent": 1.5, "gpuBytes": 5 * 1024u64 * 1024 * 1024})),
+                Some(
+                    json!({"name": "a", "up": true, "ramBytes": 912 * 1024u64 * 1024, "cpuPercent": 1.5, "gpuBytes": 5 * 1024u64 * 1024 * 1024}),
+                ),
                 "Up",
                 Tone::Ok,
                 Some("RAM 912 MB · CPU 1.5% · GPU memory 5.0 GB"),
@@ -180,13 +182,17 @@ mod tests {
                 Some("Health did not answer"),
             ),
             (
-                Some(json!({"name": "a", "task": {"state": "Ready", "lastResult": 0, "lastRunMs": 1}})),
+                Some(
+                    json!({"name": "a", "task": {"state": "Ready", "lastResult": 0, "lastRunMs": 1}}),
+                ),
                 "Waiting",
                 Tone::Ok,
                 Some("went well"),
             ),
             (
-                Some(json!({"name": "a", "task": {"state": "Ready", "lastResult": 2, "lastRunMs": 1}})),
+                Some(
+                    json!({"name": "a", "task": {"state": "Ready", "lastResult": 2, "lastRunMs": 1}}),
+                ),
                 "Failed",
                 Tone::Danger,
                 Some("failed (code 2)"),

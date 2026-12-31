@@ -3,6 +3,7 @@
 //! says so. The pane keeps its own copy (it also offers the action buttons); the Health rows need
 //! the state and the reason only.
 
+use crate::{why_text, Scrub};
 use helm_mcp::presets::McpPreset;
 use helm_mcp::status::{ServerState, ServerStatus};
 use helm_mcp::types::{McpServer, RefKind, TransportKind};
@@ -96,16 +97,14 @@ fn env_missing(s: &McpServer, presets: &[McpPreset]) -> bool {
         return false;
     }
     let env = &s.transport.env;
-    p.secret_env.iter().any(|k| {
-        match env.get(k.as_str()) {
-            None => true,
-            Some(r) => {
-                let typed = r.value.as_deref().is_some_and(|v| !v.is_empty());
-                if r.kind == RefKind::Literal {
-                    r.secret_id.is_none() && !typed
-                } else {
-                    !typed
-                }
+    p.secret_env.iter().any(|k| match env.get(k.as_str()) {
+        None => true,
+        Some(r) => {
+            let typed = r.value.as_deref().is_some_and(|v| !v.is_empty());
+            if r.kind == RefKind::Literal {
+                r.secret_id.is_none() && !typed
+            } else {
+                !typed
             }
         }
     })
@@ -187,12 +186,13 @@ fn calendar_in_args(s: &McpServer) -> Option<&'static str> {
 /// external bridge program.
 fn keeps_bridge(s: &McpServer) -> bool {
     s.transport.kind == TransportKind::Stdio
-        && s
-            .transport
+        && s.transport
             .args
             .first()
             .is_some_and(|a| a.starts_with("workspace-mcp"))
-        && GOOGLE_CLIENT_ENV.iter().all(|k| s.transport.env.contains_key(*k))
+        && GOOGLE_CLIENT_ENV
+            .iter()
+            .all(|k| s.transport.env.contains_key(*k))
 }
 
 /// Whether a bridge process runs for this Google server: either it carries its own client env,
@@ -211,11 +211,13 @@ pub fn is_google_server(s: &McpServer) -> bool {
 
 /// A server's readiness as the MCP pane reads it. `status` is what this PC's last check said,
 /// `None` while nothing has; the Health rows pass no sign-in state, so a browser-signed-in server
-/// reads as needing its browser, as the pane does before its dialog answers.
+/// reads as needing its browser, as the pane does before its dialog answers. A failure's own error
+/// text goes out as it came, or as the fixed sentence, by the [`Scrub`].
 pub fn server_readiness(
     s: &McpServer,
     status: Option<&ServerStatus>,
     presets: &[McpPreset],
+    scrub: Scrub,
 ) -> Readiness {
     let browser_sign_in = s.transport.kind != TransportKind::Stdio && s.transport.oauth.is_some();
     let ready = |reason: &str| Readiness {
@@ -238,7 +240,9 @@ pub fn server_readiness(
         return ready("Built in: served by Helm.");
     }
     if status.is_some_and(|x| x.state == ServerState::Native) {
-        return inactive("Claude Code already loads this server natively, so Helm leaves it to Claude Code.");
+        return inactive(
+            "Claude Code already loads this server natively, so Helm leaves it to Claude Code.",
+        );
     }
     // A browser-signed-in server needs you, not a token field: say so before the token rules.
     if browser_sign_in && status.is_none_or(|x| x.state != ServerState::Connecting) {
@@ -258,12 +262,12 @@ pub fn server_readiness(
         return inactive("Needs its client id and secret.");
     }
     match status.map(|x| x.state) {
-        Some(ServerState::Failed) => inactive(
-            status
-                .and_then(|x| x.error.as_deref())
-                .filter(|e| !e.is_empty())
-                .unwrap_or("The last connection failed."),
-        ),
+        Some(ServerState::Failed) => {
+            let err = status.and_then(|x| x.error.as_deref());
+            let reason =
+                why_text(scrub, err).unwrap_or_else(|| "The last connection failed.".to_owned());
+            inactive(&reason)
+        }
         Some(ServerState::SigninRequired) => {
             if browser_sign_in {
                 inactive("Needs you to sign in again.")
@@ -342,10 +346,10 @@ mod tests {
         };
         let presets = [preset];
         // Ready, off, and each waiting-on-you sentence.
-        let idle = server_readiness(&server(|_| {}), None, &presets);
+        let idle = server_readiness(&server(|_| {}), None, &presets, Scrub::Keep);
         assert_eq!(idle.state, ReadinessState::Ready);
         assert_eq!(idle.reason, "Ready: connects when a chat first uses it.");
-        let off = server_readiness(&server(|s| s.enabled = false), None, &presets);
+        let off = server_readiness(&server(|s| s.enabled = false), None, &presets, Scrub::Keep);
         assert_eq!(off.state, ReadinessState::Off);
         assert_eq!(off.reason, "Turned off: chats do not use this server.");
         let failed = server_readiness(
@@ -356,6 +360,7 @@ mod tests {
                 st
             }),
             &presets,
+            Scrub::Keep,
         );
         assert_eq!(failed.state, ReadinessState::Inactive);
         assert_eq!(failed.reason, "It dropped.");
@@ -363,12 +368,14 @@ mod tests {
             &server(|_| {}),
             Some(&status(ServerState::Failed)),
             &presets,
+            Scrub::Keep,
         );
         assert_eq!(failed_plain.reason, "The last connection failed.");
         let signin = server_readiness(
             &server(|_| {}),
             Some(&status(ServerState::SigninRequired)),
             &presets,
+            Scrub::Keep,
         );
         assert_eq!(signin.reason, "Needs you to sign in.");
         let connected = server_readiness(
@@ -379,13 +386,15 @@ mod tests {
                 st
             }),
             &presets,
+            Scrub::Keep,
         );
         assert_eq!(connected.reason, "Connected · 3 tools");
         assert_eq!(
             server_readiness(
                 &server(|_| {}),
                 Some(&status(ServerState::Connecting)),
-                &presets
+                &presets,
+                Scrub::Keep
             )
             .reason,
             "Connecting…"
@@ -394,7 +403,8 @@ mod tests {
             server_readiness(
                 &server(|_| {}),
                 Some(&status(ServerState::Native)),
-                &presets
+                &presets,
+                Scrub::Keep
             )
             .reason,
             "Claude Code already loads this server natively, so Helm leaves it to Claude Code."
@@ -408,15 +418,16 @@ mod tests {
             server(|s| {
                 s.preset = Some("some_program".into());
                 for k in filled {
-                    s.transport
-                        .env
-                        .insert((*k).to_owned(), ValueRef {
+                    s.transport.env.insert(
+                        (*k).to_owned(),
+                        ValueRef {
                             kind: RefKind::Literal,
                             value: Some("v".into()),
                             secret_id: None,
                             prefix: None,
                             profiles: BTreeMap::new(),
-                        });
+                        },
+                    );
                 }
             })
         };
@@ -437,34 +448,41 @@ mod tests {
             draft_env: vec![],
         }];
         assert_eq!(
-            server_readiness(&with_env(&[]), None, &presets).reason,
+            server_readiness(&with_env(&[]), None, &presets, Scrub::Keep).reason,
             "Needs its client id and secret."
         );
         assert_eq!(
-            server_readiness(&with_env(&["CLIENT_ID"]), None, &presets).reason,
+            server_readiness(&with_env(&["CLIENT_ID"]), None, &presets, Scrub::Keep).reason,
             "Needs its client id and secret."
         );
         assert_eq!(
-            server_readiness(&with_env(&["CLIENT_ID", "CLIENT_SECRET"]), None, &presets).state,
+            server_readiness(
+                &with_env(&["CLIENT_ID", "CLIENT_SECRET"]),
+                None,
+                &presets,
+                Scrub::Keep
+            )
+            .state,
             ReadinessState::Ready
         );
         // A literal kept under a secret id counts as filled.
         let sealed = server(|s| {
             s.preset = Some("some_program".into());
             for k in ["CLIENT_ID", "CLIENT_SECRET"] {
-                s.transport
-                    .env
-                    .insert((*k).to_owned(), ValueRef {
+                s.transport.env.insert(
+                    (*k).to_owned(),
+                    ValueRef {
                         kind: RefKind::Literal,
                         value: None,
                         secret_id: Some("sec".into()),
                         prefix: None,
                         profiles: BTreeMap::new(),
-                    });
+                    },
+                );
             }
         });
         assert_eq!(
-            server_readiness(&sealed, None, &presets).state,
+            server_readiness(&sealed, None, &presets, Scrub::Keep).state,
             ReadinessState::Ready
         );
         // A token header with no value waits; one with a value is ready.
@@ -504,25 +522,28 @@ mod tests {
         let mut s = http(vec![]);
         s.preset = Some("github".into());
         assert_eq!(
-            server_readiness(&s, None, &token_preset).reason,
+            server_readiness(&s, None, &token_preset, Scrub::Keep).reason,
             "Needs its token."
         );
         let mut s = http(vec![("authorization", empty_literal())]);
         s.preset = Some("github".into());
         assert_eq!(
-            server_readiness(&s, None, &token_preset).reason,
+            server_readiness(&s, None, &token_preset, Scrub::Keep).reason,
             "Needs its token."
         );
-        let mut s = http(vec![("Authorization", ValueRef {
-            kind: RefKind::Literal,
-            value: Some("tok".into()),
-            secret_id: None,
-            prefix: None,
-            profiles: BTreeMap::new(),
-        })]);
+        let mut s = http(vec![(
+            "Authorization",
+            ValueRef {
+                kind: RefKind::Literal,
+                value: Some("tok".into()),
+                secret_id: None,
+                prefix: None,
+                profiles: BTreeMap::new(),
+            },
+        )]);
         s.preset = Some("github".into());
         assert_eq!(
-            server_readiness(&s, None, &token_preset).state,
+            server_readiness(&s, None, &token_preset, Scrub::Keep).state,
             ReadinessState::Ready
         );
         // A browser-signed-in server needs its browser, before the token rules.
@@ -532,11 +553,17 @@ mod tests {
             s.transport.oauth = Some(OAuthConfig::default());
         });
         assert_eq!(
-            server_readiness(&browser, None, &presets).reason,
+            server_readiness(&browser, None, &presets, Scrub::Keep).reason,
             "Needs you to connect in your browser."
         );
         assert_eq!(
-            server_readiness(&browser, Some(&status(ServerState::Connecting)), &presets).state,
+            server_readiness(
+                &browser,
+                Some(&status(ServerState::Connecting)),
+                &presets,
+                Scrub::Keep
+            )
+            .state,
             ReadinessState::Ready
         );
         // The broker: name, extension id and the browser's program path.
@@ -554,14 +581,15 @@ mod tests {
             profiles: BTreeMap::new(),
         };
         assert_eq!(
-            server_readiness(&broker(vec![]), None, &presets).reason,
+            server_readiness(&broker(vec![]), None, &presets, Scrub::Keep).reason,
             "Needs your browser's name."
         );
         assert_eq!(
             server_readiness(
                 &broker(vec![("BROKER_ATTACHED_BROWSERS", filled("brave"))]),
                 None,
-                &presets
+                &presets,
+                Scrub::Keep
             )
             .reason,
             "Needs your browser's extension id."
@@ -573,7 +601,8 @@ mod tests {
                     ("BROKER_ATTACHED_EXTENSION_ID", filled("ext")),
                 ]),
                 None,
-                &presets
+                &presets,
+                Scrub::Keep
             )
             .reason,
             "Needs your browser's program path."
@@ -586,7 +615,8 @@ mod tests {
                     ("BROKER_BROWSER_BRAVE_PATH", filled("C:/brave.exe")),
                 ]),
                 None,
-                &presets
+                &presets,
+                Scrub::Keep
             )
             .state,
             ReadinessState::Ready
@@ -599,7 +629,7 @@ mod tests {
         let mut env_file = env_file;
         env_file.transport.args = vec!["--env-file=settings.json".into()];
         assert_eq!(
-            server_readiness(&env_file, None, &presets).state,
+            server_readiness(&env_file, None, &presets, Scrub::Keep).state,
             ReadinessState::Ready
         );
     }
@@ -612,35 +642,42 @@ mod tests {
                 s.transport.args = args.into_iter().map(str::to_owned).collect();
                 if with_client_env {
                     for k in GOOGLE_CLIENT_ENV {
-                        s.transport
-                            .env
-                            .insert((*k).to_owned(), ValueRef {
+                        s.transport.env.insert(
+                            (*k).to_owned(),
+                            ValueRef {
                                 kind: RefKind::Environment,
                                 value: Some(k.into()),
                                 secret_id: None,
                                 prefix: None,
                                 profiles: BTreeMap::new(),
-                            });
+                            },
+                        );
                     }
                 }
             })
         };
         // No bridge of its own: Helm's own tools serve it.
         assert_eq!(
-            server_readiness(&google(vec![], false), None, &[]).reason,
+            server_readiness(&google(vec![], false), None, &[], Scrub::Keep).reason,
             "Built in: served by Helm."
         );
         // Carrying its own client env keeps the bridge, so the token rules read on.
         assert_eq!(
-            server_readiness(&google(vec![], true), None, &[]).state,
+            server_readiness(&google(vec![], true), None, &[], Scrub::Keep).state,
             ReadinessState::Ready
         );
         // A calendar argument the host knows starts the bridge too; a bare one the host guesses
         // nothing from, and an unrecognised level, do not.
         assert!(!runs_bridge(&google(vec!["--permissions=gmail"], false)));
         assert!(runs_bridge(&google(vec!["calendar:readonly"], false)));
-        assert!(runs_bridge(&google(vec!["--permissions=calendar:full"], false)));
-        assert!(!runs_bridge(&google(vec!["--permissions=calendar,drive"], false)));
+        assert!(runs_bridge(&google(
+            vec!["--permissions=calendar:full"],
+            false
+        )));
+        assert!(!runs_bridge(&google(
+            vec!["--permissions=calendar,drive"],
+            false
+        )));
         assert!(!runs_bridge(&google(vec!["calendar"], false)));
         assert!(runs_bridge(&google(vec!["workspace-mcp", "bridge"], true)));
     }

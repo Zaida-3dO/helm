@@ -3,7 +3,7 @@
 //! the ones the Health place made before the rows moved here, each from the crate that owns it.
 
 use crate::rows::{hub_rows, model_rows, schedule_rows, service_rows, tool_rows};
-use crate::{HealthGroup, HealthSnapshot, Look};
+use crate::{HealthGroup, HealthSnapshot, Look, Scrub};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
 use helm_core::profile::Profile;
@@ -82,8 +82,10 @@ fn channel_inputs(s: &Services) -> Result<(Arc<Database>, std::path::PathBuf, St
 }
 
 /// The whole Health place: when it was looked at, and the groups in order (the background services
-/// first). Every read is its own; a source that could not be had says so in its own row.
-pub fn snapshot(services: &Arc<Services>) -> HealthSnapshot {
+/// first). Every read is its own; a source that could not be had says so in its own row. The
+/// [`Scrub`] decides whether a reason that did not come from Helm goes out as it came or as the
+/// fixed sentence.
+pub fn snapshot(services: &Arc<Services>, scrub: Scrub) -> HealthSnapshot {
     let now = helm_core::now_ms();
     let start = Instant::now();
 
@@ -91,8 +93,11 @@ pub fn snapshot(services: &Arc<Services>) -> HealthSnapshot {
     let connection = spawn(services, |s| {
         let profile = s.need::<Profile>().map_err(|e| e.message)?;
         let platform = s.need::<Platform>().map_err(|e| e.message)?;
-        let creds =
-            CredentialStore::new(&profile.path("credentials"), &profile.hash, platform.keychain.clone());
+        let creds = CredentialStore::new(
+            &profile.path("credentials"),
+            &profile.hash,
+            platform.keychain.clone(),
+        );
         let (cfg, problem) = config::effective_checked(&creds);
         let state = s
             .get::<LineHandle>()
@@ -197,35 +202,36 @@ pub fn snapshot(services: &Arc<Services>) -> HealthSnapshot {
             HealthGroup {
                 id: "services".into(),
                 label: "Services on this PC".into(),
-                rows: service_rows(services_look),
+                rows: service_rows(services_look, scrub),
             },
             HealthGroup {
                 id: "hub".into(),
                 label: "The hub".into(),
-                rows: hub_rows(connection, telegram, voice, speaker),
+                rows: hub_rows(connection, telegram, voice, speaker, scrub),
             },
             HealthGroup {
                 id: "models".into(),
                 label: "Local models".into(),
-                rows: model_rows(models),
+                rows: model_rows(models, scrub),
             },
             HealthGroup {
                 id: "tools".into(),
                 label: "Tool servers".into(),
-                rows: tool_rows(servers, statuses, presets),
+                rows: tool_rows(servers, statuses, presets, scrub),
             },
             HealthGroup {
                 id: "schedules".into(),
                 label: "Schedules".into(),
-                rows: schedule_rows(schedules, runs, now),
+                rows: schedule_rows(schedules, runs, now, scrub),
             },
         ],
     }
 }
 
-/// The `health_get` op: the snapshot as the Health place draws it.
+/// The `health_get` op: the snapshot as the Health place draws it, on the user's own PC, with the
+/// words as they came.
 fn health_get(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
-    let snap = snapshot(&ctx.services);
+    let snap = snapshot(&ctx.services, Scrub::Keep);
     serde_json::to_value(snap).map_err(|e| ApiError::internal(e.to_string()))
 }
 
@@ -234,9 +240,10 @@ fn obj(properties: Value, required: &[&str]) -> Value {
 }
 
 /// The `app_health` tool: the same rows, for a reader outside the window. Read-only: it starts
-/// nothing, wakes no model and asks no server the Health page would not ask.
+/// nothing, wakes no model and asks no server the Health page would not ask. A reason that did not
+/// come from Helm is replaced by the fixed sentence, so nothing private leaves the PC.
 fn app_health(ctx: &ToolCtx, _args: Value) -> Result<Value, ToolError> {
-    let snap = snapshot(&ctx.services);
+    let snap = snapshot(&ctx.services, Scrub::Fixed);
     serde_json::to_value(snap).map_err(|e| ToolError::maybe(e.to_string()))
 }
 

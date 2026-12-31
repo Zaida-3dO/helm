@@ -5,7 +5,7 @@
 //! is alive. One group per surface, in the order the place shows them.
 
 use crate::services_rows::{service_card, ServiceLook};
-use crate::{HealthRow, Icon, Look, Tone};
+use crate::{why_text, HealthRow, Icon, Look, Scrub, Tone};
 use helm_chats::types::LocalServerKind;
 use helm_localmodels::types::ServerView;
 use helm_mcp::presets::McpPreset;
@@ -20,11 +20,21 @@ use helm_services::Service;
 use std::collections::BTreeMap;
 
 use crate::readiness::{is_google_server, server_readiness, ReadinessState};
-use crate::schedule_model::{date_time_text, needs_approval, relative_future, run_text, troubled_run};
+use crate::schedule_model::{
+    date_time_text, needs_approval, relative_future, run_text, troubled_run,
+};
 
-/// A source that could not be had says so in its own row; the others still read.
-fn could_not_look(id: &str, icon: Icon, title: &str, why: Option<&str>) -> HealthRow {
-    HealthRow::new(id, icon, title, "Could not look", Tone::Warn, why.map(str::to_owned))
+/// A source that could not be had says so in its own row; the others still read. The reason goes
+/// out as it came, or as the fixed sentence, by the [`Scrub`].
+fn could_not_look(id: &str, icon: Icon, title: &str, why: Option<&str>, scrub: Scrub) -> HealthRow {
+    HealthRow::new(
+        id,
+        icon,
+        title,
+        "Could not look",
+        Tone::Warn,
+        why_text(scrub, why),
+    )
 }
 
 fn kind_word(kind: LocalServerKind) -> &'static str {
@@ -42,31 +52,36 @@ pub fn hub_rows(
     telegram: Look<TelegramView>,
     voice: Look<VoiceView>,
     speaker: Look<SpeakerView>,
+    scrub: Scrub,
 ) -> Vec<HealthRow> {
     let line = match connection.value() {
-        Some(c) => line_row(c),
-        None => could_not_look("hub-line", Icon::Link, "Hub line", connection.why()),
+        Some(c) => line_row(c, scrub),
+        None => could_not_look("hub-line", Icon::Link, "Hub line", connection.why(), scrub),
     };
     let online = connection.value().is_some_and(|c| c.state == "online");
-    let not_up = if online { "" } else { " The hub line is not up." };
+    let not_up = if online {
+        ""
+    } else {
+        " The hub line is not up."
+    };
     vec![
         line,
         match telegram.value() {
             Some(t) => telegram_row(t, not_up),
-            None => could_not_look("telegram", Icon::Plane, "Telegram", telegram.why()),
+            None => could_not_look("telegram", Icon::Plane, "Telegram", telegram.why(), scrub),
         },
         match voice.value() {
             Some(v) => voice_row(v, not_up),
-            None => could_not_look("voice", Icon::Mic, "Voice", voice.why()),
+            None => could_not_look("voice", Icon::Mic, "Voice", voice.why(), scrub),
         },
         match speaker.value() {
             Some(s) => speaker_row(s, not_up),
-            None => could_not_look("speaker", Icon::Speaker, "Speakers", speaker.why()),
+            None => could_not_look("speaker", Icon::Speaker, "Speakers", speaker.why(), scrub),
         },
     ]
 }
 
-fn line_row(c: &RelayConnectionView) -> HealthRow {
+fn line_row(c: &RelayConnectionView, scrub: Scrub) -> HealthRow {
     let who = if !c.person_name.is_empty() || !c.machine_name.is_empty() {
         let person = if c.person_name.is_empty() {
             "this person"
@@ -100,15 +115,23 @@ fn line_row(c: &RelayConnectionView) -> HealthRow {
             None,
         ),
         "offline" => {
-            let sub = if !c.line_refusal.is_empty() {
-                c.line_refusal.clone()
+            let err = if !c.line_refusal.is_empty() {
+                Some(c.line_refusal.as_str())
             } else if !c.config_problem.is_empty() {
-                c.config_problem.clone()
+                Some(c.config_problem.as_str())
             } else {
-                "The last attempt to reach the hub failed.".to_owned()
+                None
             };
-            let mut row =
-                HealthRow::new("hub-line", Icon::Link, "Hub line", "Can’t reach the hub", Tone::Danger, Some(sub));
+            let sub = why_text(scrub, err)
+                .unwrap_or_else(|| "The last attempt to reach the hub failed.".to_owned());
+            let mut row = HealthRow::new(
+                "hub-line",
+                Icon::Link,
+                "Hub line",
+                "Can’t reach the hub",
+                Tone::Danger,
+                Some(sub),
+            );
             row.pane = Some("hub".to_owned());
             row
         }
@@ -213,16 +236,29 @@ fn speaker_row(s: &SpeakerView, not_up: &str) -> HealthRow {
         }
         None => format!("Listens for room speakers.{not_up}"),
     };
-    let mut row = HealthRow::new("speaker", Icon::Speaker, "Speakers", "On", Tone::Plain, Some(sub));
+    let mut row = HealthRow::new(
+        "speaker",
+        Icon::Speaker,
+        "Speakers",
+        "On",
+        Tone::Plain,
+        Some(sub),
+    );
     row.pane = Some("hub".to_owned());
     row
 }
 
 /// One row per configured server. Reachability is only ever what the last check said: Helm never
 /// asks at start-up, so an unchecked server says so and points at the test.
-pub fn model_rows(models: Look<Vec<ServerView>>) -> Vec<HealthRow> {
+pub fn model_rows(models: Look<Vec<ServerView>>, scrub: Scrub) -> Vec<HealthRow> {
     let Some(list) = models.value() else {
-        return vec![could_not_look("models", Icon::Server, "Local models", models.why())];
+        return vec![could_not_look(
+            "models",
+            Icon::Server,
+            "Local models",
+            models.why(),
+            scrub,
+        )];
     };
     if list.is_empty() {
         let mut row = HealthRow::new(
@@ -231,32 +267,34 @@ pub fn model_rows(models: Look<Vec<ServerView>>) -> Vec<HealthRow> {
             "Local models",
             "None set up",
             Tone::Plain,
-            Some(
-                "Add a server in Settings → Local models to run models on this PC."
-                    .to_owned(),
-            ),
+            Some("Add a server in Settings → Local models to run models on this PC.".to_owned()),
         );
         row.pane = Some("localmodels".to_owned());
         return vec![row];
     }
-    list.iter().map(model_row).collect()
+    list.iter().map(|s| model_row(s, scrub)).collect()
 }
 
-fn model_row(s: &ServerView) -> HealthRow {
+fn model_row(s: &ServerView, scrub: Scrub) -> HealthRow {
     let id = format!("model-{}", s.id);
     let what = format!("{} server", kind_word(s.kind));
     let mut row = if !s.enabled {
-        let mut row = HealthRow::new(&id, Icon::Server, &s.name, "Off", Tone::Plain, Some(format!("{what}, turned off.")));
+        let mut row = HealthRow::new(
+            &id,
+            Icon::Server,
+            &s.name,
+            "Off",
+            Tone::Plain,
+            Some(format!("{what}, turned off.")),
+        );
         row.off = Some(true);
         row
     } else {
         match s.reachable {
             Some(true) => HealthRow::new(&id, Icon::Server, &s.name, "Up", Tone::Ok, Some(what)),
             Some(false) => {
-                let sub = match s.note.as_deref().filter(|n| !n.is_empty()) {
-                    Some(note) => note.to_owned(),
-                    None => format!("{what} did not answer the last time Helm asked."),
-                };
+                let sub = why_text(scrub, s.note.as_deref())
+                    .unwrap_or_else(|| format!("{what} did not answer the last time Helm asked."));
                 HealthRow::new(
                     &id,
                     Icon::Server,
@@ -287,9 +325,16 @@ pub fn tool_rows(
     servers: Look<Vec<McpServer>>,
     statuses: Look<Vec<ServerStatus>>,
     presets: Look<Vec<McpPreset>>,
+    scrub: Scrub,
 ) -> Vec<HealthRow> {
     let Some(list) = servers.value() else {
-        return vec![could_not_look("tools", Icon::Bolt, "Tool servers", servers.why())];
+        return vec![could_not_look(
+            "tools",
+            Icon::Bolt,
+            "Tool servers",
+            servers.why(),
+            scrub,
+        )];
     };
     let no_statuses: Vec<ServerStatus> = Vec::new();
     let statuses: &[ServerStatus] = statuses.value().unwrap_or(&no_statuses);
@@ -299,7 +344,7 @@ pub fn tool_rows(
         statuses.iter().map(|s| (s.server_id.as_str(), s)).collect();
     let mut rows: Vec<HealthRow> = list
         .iter()
-        .map(|s| tool_row(s, by_id.get(s.id.as_str()).copied(), presets))
+        .map(|s| tool_row(s, by_id.get(s.id.as_str()).copied(), presets, scrub))
         .collect();
     if !list.iter().any(is_google_server) {
         let mut row = HealthRow::new(
@@ -319,8 +364,13 @@ pub fn tool_rows(
     rows
 }
 
-fn tool_row(s: &McpServer, status: Option<&ServerStatus>, presets: &[McpPreset]) -> HealthRow {
-    let r = server_readiness(s, status, presets);
+fn tool_row(
+    s: &McpServer,
+    status: Option<&ServerStatus>,
+    presets: &[McpPreset],
+    scrub: Scrub,
+) -> HealthRow {
+    let r = server_readiness(s, status, presets, scrub);
     let (meta, tone) = match r.state {
         ReadinessState::Ready => ("Ready", Tone::Ok),
         ReadinessState::Off => ("Off", Tone::Plain),
@@ -346,6 +396,7 @@ pub fn schedule_rows(
     schedules: Look<Vec<Schedule>>,
     runs: Look<Vec<Run>>,
     now: i64,
+    scrub: Scrub,
 ) -> Vec<HealthRow> {
     let Some(list) = schedules.value() else {
         return vec![could_not_look(
@@ -353,6 +404,7 @@ pub fn schedule_rows(
             Icon::Clock,
             "Schedules",
             schedules.why(),
+            scrub,
         )];
     };
     let active: Vec<&Schedule> = list
@@ -376,8 +428,8 @@ pub fn schedule_rows(
     bad.sort_by_key(|(_, r)| std::cmp::Reverse(r.started_at));
     for (s, r) in &bad {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(e) = r.error.as_deref().filter(|e| !e.is_empty()) {
-            parts.push(e.to_owned());
+        if let Some(e) = why_text(scrub, r.error.as_deref()) {
+            parts.push(e);
         }
         parts.push(date_time_text(r.started_at));
         let mut row = HealthRow::new(
@@ -419,11 +471,7 @@ pub fn schedule_rows(
         "Turn one on in the Schedules view.".to_owned()
     } else {
         let head = match next {
-            Some((at, s)) => format!(
-                "Next: {} {}.",
-                s.definition.title,
-                relative_future(at, now)
-            ),
+            Some((at, s)) => format!("Next: {} {}.", s.definition.title, relative_future(at, now)),
             None => "Nothing waiting to run.".to_owned(),
         };
         let note = if runs.value().is_some() {
@@ -454,6 +502,7 @@ pub fn schedule_rows(
 /// row of its own.
 pub fn service_rows(
     source: Look<(Vec<Service>, Vec<serde_json::Value>, Option<String>)>,
+    scrub: Scrub,
 ) -> Vec<HealthRow> {
     let Some((services, looks, problem)) = source.value() else {
         return vec![could_not_look(
@@ -461,6 +510,7 @@ pub fn service_rows(
             Icon::Server,
             "Services on this PC",
             source.why(),
+            scrub,
         )];
     };
     if let Some(problem) = problem {
@@ -469,6 +519,7 @@ pub fn service_rows(
             Icon::Server,
             "Services on this PC",
             Some(problem),
+            scrub,
         )];
     }
     services
@@ -607,7 +658,7 @@ mod tests {
         voice: Look<VoiceView>,
         speaker: Look<SpeakerView>,
     ) -> Vec<HealthRow> {
-        hub_rows(connection, telegram, voice, speaker)
+        hub_rows(connection, telegram, voice, speaker, Scrub::Keep)
     }
 
     fn server(over: impl FnOnce(&mut ServerView)) -> ServerView {
@@ -839,7 +890,12 @@ mod tests {
             .as_deref()
             .is_some_and(|s| s.contains("Kitchen")));
         // A source that could not be had says so in its own row; the others still read.
-        let failed = hub(fail(), ok(telegram(|_| {})), ok(voice(|_| {})), ok(speaker(|_| {})));
+        let failed = hub(
+            fail(),
+            ok(telegram(|_| {})),
+            ok(voice(|_| {})),
+            ok(speaker(|_| {})),
+        );
         assert_eq!(row(&failed, "hub-line").meta, "Could not look");
         assert_eq!(row(&failed, "hub-line").tone, Tone::Warn);
         assert_eq!(row(&failed, "speaker").meta, "On");
@@ -847,19 +903,22 @@ mod tests {
 
     #[test]
     fn a_model_server_is_never_up_before_helm_has_asked_it() {
-        let rows = model_rows(ok(vec![server(|s| s.reachable = Some(true))]));
+        let rows = model_rows(ok(vec![server(|s| s.reachable = Some(true))]), Scrub::Keep);
         let up = row(&rows, "model-s1");
         assert_eq!(up.meta, "Up");
         assert_eq!(up.tone, Tone::Ok);
-        let rows = model_rows(ok(vec![server(|s| {
-            s.reachable = Some(false);
-            s.note = Some("It was starting.".into());
-        })]));
+        let rows = model_rows(
+            ok(vec![server(|s| {
+                s.reachable = Some(false);
+                s.note = Some("It was starting.".into());
+            })]),
+            Scrub::Keep,
+        );
         let silent = row(&rows, "model-s1");
         assert_eq!(silent.meta, "Did not answer");
         assert_eq!(silent.tone, Tone::Warn);
         assert_eq!(silent.sub.as_deref(), Some("It was starting."));
-        let rows = model_rows(ok(vec![server(|_| {})]));
+        let rows = model_rows(ok(vec![server(|_| {})]), Scrub::Keep);
         let unchecked = row(&rows, "model-s1");
         assert_eq!(unchecked.meta, "Not checked yet");
         assert_eq!(unchecked.tone, Tone::Plain);
@@ -867,17 +926,28 @@ mod tests {
             &(unchecked.meta.clone() + unchecked.sub.as_deref().unwrap_or("")),
             "Up"
         ));
-        let rows = model_rows(ok(vec![server(|s| s.enabled = false)]));
+        let rows = model_rows(ok(vec![server(|s| s.enabled = false)]), Scrub::Keep);
         let off = row(&rows, "model-s1");
         assert_eq!(off.off, Some(true));
         assert_eq!(off.meta, "Off");
-        assert_eq!(row(&model_rows(ok(vec![])), "models-none").meta, "None set up");
-        assert_eq!(row(&model_rows(fail()), "models").meta, "Could not look");
+        assert_eq!(
+            row(&model_rows(ok(vec![]), Scrub::Keep), "models-none").meta,
+            "None set up"
+        );
+        assert_eq!(
+            row(&model_rows(fail(), Scrub::Keep), "models").meta,
+            "Could not look"
+        );
     }
 
     #[test]
     fn the_tool_servers_read_the_mcp_panes_own_readiness_words() {
-        let rows = tool_rows(ok(vec![mcp_server(|_| {})]), ok(vec![]), ok(vec![]));
+        let rows = tool_rows(
+            ok(vec![mcp_server(|_| {})]),
+            ok(vec![]),
+            ok(vec![]),
+            Scrub::Keep,
+        );
         let idle = row(&rows, "tool-github");
         assert_eq!(idle.meta, "Ready");
         assert_eq!(idle.tone, Tone::Ok);
@@ -887,8 +957,11 @@ mod tests {
         );
         let rows = tool_rows(
             ok(vec![mcp_server(|_| {})]),
-            ok(vec![status(ServerState::Failed, |st| st.error = Some("It dropped.".into()))]),
+            ok(vec![status(ServerState::Failed, |st| {
+                st.error = Some("It dropped.".into())
+            })]),
             ok(vec![]),
+            Scrub::Keep,
         );
         let failed = row(&rows, "tool-github");
         assert_eq!(failed.meta, "Needs you");
@@ -898,20 +971,35 @@ mod tests {
             ok(vec![mcp_server(|_| {})]),
             ok(vec![status(ServerState::SigninRequired, |_| {})]),
             ok(vec![]),
+            Scrub::Keep,
         );
         let signin = row(&rows, "tool-github");
         assert_eq!(signin.sub.as_deref(), Some("Needs you to sign in."));
-        let rows = tool_rows(ok(vec![mcp_server(|s| s.enabled = false)]), ok(vec![]), ok(vec![]));
+        let rows = tool_rows(
+            ok(vec![mcp_server(|s| s.enabled = false)]),
+            ok(vec![]),
+            ok(vec![]),
+            Scrub::Keep,
+        );
         let off = row(&rows, "tool-github");
         assert_eq!(off.off, Some(true));
         assert_eq!(off.meta, "Off");
         // No Google server: mail says it is not set up, and where it gets set up.
-        let rows = tool_rows(ok(vec![mcp_server(|_| {})]), ok(vec![]), ok(vec![]));
+        let rows = tool_rows(
+            ok(vec![mcp_server(|_| {})]),
+            ok(vec![]),
+            ok(vec![]),
+            Scrub::Keep,
+        );
         let google = row(&rows, "google");
         assert_eq!(google.meta, "Not set up");
         assert_eq!(google.pane.as_deref(), Some("mcp"));
         assert_eq!(
-            row(&tool_rows(fail(), ok(vec![]), ok(vec![])), "tools").meta,
+            row(
+                &tool_rows(fail(), ok(vec![]), ok(vec![]), Scrub::Keep),
+                "tools"
+            )
+            .meta,
             "Could not look"
         );
     }
@@ -986,13 +1074,17 @@ mod tests {
                     start_at: None,
                 }
             });
-            let rows = schedule_rows(ok(vec![s]), ok(history("s1", &statuses)), NOW);
+            let rows = schedule_rows(ok(vec![s]), ok(history("s1", &statuses)), NOW, Scrub::Keep);
             let got: Vec<&str> = rows
                 .iter()
                 .filter(|r| r.id.starts_with("sched-run-"))
                 .map(|r| r.meta.as_str())
                 .collect();
-            assert_eq!(got, want.map(|w| vec![w]).unwrap_or_default(), "{seconds} {statuses:?}");
+            assert_eq!(
+                got,
+                want.map(|w| vec![w]).unwrap_or_default(),
+                "{seconds} {statuses:?}"
+            );
         }
         let daily = schedule(|x| {
             x.id = "s3".into();
@@ -1023,12 +1115,14 @@ mod tests {
             r.started_at = NOW - 60_000;
             r.scheduled_at = NOW - 60_000;
         })];
-        runs.extend(history("s1", &[RunStatus::Failed, RunStatus::Failed])
-            .into_iter()
-            .map(|mut r| {
-                r.scheduled_at -= 600_000;
-                r
-            }));
+        runs.extend(
+            history("s1", &[RunStatus::Failed, RunStatus::Failed])
+                .into_iter()
+                .map(|mut r| {
+                    r.scheduled_at -= 600_000;
+                    r
+                }),
+        );
         runs.push(run(|r| {
             r.schedule_id = "s3".into();
             r.status = RunStatus::Blocked;
@@ -1043,6 +1137,7 @@ mod tests {
             ok(vec![schedule(|_| {}), nightly, daily]),
             ok(runs),
             NOW,
+            Scrub::Keep,
         );
         assert_eq!(rows[0].tone, Tone::Danger);
         assert_eq!(rows[0].meta, "Failed");
@@ -1065,7 +1160,7 @@ mod tests {
             .as_deref()
             .is_some_and(|s| s.contains("Next: Check-in in 1h")));
         // Runs that could not be read are said, not hidden.
-        let unread = schedule_rows(ok(vec![schedule(|_| {})]), fail(), NOW);
+        let unread = schedule_rows(ok(vec![schedule(|_| {})]), fail(), NOW, Scrub::Keep);
         assert!(unread
             .last()
             .unwrap()
@@ -1073,7 +1168,11 @@ mod tests {
             .as_deref()
             .is_some_and(|s| s.contains("could not be read")));
         assert_eq!(
-            row(&schedule_rows(fail(), ok(vec![]), NOW), "schedules").meta,
+            row(
+                &schedule_rows(fail(), ok(vec![]), NOW, Scrub::Keep),
+                "schedules"
+            )
+            .meta,
             "Could not look"
         );
         // None on: says where to turn one on.
@@ -1081,6 +1180,7 @@ mod tests {
             ok(vec![schedule(|x| x.state = ScheduleState::Paused)]),
             ok(vec![]),
             NOW,
+            Scrub::Keep,
         );
         assert_eq!(none.last().unwrap().meta, "None on");
     }
@@ -1088,24 +1188,94 @@ mod tests {
     #[test]
     fn the_service_group_says_what_the_look_said() {
         // A list or a look that failed says so in one row of its own.
-        let rows = service_rows(ok((vec![svc("a")], vec![], Some("Looking took too long.".into()))));
+        let rows = service_rows(
+            ok((
+                vec![svc("a")],
+                vec![],
+                Some("Looking took too long.".into()),
+            )),
+            Scrub::Keep,
+        );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "services");
         assert_eq!(rows[0].meta, "Could not look");
         assert_eq!(rows[0].sub.as_deref(), Some("Looking took too long."));
         // A source that could not be had at all says so too.
-        let failed = service_rows(fail::<(Vec<Service>, Vec<serde_json::Value>, Option<String>)>());
+        let failed = service_rows(
+            fail::<(Vec<Service>, Vec<serde_json::Value>, Option<String>)>(),
+            Scrub::Keep,
+        );
         assert_eq!(failed[0].id, "services");
         assert_eq!(failed[0].meta, "Could not look");
         // No services listed: no rows; the place says there are none yet.
-        assert!(service_rows(ok((vec![], vec![], None))).is_empty());
+        assert!(service_rows(ok((vec![], vec![], None)), Scrub::Keep).is_empty());
         // One row per service, its card's words in it.
         let looks = vec![json!({"name": "a", "up": true, "ramBytes": 1024u64 * 1024})];
-        let rows = service_rows(ok((vec![svc("a")], looks, None)));
+        let rows = service_rows(ok((vec![svc("a")], looks, None)), Scrub::Keep);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "service-0");
         assert_eq!(rows[0].title, "a");
         assert_eq!(rows[0].meta, "Up");
         assert_eq!(rows[0].sub.as_deref(), Some("RAM 1 MB"));
+    }
+
+    #[test]
+    fn the_tool_s_answer_holds_no_reason_that_did_not_come_from_helm() {
+        const SECRET: &str = "sk-FAKE-0000-abcdef";
+        const PATH: &str = "C:/Users/someone/secret-token.txt";
+        let why = format!("could not read {PATH}: {SECRET}");
+        // Every source's error, holding a made-up secret and a path.
+        let connection = Look::Value(RelayConnectionView {
+            state: "offline".into(),
+            line_refusal: why.clone(),
+            config_problem: why.clone(),
+            ..Default::default()
+        });
+        let models = Look::Value(vec![ServerView {
+            reachable: Some(false),
+            note: Some(why.clone()),
+            ..server(|_| {})
+        }]);
+        let statuses = Look::Value(vec![status(ServerState::Failed, |st| {
+            st.error = Some(why.clone())
+        })]);
+        // A repeat that needs one finished run to be in trouble, so the row carries the error.
+        let schedules = Look::Value(vec![schedule(|x| {
+            x.definition.timing = Timing::Interval {
+                seconds: 86_400,
+                start_at: None,
+            }
+        })]);
+        let runs = Look::Value(vec![run(|r| {
+            r.status = RunStatus::Failed;
+            r.error = Some(why.clone());
+        })]);
+        let services = Look::Value((vec![svc("a")], vec![], Some(why.clone())));
+        let rows = |scrub: Scrub| -> Vec<HealthRow> {
+            let mut out: Vec<HealthRow> = Vec::new();
+            out.extend(hub_rows(
+                connection.clone(),
+                Look::Why(why.clone()),
+                Look::Why(why.clone()),
+                Look::Why(why.clone()),
+                scrub,
+            ));
+            out.extend(model_rows(models.clone(), scrub));
+            out.extend(tool_rows(
+                Look::Value(vec![mcp_server(|_| {})]),
+                statuses.clone(),
+                Look::Value(vec![]),
+                scrub,
+            ));
+            out.extend(schedule_rows(schedules.clone(), runs.clone(), NOW, scrub));
+            out.extend(service_rows(services.clone(), scrub));
+            out
+        };
+        let text = serde_json::to_string(&rows(Scrub::Fixed)).unwrap();
+        assert!(!text.contains(SECRET), "{text}");
+        assert!(!text.contains("secret-token"), "{text}");
+        // The control: the window's own answer keeps the words as they came.
+        let kept = serde_json::to_string(&rows(Scrub::Keep)).unwrap();
+        assert!(kept.contains(SECRET), "{kept}");
     }
 }
