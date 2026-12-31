@@ -1,5 +1,6 @@
-//! Installing a newer setup without being asked: shortly after Helm opens, and after a quiet spell
-//! in which no chat works and nobody touches the computer. On unless switched off.
+//! Installing a newer setup without being asked: shortly after Helm opens, at the first pause in
+//! typing and clicking, and after a quiet spell in which no chat works and nobody touches the
+//! computer. On unless switched off.
 //!
 //! It runs the same `update_install` as the button. Each setup file is tried once
 //! (`diagnostics/auto-update.json`), so one that fails cannot restart Helm over and over; the
@@ -21,26 +22,30 @@ pub const AUTOMATIC: PrefKey = PrefKey::classified("updateAutomatically");
 const QUIET: Duration = Duration::from_secs(30 * 60);
 /// The first look, once the window has had time to load: a restart needs its drafts saved.
 const OPENED: Duration = Duration::from_secs(30);
+/// The pause the look after launch waits for, so Helm never closes under someone typing, and for
+/// how long it goes on waiting for one.
+const PAUSE: Duration = Duration::from_secs(15);
+const OPENING: Duration = Duration::from_secs(5 * 60);
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 const ATTEMPT_FILE: &str = "auto-update.json";
 
 /// Seconds since the person last touched the keyboard or pointer, where the system says.
 pub type IdleFn = fn() -> Option<u64>;
 
-/// Look once after launch, then every minute, for as long as Helm runs.
+/// Look often in the first minutes, then every minute, for as long as Helm runs.
 pub async fn run(ctx: OpCtx, idle_secs: IdleFn) {
+    let started = tokio::time::Instant::now();
     tokio::time::sleep(OPENED).await;
-    let mut opened = true;
     loop {
-        look(&ctx, opened, idle_secs()).await;
-        opened = false;
-        tokio::time::sleep(LOOK_EVERY).await;
+        let opened = started.elapsed() < OPENING;
+        look(&ctx, opened, idle_secs).await;
+        tokio::time::sleep(if opened { PAUSE } else { LOOK_EVERY }).await;
     }
 }
 
-/// Install the newer setup if this is the moment, and say whether it was started. `opened` is the
-/// look right after launch, which does not wait for a quiet spell.
-pub(crate) async fn look(ctx: &OpCtx, opened: bool, idle: Option<u64>) -> bool {
+/// Install the newer setup if this is the moment, and say whether it was started. `opened` is a
+/// look soon after launch, which waits for a pause and not for a quiet spell.
+pub(crate) async fn look(ctx: &OpCtx, opened: bool, idle: impl Fn() -> Option<u64>) -> bool {
     let (Some(svc), Some(db), Some(workers), Some(profile)) = (
         ctx.services.get::<UpdateService>(),
         ctx.services.get::<Database>(),
@@ -49,10 +54,14 @@ pub(crate) async fn look(ctx: &OpCtx, opened: bool, idle: Option<u64>) -> bool {
     ) else {
         return false;
     };
-    if !switched_on(&db) || workers.0.holds_work() {
-        return false;
-    }
-    if !opened && !(idle.is_some_and(|s| s >= QUIET.as_secs()) && chats_quiet(&db)) {
+    let the_moment = || {
+        let wait = if opened { PAUSE } else { QUIET };
+        switched_on(&db)
+            && !workers.0.holds_work()
+            && idle().is_some_and(|s| s >= wait.as_secs())
+            && (opened || chats_quiet(&db))
+    };
+    if !the_moment() {
         return false;
     }
     // The update folder may be on a network share.
@@ -69,6 +78,10 @@ pub(crate) async fn look(ctx: &OpCtx, opened: bool, idle: Option<u64>) -> bool {
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     if tried.as_ref() == Some(&stamp) {
+        return false;
+    }
+    // A slow share took its time: someone may have come back, or a chat started.
+    if !the_moment() {
         return false;
     }
     // Written first: once the setup runs there is no later chance.

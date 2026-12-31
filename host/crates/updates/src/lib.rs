@@ -681,7 +681,7 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(2));
                     }
                 });
-                let started = auto::look(&ctx, opened, idle).await;
+                let started = auto::look(&ctx, opened, || idle).await;
                 done.store(true, Ordering::SeqCst);
                 acker.join().unwrap();
                 started
@@ -697,6 +697,7 @@ mod tests {
         switch(false);
         assert!(!look(true, long).await, "switched off");
         switch(true);
+        assert!(!look(true, Some(3)).await, "typing as Helm opens");
         assert!(
             !look(false, Some(60)).await,
             "the person is at the computer"
