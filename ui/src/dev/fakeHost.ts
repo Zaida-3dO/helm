@@ -364,6 +364,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
         profileId: '',
         hostDeviceId: '',
         sharedWith: [],
+        listHidden: false,
       },
       thread: {
         chatId: id,

@@ -622,6 +622,7 @@ export class NewChatController {
       profileId: '',
       hostDeviceId: this.device?.uid ?? '',
       sharedWith: [],
+      listHidden: false,
     };
   }
 

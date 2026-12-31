@@ -842,6 +842,15 @@ impl Placing<'_> {
                 log::warn!("relay: a Telegram group's new chat could not be muted");
             }
         }
+        // A group that only captures or keeps messages writes here all day: its chat stays out of
+        // the chat list, searchable and with its history, however old the chat is.
+        let hidden = matches!(group.mode, GroupMode::Capture | GroupMode::Archive);
+        if let Err(e) = self
+            .db
+            .write(|tx| helm_chats::store::set_list_hidden(tx, &chat, hidden))
+        {
+            log::warn!("relay: a Telegram group's chat could not be hidden or shown: {e}");
+        }
         Ok((chat, made))
     }
 
@@ -1226,14 +1235,31 @@ pub fn changed_chats(
         .collect()
 }
 
+/// Put every group's chat in line with the group's mode: the capture and archive modes keep
+/// their chat out of the chat list, the others do not. Idempotent, so a save that changed nothing
+/// writes nothing new and a chat made since its last message catches up here.
+pub fn sync_hidden(db: &Database, profile_dir: &Path, profile_id: &str, groups: &[TelegramGroup]) {
+    for g in groups {
+        let Some(chat) = current_chat(db, &tag_path(profile_dir, profile_id, &g.group_id)) else {
+            continue;
+        };
+        let hidden = matches!(g.mode, GroupMode::Capture | GroupMode::Archive);
+        if let Err(e) = db.write(|tx| helm_chats::store::set_list_hidden(tx, &chat, hidden)) {
+            log::warn!("relay: a group's chat could not be hidden or shown: {e}");
+        }
+    }
+}
+
 /// What a change to a person's groups made through the settings tools does once it is stored, as
-/// Settings' own save does: the idle workers of the group chats it touched are closed.
+/// Settings' own save does: the idle workers of the group chats it touched are closed, and their
+/// place in the chat list follows the new modes.
 pub fn retire_changed(
     db: Arc<Database>,
     rt: Arc<ChatRuntime>,
     profile_dir: PathBuf,
 ) -> crate::agent_settings::GroupsChanged {
     Arc::new(move |profile_id, before, after| {
+        sync_hidden(&db, &profile_dir, profile_id, after);
         for chat in changed_chats(&db, &profile_dir, profile_id, before, after) {
             rt.retire(&chat);
         }

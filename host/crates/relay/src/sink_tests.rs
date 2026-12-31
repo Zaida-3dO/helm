@@ -6533,6 +6533,7 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
             g("-100", GroupMode::Mention),
             g("-200", GroupMode::Listen),
             g("-400", GroupMode::Archive),
+            g("-450", GroupMode::Capture),
         ],
     )
     .unwrap();
@@ -6633,6 +6634,40 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
         "the stored words are searchable: {hits:?}"
     );
 
+    // The modes that only capture or keep messages write all day: their chats stay out of the
+    // chat list, and the modes that answer do not.
+    sink.deliver_group(group_msg("k1", "-450", 1, "kept for the record", false))
+        .await
+        .unwrap();
+    let chats450 = chats_in("-450");
+    assert_eq!(chats450.len(), 1);
+    let flag = |id: &str| -> bool {
+        e.db.snapshot(|tx| {
+            tx.query_row("SELECT list_hidden FROM chats WHERE id = ?1", [id], |r| {
+                r.get::<_, bool>(0)
+            })
+        })
+        .unwrap()
+    };
+    assert!(flag(&chat4), "the archive group's chat is out of the list");
+    assert!(
+        flag(&chats450[0].0),
+        "the capture group's chat is out of the list"
+    );
+    assert!(!flag(&chat), "a mention group's chat is listed");
+    assert!(!flag(&chats[0].0), "a listen group's chat is listed");
+
+    // A save that changes a mode puts the chat back in the list.
+    let relisted = [
+        g("-100", GroupMode::Mention),
+        g("-200", GroupMode::Listen),
+        g("-400", GroupMode::Listen),
+        g("-450", GroupMode::Listen),
+    ];
+    tg_groups::save_groups(&tg_groups::groups_path(&prof, &pid), &relisted).unwrap();
+    tg_groups::sync_hidden(&e.db, &prof, &pid, &relisted);
+    assert!(!flag(&chat4), "a listen group's chat is listed again");
+
     // Not set up here: acknowledged, no chat, and offered in Settings.
     sink.deliver_group(group_msg("f", "-300", 1, "hello?", true))
         .await
@@ -6646,7 +6681,7 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
             .collect::<Vec<_>>(),
         ["-300"]
     );
-    assert_eq!(view.chats.len(), 3);
+    assert_eq!(view.chats.len(), 4);
     // Each group's chat was muted once, when it was made, so its turns raise no toasts.
     let mut muted: Vec<Value> = e
         .ops
