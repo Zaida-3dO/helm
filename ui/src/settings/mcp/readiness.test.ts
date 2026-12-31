@@ -105,6 +105,9 @@ test('the browser preset starts at the broker entry with its variables filled in
   assert.equal(brokerMissing({ ...filled, transport: { ...filled.transport, env: env({ BROKER_ATTACHED_BROWSERS: { kind: 'literal', value: '' } }) } }), "Needs your browser's name.");
   assert.equal(brokerMissing({ ...filled, transport: { ...filled.transport, env: env({ BROKER_ATTACHED_EXTENSION_ID: { kind: 'literal', value: '' } }) } }), "Needs your browser's extension id.");
   assert.equal(brokerMissing({ ...filled, transport: { ...filled.transport, env: env({ BROKER_BROWSER_BRAVE_PATH: { kind: 'literal', value: '' } }) } }), "Needs your browser's program path.");
+  // Started with an env file, the settings live in that file, so no row is asked for.
+  const fromFile: McpServer = { ...d, transport: { type: 'stdio', command: 'node.exe', args: ['--env-file=C:\\bb\\broker.env', 'C:\\bb\\broker-tool.js'], env: { BROKER_ATTACHED_ACT_SITES: { kind: 'literal', value: 'shop.example' } } } };
+  assert.equal(serverReadiness(fromFile, undefined, [broker]).state, 'ready', 'an env file holds the browser settings');
   // Renaming after a reload: the saved name came back sealed (no value), so the one program row
   // is the one that follows the new name; a typed name moves its own row; a half-typed bad name
   // moves nothing.

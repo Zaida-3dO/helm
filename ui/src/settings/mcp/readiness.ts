@@ -86,9 +86,11 @@ function rowFilled(r: ValueRef | undefined): boolean {
 /** What a browser-preset server still needs before the broker can run beside your browser:
  * a browser name, its extension id, and the path of that browser's program (named after the
  * browser). The connect token is optional — it only skips the connect page on reconnect — so a
- * missing token is not a missing thing. Null when nothing is missing. */
+ * missing token is not a missing thing. Null when nothing is missing, and when the program is
+ * started with an env file: its settings are in that file, which this page does not read. */
 export function brokerMissing(s: McpServer): string | null {
   if (s.transport.type !== 'stdio') return null;
+  if (s.transport.args?.some((a) => /^--env-file(-if-exists)?(=.|$)/.test(a))) return null;
   const env = s.transport.env ?? {};
   if (!rowFilled(env.BROKER_ATTACHED_BROWSERS)) return "Needs your browser's name.";
   if (!rowFilled(env.BROKER_ATTACHED_EXTENSION_ID)) return "Needs your browser's extension id.";
