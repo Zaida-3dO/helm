@@ -309,8 +309,7 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
       await marked.first().waitFor({ timeout: 10_000 });
       assert.equal((await marked.first().textContent())?.toLowerCase(), "ordenador");
       await marked.first().hover();
-      await esPage().waitForSelector(tid("es-gloss"), { timeout: 5_000 });
-      assert.match((await esPage().locator(tid("es-gloss")).textContent()) ?? "", /comput/i);
+      await esPage().locator(tid("es-card-meaning")).filter({ hasText: /comput/i }).waitFor({ timeout: 5_000 });
       // Right-click, Show original: the English comes back for this message only.
       await esPage().mouse.move(5, 5);
       await reply.locator(tid("es-body")).click({ button: "right" });
@@ -321,16 +320,9 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
       await reply.click({ button: "right", position: { x: 40, y: 12 } });
       await esPage().locator(tid("row-menu")).getByText("Show in Spanish").click();
       await reply.locator(tid("es-body")).waitFor({ timeout: 5_000 });
-      // A selection inside the Spanish translates into English.
-      await esPage().evaluate(() => {
-        const body = document.querySelector('[data-role="assistant"] [data-testid="es-body"]');
-        if (body) document.getSelection()?.selectAllChildren(body);
-      });
-      await esPage().waitForSelector(tid("selection-toolbar"), { timeout: 5_000 });
-      await esPage().waitForTimeout(450);
-      await esPage().locator(`${tid("selection-toolbar")} [data-action="es-translate"]`).click();
-      await esPage().waitForSelector(tid("es-span-text"), { timeout: 20_000 });
-      assert.match((await esPage().locator(tid("es-span-text")).textContent()) ?? "", /You said: hello/);
+      // A selection let go inside the Spanish opens the card with its English.
+      await reply.locator(tid("es-body")).click({ clickCount: 3, position: { x: 40, y: 12 } });
+      await esPage().locator(tid("es-card-meaning")).filter({ hasText: /You said: hello/ }).waitFor({ timeout: 20_000 });
       // The history is exactly what was typed and what the agent said: no Spanish in it.
       const page = (await api(esPage(), "transcript_page", { chatId: chat })) as { messages: { role: string; text: string }[] };
       assert.equal(page.messages.find((m) => m.role === "user")?.text, typed);

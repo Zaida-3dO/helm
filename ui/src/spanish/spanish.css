@@ -70,21 +70,6 @@
   white-space: pre-wrap;
 }
 
-.es-gloss {
-  position: fixed;
-  z-index: var(--z-tooltip);
-  max-width: 260px;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--text);
-  pointer-events: none;
-}
-
 .es-chip {
   display: inline-flex;
   align-items: center;

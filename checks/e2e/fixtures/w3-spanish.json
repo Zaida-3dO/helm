@@ -9,6 +9,7 @@
       }
     },
     { "task": "render", "contains": "hello there my friend", "answer": { "spanish": "Hola, mi amigo.", "words": [] } },
+    { "task": "word", "contains": "ordenador", "answer": { "words": [{ "key": "ordenador", "unit": "ordenador", "meaning": "computer", "other": [], "en": "the [computer] is big" }] } },
     { "task": "span", "contains": "dijiste", "answer": { "text": "You said: hello, the computer is big." } }
   ]
 }

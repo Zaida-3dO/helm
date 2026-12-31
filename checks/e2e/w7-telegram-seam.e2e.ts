@@ -273,6 +273,9 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     // Screening off here too: the buttons go out as they always did.
     const saved = await telegramSettings();
     await saveTelegram({ ...saved, gate: false, approvals: true });
+    // Said to be away: otherwise anyone typing at this PC during the check keeps the ask in Helm.
+    await api(page, "afk_settings", { settings: AWAY_BY_HAND });
+    await api(page, "afk_set", { on: true });
     try {
       const mark = tg!.sent.length;
       tg!.message(ALLOWED_USER, "[E2] tidy the folder");
@@ -298,6 +301,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
       const lines = (tPage.messages as Json[]).filter((r) => r.role === "context" && r.details?.contextKind === "telegram").map((r) => r.text);
       assert.deepEqual(lines.filter((t: string) => t.startsWith("Answered from Telegram")), ["Answered from Telegram: Allow once", "Answered from Telegram: Deny"]);
     } finally {
+      await api(page, "afk_set", { on: false });
       await saveTelegram(saved);
     }
   });
