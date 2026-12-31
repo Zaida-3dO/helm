@@ -1,0 +1,18 @@
+[package]
+name = "helm-health"
+description = "The Health page's rows: what each surface of this PC says about itself, made in one place for the desktop page and the phone's app_health tool."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+helm-chats = { path = "../chats" }
+helm-localmodels = { path = "../localmodels" }
+helm-mcp = { path = "../mcp" }
+helm-relay = { path = "../relay" }
+helm-schedules = { path = "../schedules" }
+helm-services = { path = "../services" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
