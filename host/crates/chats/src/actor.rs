@@ -1143,7 +1143,15 @@ impl Actor {
 
     fn set_submission(&self, sid: &str, state: SubmissionState) {
         let st = store::state_str(state);
-        self.write(|t| t.execute("UPDATE submissions SET state = ?1 WHERE id = ?2", (st, sid)));
+        let chat = &self.chat_id;
+        // Only its own: a roll over moves waiting messages to the successor, and an order to send
+        // one can still be on its way here.
+        self.write(|t| {
+            t.execute(
+                "UPDATE submissions SET state = ?1 WHERE id = ?2 AND chat_id = ?3",
+                (st, sid, chat),
+            )
+        });
     }
 
     fn submission(&self, sid: &str) -> Option<Submission> {

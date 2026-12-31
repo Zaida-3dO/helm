@@ -328,10 +328,14 @@ impl WaitsService {
                     .map(|(id, title)| (id.as_str(), title.as_str())),
             ) {
                 Delivery::Sent | Delivery::Gone => {
-                    let _ = self.db.write(|tx| store::mark_delivered(tx, &w.id));
+                    let _ = self
+                        .db
+                        .write(|tx| store::mark_delivered(tx, &w.id, &w.chat_id));
                 }
                 Delivery::GaveUp => {
-                    let _ = self.db.write(|tx| store::mark_given_up(tx, &w.id));
+                    let _ = self
+                        .db
+                        .write(|tx| store::mark_given_up(tx, &w.id, &w.chat_id));
                 }
                 Delivery::Retry => {}
             }
@@ -1004,6 +1008,20 @@ mod tests {
             .iter()
             .any(|m| m.1 == delivery_id("t1") && m.2.contains("timeout")));
         assert!(svc.list(None).unwrap().iter().all(|w| w.id != "d1"));
+
+        // A roll over moved the wait while its message was being sent to the old chat: what
+        // became of that send settles nothing, and the message stays owed to the successor.
+        db.write(|tx| {
+            tx.execute(
+                "UPDATE agent_waits SET delivered = 0, chat_id = 'c5' WHERE id = 't1'",
+                [],
+            )?;
+            store::mark_delivered(tx, "t1", "c3")?;
+            store::mark_given_up(tx, "t1", "c3")
+        })
+        .unwrap();
+        let owed = db.snapshot(store::undelivered).unwrap();
+        assert!(owed.iter().any(|(w, _)| w.id == "t1" && w.chat_id == "c5"));
 
         // Pull requests are polled when due, then backed off; a failed poll never fires.
         svc.declare(&wait(

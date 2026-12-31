@@ -1,6 +1,6 @@
 //! When a chat rolls itself over: the checks behind the automatic roll over.
 //!
-//! At the end of a turn the chat's real context size (the figure the composer's gauge and the
+//! A turn that does not end is checked at its replies too ([`over_mid_turn`]). At the end of a turn the chat's real context size (the figure the composer's gauge and the
 //! large-chat bar show, [`crate::turn_usage::context_reported_at`]) is compared with the size it
 //! rolls over at ([`RollSize`]): the chat's own size when it has one, else the one set for its
 //! model (`rolloverTokensByModel`), else the `rolloverTokens` setting, and never more than the
@@ -319,6 +319,30 @@ pub(crate) fn over_the_line(
     Ok(crate::turn_usage::context_reported_at(tx, chat_id)
         .map(|(n, _)| n)
         .filter(|n| *n >= line))
+}
+
+/// Whether a running turn that has reached `reached` tokens is asked to roll over without waiting
+/// for its end: a tenth past the chat's line, so a turn that is about to end still does so first,
+/// and with real work behind it since the chat started.
+pub(crate) fn over_mid_turn(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    window: Option<Window>,
+    reached: u64,
+) -> rusqlite::Result<bool> {
+    let Some(line) = size(tx, chat_id, window)?.and_then(|s| s.at) else {
+        return Ok(false);
+    };
+    let start = crate::turn_usage::first_context(tx, chat_id).unwrap_or(0);
+    if reached < (line + line / 10).max(start + WORK_TOKENS) {
+        return Ok(false);
+    }
+    tx.query_row(
+        "SELECT archived = 0 AND side_source_id IS NULL AND status = 'running'
+         FROM chats WHERE id = ?1",
+        [chat_id],
+        |r| r.get(0),
+    )
 }
 
 /// The line the old chat gets when Helm starts the roll over by itself: one sentence on screen.
