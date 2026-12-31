@@ -2336,6 +2336,17 @@ impl helm_core::lifecycle::WorkerDrain for RuntimeDrain {
     fn running_work(&self) -> Vec<String> {
         self.0.running_titles()
     }
+    fn holds_work(&self) -> bool {
+        !self.0.running_titles().is_empty()
+            || self
+                .0
+                .sh
+                .actors
+                .lock()
+                .unwrap()
+                .values()
+                .any(|h| h.live.lock().unwrap().thread.holds_work())
+    }
     fn live_workers(&self) -> usize {
         self.0
             .sh

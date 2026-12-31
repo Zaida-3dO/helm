@@ -594,6 +594,10 @@ fn run_app(
                 );
             }
             loginimport::start_carrying(&runtime, &dispatcher.ctx().services);
+            tauri::async_runtime::spawn(helm_updates::auto::run(
+                dispatcher.ctx().clone(),
+                helm_afk::signals::idle_secs,
+            ));
             app.manage(dispatcher);
             pet::start(&handle, &db, profile.path("webview"), debug);
 

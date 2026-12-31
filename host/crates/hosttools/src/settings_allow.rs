@@ -168,6 +168,7 @@ const NAMES: &[(&str, &str)] = &[
     ("savedLogins", "Saved passwords"),
     ("skipPermissions", "Chats run without permission checks"),
     ("stallMinutes", "Minutes before a chat may be stuck"),
+    ("updateAutomatically", "Install updates automatically"),
     ("updateSource", "Update folder"),
     ("updateWithoutAsking", "Update Helm without asking"),
     ("vaults", "Obsidian vaults"),

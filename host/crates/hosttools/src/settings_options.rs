@@ -476,6 +476,12 @@ fn table() -> Vec<Entry> {
             about: "Whether new library items of 25 MB or less are fetched to this computer at once, so the photo just sent from the phone is already here.",
         },
         Entry {
+            key: "updateAutomatically",
+            kind: Kind::Bool,
+            default: || json!(true),
+            about: "Whether Helm installs a newer version from the update folder by itself: when it opens, or after 30 quiet minutes with no chat working and nobody at the computer.",
+        },
+        Entry {
             key: "globalHotkey",
             kind: Kind::Text { max: 64 },
             default: || json!("Ctrl+Alt+H"),
