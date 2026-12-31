@@ -15,6 +15,8 @@ import { appendBlock, withItemContext } from '../tasks/context.ts';
 import { deviceOps, type DevicesList, type RemoteProject } from '../devices/api.ts';
 import { deviceState } from '../devices/state.ts';
 import { discardUntouched } from './api.ts';
+import { PLACEHOLDER } from '../composer/loginLink.ts';
+import { loginOps } from '../settings/passwords/api.ts';
 import { NO_DEFAULT_BOARD, type DefaultBoardState } from './boards.ts';
 import { boardFor, folderProjectFor, isOpenBoard, needsFolder, pushRecent, readRecents, resolveFolder, samePath, type ResolvedFolder } from './places.ts';
 
@@ -126,7 +128,7 @@ export class NewChatController {
    * images already uploaded to it. The next try in the same place reuses it; any other outcome
    * asks the host to discard it, which it does only while the chat is still untouched.
    */
-  private made: { chat: ChatRecord; key: string; uploads: Map<string, string> } | null = null;
+  private made: { chat: ChatRecord; key: string; uploads: Map<string, string>; linked?: boolean } | null = null;
   /** The same for a chat made on another device: the next try sends to it instead of making another. */
   private madeRemote: { chatId: string; key: string; uploads: Map<string, string>; moded?: boolean } | null = null;
 
@@ -495,7 +497,16 @@ export class NewChatController {
     // A send still running owns the chat it made; it clears or keeps it when it settles.
     if (!m || this.sending) return;
     this.made = null;
-    if (this.env) void discardUntouched(this.env.api, m.chat.id).catch(() => undefined);
+    if (!this.env) return;
+    // Its login links wait for the next chat the page makes.
+    if (m.linked) void this.moveLinks(this.env, m.chat.id, this.draft?.id ?? DRAFT_PREFIX);
+    void discardUntouched(this.env.api, m.chat.id).catch(() => undefined);
+  }
+
+  /** A link pasted on the page is kept under the draft: hand it to the chat made from it. */
+  private async moveLinks(env: NewChatEnv, from: string, to: string): Promise<void> {
+    // A card that could not be moved still works; only the chat goes untold.
+    await loginOps(env.api).moveLinks(from, to).catch(() => undefined);
   }
 
   /** Where the draft would be created: the board and the resolved folder. */
@@ -742,6 +753,10 @@ export class NewChatController {
       env.storeChat(chat);
     }
     const chat = made.chat;
+    if (text.includes(PLACEHOLDER)) {
+      made.linked = true;
+      await this.moveLinks(env, DRAFT_PREFIX, chat.id);
+    }
     const ids: string[] = [];
     for (const id of extras.attachments ?? []) {
       const ref = d.refs.get(id);
@@ -835,6 +850,7 @@ export class NewChatController {
       if (picked?.permissionMode) await env.api('chat_set_permission_mode', { chatId: made.chatId, mode: picked.permissionMode });
       made.moded = true;
     }
+    if (text.includes(PLACEHOLDER)) await this.moveLinks(env, DRAFT_PREFIX, made.chatId);
     const attachments = await this.uploadRemote(env, made, extras.attachments ?? []);
     const result = await env.ops.send(made.chatId, submissionId, text, action, 0, { ...extras, attachments });
     try {

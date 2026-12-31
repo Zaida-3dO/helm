@@ -6,14 +6,14 @@
 //! |---|---|---|
 //! | `waiting` | the link | a login is waiting; open it |
 //! | `ready` | the password read from the page | save this login? |
-//! | `gone` | nothing | the link is no longer valid |
+//! | `gone` | the link | it could not be read; try again |
 //! | `empty` | nothing | the link holds no password |
 //!
 //! A link pasted into a chat that runs on another PC is carried there ([`Logins::carry`]) and
-//! forgotten here.
+//! forgotten here. While that PC refuses it, the card shows here and says why.
 
 use crate::secret::Password;
-use crate::service::Logins;
+use crate::service::{lock, valid_username, Logins};
 use crate::site;
 use crate::store::{self, Login};
 use helm_core::share_link::LinkKeeper;
@@ -21,6 +21,7 @@ use helm_ipc::{ApiError, AppEvent};
 use rusqlite::{params, OptionalExtension, Row, Transaction};
 use sha2::{Digest, Sha256};
 use std::future::Future;
+use std::path::Path;
 use zeroize::Zeroizing;
 
 /// How long a link, or the login read from it, is held.
@@ -54,6 +55,15 @@ impl Stage {
             _ => Stage::Empty,
         }
     }
+}
+
+/// What became of a link sent to the PC that runs its chat.
+pub enum Sent {
+    Arrived,
+    /// That PC could not be reached; it is tried again.
+    Away,
+    /// That PC answered and will not take it, with why in words for the person.
+    Refused(String),
 }
 
 /// A held link or login, as the card shows it. It holds no secret.
@@ -150,6 +160,51 @@ impl Logins {
         }
     }
 
+    /// At startup: delete the sealed files a crash or a failed write left without a row.
+    pub fn forget_orphans(&self, folder: &Path) {
+        let Ok(files) = std::fs::read_dir(folder) else {
+            return;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let Some(name) = name.to_str().and_then(|n| n.strip_suffix(".cred")) else {
+                continue;
+            };
+            let held = name
+                .strip_prefix("loginlink-")
+                .or_else(|| name.strip_prefix("loginread-"));
+            if held.is_some_and(|id| self.card(id).is_err_and(|e| e.code == "not_found")) {
+                if let Err(e) = self.creds.forget(name) {
+                    log::warn!("saved logins: a shared login's file stayed: {e}");
+                }
+            }
+        }
+    }
+
+    /// Give the links held for `from` to the chat `to`. `from` is a chat's or a draft's id, or
+    /// `draft:` alone for every draft of the New chat page.
+    pub fn move_links(&self, from: &str, to: &str) -> Result<usize, ApiError> {
+        let moved = self
+            .db
+            .write::<_, rusqlite::Error>(|tx| {
+                tx.execute(
+                    "UPDATE login_links SET chat_id = ?2
+                     WHERE chat_id = ?1 OR (?1 = 'draft:' AND substr(chat_id, 1, 6) = ?1)",
+                    [from, to],
+                )
+            })
+            .map_err(db_error)?;
+        if moved > 0 {
+            self.cards_changed();
+        }
+        Ok(moved)
+    }
+
+    /// Why the PC that runs a held link's chat will not take it.
+    pub fn refusal(&self, id: &str) -> Option<String> {
+        lock(&self.refused).get(id).cloned()
+    }
+
     fn hold(&self, chat_id: &str, link: &str, now: i64) -> Result<String, String> {
         let mark: String = Sha256::digest(link.as_bytes())
             .iter()
@@ -234,9 +289,9 @@ impl Logins {
             .map_err(db_error)
     }
 
-    /// The link of a card still waiting, for the import window.
+    /// The link of a card still to be read, for the import window.
     pub fn link(&self, id: &str) -> Result<Zeroizing<String>, ApiError> {
-        if self.card(id)?.stage != Stage::Waiting {
+        if !matches!(self.card(id)?.stage, Stage::Waiting | Stage::Gone) {
             return Err(not_held());
         }
         let name = link_file(id);
@@ -265,10 +320,13 @@ impl Logins {
         self.creds
             .write(&name, &identity(&name), password.expose().as_bytes())
             .map_err(|e| ApiError::internal(format!("The password could not be stored: {e}")))?;
-        self.set_stage(id, Stage::Ready, &site, username.trim())
+        // One that could not be saved is left for the person to type on the card.
+        let username = Some(username.trim()).filter(|u| valid_username(u));
+        self.set_stage(id, Stage::Ready, &site, username.unwrap_or(""))
     }
 
-    /// The link gave no login: `Gone` (no longer valid) or `Empty` (no password behind it).
+    /// The link gave no login: `Gone` (the page could not show it: used up, or no network, so
+    /// the link is kept to be tried again) or `Empty` (no password behind it).
     pub fn read_nothing(&self, id: &str, stage: Stage) -> Result<(), ApiError> {
         self.set_stage(id, stage, "", "")
     }
@@ -288,8 +346,10 @@ impl Logins {
                 )
             })
             .map_err(db_error)?;
-        if let Err(e) = self.creds.forget(&link_file(id)) {
-            log::warn!("saved logins: a used link's file stayed: {e}");
+        if stage != Stage::Gone {
+            if let Err(e) = self.creds.forget(&link_file(id)) {
+                log::warn!("saved logins: a used link's file stayed: {e}");
+            }
         }
         self.cards_changed();
         Ok(())
@@ -335,18 +395,20 @@ impl Logins {
             })
             .map_err(db_error)?;
         self.forget_held(id);
+        lock(&self.refused).remove(id);
         self.cards_changed();
         Ok(card)
     }
 
     /// One pass of carrying: each waiting link whose chat runs elsewhere (`away`) is sent there
-    /// and forgotten here once that PC has it.
+    /// and forgotten here once that PC has it. One it refuses is tried again, so that an update
+    /// there is enough.
     pub async fn carry<F>(
         &self,
         away: impl Fn(&str) -> bool,
         send: impl Fn(String, Zeroizing<String>) -> F,
     ) where
-        F: Future<Output = bool>,
+        F: Future<Output = Sent>,
     {
         let Ok(cards) = self.cards(helm_core::now_ms()) else {
             return;
@@ -358,10 +420,19 @@ impl Logins {
             let Ok(link) = self.link(&card.id) else {
                 continue;
             };
-            if send(card.chat_id, link).await {
-                if let Err(e) = self.discard(&card.id) {
-                    log::warn!("{}", e.message);
+            match send(card.chat_id, link).await {
+                Sent::Arrived => {
+                    if let Err(e) = self.discard(&card.id) {
+                        log::warn!("{}", e.message);
+                    }
                 }
+                Sent::Refused(why) => {
+                    let before = lock(&self.refused).insert(card.id, why.clone());
+                    if before.as_ref() != Some(&why) {
+                        self.cards_changed();
+                    }
+                }
+                Sent::Away => {}
             }
         }
     }

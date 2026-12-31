@@ -18,8 +18,13 @@ export interface SavedLogin {
 export interface LoginCard {
   id: string;
   chatId: string;
-  /** `waiting` to be read, `ready` to save, `gone` (link no longer valid) or `empty` (no password). */
-  stage: 'waiting' | 'ready' | 'gone' | 'empty';
+  /**
+   * `waiting` to be read, `ready` to save, `gone` (the page gave no login), `empty` (no password) or
+   * `stuck` (the PC that runs its chat will not take it).
+   */
+  stage: 'waiting' | 'ready' | 'gone' | 'empty' | 'stuck';
+  /** Why a `stuck` link stays here. */
+  why?: string;
   site: string;
   username: string;
   /** Saving replaces a password already saved for this site and user name. */
@@ -36,6 +41,8 @@ export function loginOps(api: Api) {
     undo: (id: string) => api<Record<string, never>>('logins_undo', { id }),
     /** Hand caught share links to the host, which seals them. */
     keepLinks: (chatId: string, links: string[]) => api<{ kept: number }>('login_link_keep', { chatId, links }),
+    /** Give the links kept for `from` (a draft id, or `draft:` for every draft) to the chat `to`. */
+    moveLinks: (from: string, to: string) => api<{ kept: number }>('login_link_keep', { chatId: to, links: [], from }),
     cards: () => api<{ cards: LoginCard[] }>('login_cards', {}),
     openImport: (id: string) => api<Record<string, never>>('login_import_open', { id }),
     saveCard: (id: string, site: string, username: string) => api<{ note: string | null }>('login_card_save', { id, site, username }),

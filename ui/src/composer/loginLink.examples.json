@@ -98,6 +98,22 @@
       "links": [
         "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       ]
+    },
+    {
+      "name": "without https",
+      "text": "see share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef thanks",
+      "redacted": "see [login link kept by Helm] thanks",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    },
+    {
+      "name": "without https, alone",
+      "text": "share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "redacted": "[login link kept by Helm]",
+      "links": [
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
     }
   ],
   "misses": [
@@ -140,6 +156,10 @@
     {
       "name": "the site alone",
       "text": "see https://share.dashlane.com/ for details"
+    },
+    {
+      "name": "without https, another host ending the same way",
+      "text": "not-share.dashlane.com/00000000-1111-2222-3333-444444444444#0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     }
   ]
 }

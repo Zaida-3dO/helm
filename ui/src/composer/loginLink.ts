@@ -8,8 +8,10 @@ export const PLACEHOLDER = '[login link kept by Helm]';
 /** A line break inside a link, as a wrapped one has, with the spaces around it. */
 const GAP = String.raw`(?:[ \t]*[\r\n][ \t\r\n]*)?`;
 const each = (chars: string) => [...chars].map((c) => (/[.]/.test(c) ? `\\${c}` : c)).join(GAP);
+// Without its scheme, the host must not be the tail of another name or address.
+const START = `(?:${each('https://')}${GAP}|(?<![a-z0-9./-]))`;
 const LINK = new RegExp(
-  `${each('https://share.dashlane.com/')}((?:${GAP}[0-9a-f-]){36})${GAP}(?:#|%${GAP}2${GAP}3)((?:${GAP}[0-9a-f]){128})`,
+  `${START}${each('share.dashlane.com/')}((?:${GAP}[0-9a-f-]){36})${GAP}(?:#|%${GAP}2${GAP}3)((?:${GAP}[0-9a-f]){128})`,
   'gi',
 );
 

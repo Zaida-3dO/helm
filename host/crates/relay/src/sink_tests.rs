@@ -2849,6 +2849,49 @@ async fn outside_calls_reach_reads_and_sends_cross_to_another_pc() {
         );
         assert!(sent.text.ends_with("\n\nCross-PC note."));
     }
+    // A share link never crosses: not from outside Helm, and not from one of this PC's chats.
+    let link = format!(
+        "take https://share.dashlane.com/00000000-1111-2222-3333-444444444444#{}",
+        "a".repeat(128)
+    );
+    let args = json!({"chatId": MIRRORED, "message": link, "kind": "update", "mode": "steer"});
+    let call = crate::gate::admit("app_send_message", &args).unwrap();
+    exec.run("remote-caller", Some("person-s"), call)
+        .await
+        .unwrap();
+    e.db.write(|tx| {
+        tx.execute_batch(
+            "INSERT INTO projects(id, name, created_at) VALUES ('pr-sam', 'S', 1);
+             INSERT INTO chats(id, project_id, profile_id, created_at, updated_at)
+             VALUES ('0f0f0f0f-7777-8888-9999-00000000000a', 'pr-sam', 'p-sam', 1, 1);",
+        )
+    })
+    .unwrap();
+    let wiring = exec.wiring().unwrap();
+    let answer = wiring
+        .tools
+        .call(
+            wiring.services.clone(),
+            wiring.events.clone(),
+            &helm_hosttools::Caller {
+                chat_id: "0f0f0f0f-7777-8888-9999-00000000000a".to_owned(),
+                restricted: None,
+            },
+            &helm_hosttools::ChatRequest {
+                id: "r1".to_owned(),
+                operation: "app_send_message".to_owned(),
+                args: args.clone(),
+                caller: Some(helm_hosttools::CallerBinding::default()),
+            },
+        )
+        .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let crossed = std::mem::take(&mut *watcher.sent.lock().unwrap());
+    assert_eq!(crossed.len(), 2);
+    for sent in crossed {
+        assert!(!sent.text.contains(&"a".repeat(20)), "{}", sent.text);
+        assert!(sent.text.contains(helm_core::share_link::PLACEHOLDER));
+    }
     // An archived copy refuses, and a chat no copy holds stays unknown.
     let call = crate::gate::admit(
         "app_send_message",

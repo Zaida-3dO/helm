@@ -2,7 +2,7 @@
 // taken out of it, the card opens the import window on a local copy of the share page
 // (HELM_TEST_SHARE_PAGE), Helm presses "I accept" once and reads the fields, and the second card
 // saves it. The page tries to call Helm and is refused; neither the link's key nor the password is
-// left anywhere in the profile.
+// left anywhere in the profile. A link pasted on the New chat page belongs to the chat it starts.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks -- --files w11-shared-login`.
 
@@ -27,6 +27,7 @@ const key = (variant: number) => `${variant}${KEY.slice(1)}`;
 const GOOD = 1;
 const SPENT = 2;
 const NO_SITE = 3;
+const FROM_NEW_CHAT = 4;
 
 /** A hand-written stand-in for the share page: the same labels and test ids, nothing else. */
 const PAGE = `<!doctype html><meta charset="utf-8"><title>Shared item</title>
@@ -176,6 +177,7 @@ describe("a login shared as a link", { timeout: 6 * 60_000 }, () => {
     await page().waitForSelector(card("gone"), { timeout: 45_000 });
     await looks("gone");
     assert.equal(count("accepted=1", SPENT), 1, "pressed once only");
+    assert.equal(await page().textContent(`${card("gone")} ${tid("login-card-open")}`), "Try again", "the link is kept");
     await page().click(tid("login-card-refuse"));
     await page().waitForSelector(tid("login-card"), { state: "detached", timeout: 15_000 });
 
@@ -192,5 +194,26 @@ describe("a login shared as a link", { timeout: 6 * 60_000 }, () => {
     for (const v of [SPENT, NO_SITE]) assert.deepEqual(holding(key(v).slice(0, 48)), []);
     const held = fs.readdirSync(path.join(profile, "credentials")).filter((f) => f.startsWith("loginlink") || f.startsWith("loginread"));
     assert.deepEqual(held, [], "refusing forgets everything");
+  });
+
+  test("pasted on the New chat page, the new chat is told it was saved", async () => {
+    const chat = () => page().getAttribute(tid("chat-view"), "data-chat-id");
+    const before = await chat();
+    await page().click(tid("new-chat"));
+    await page().waitForSelector(tid("newchat-page"), { timeout: 15_000 });
+    await paste(`log in with ${linkOf(FROM_NEW_CHAT)}`);
+    await page().waitForSelector(card("waiting"), { timeout: 15_000 });
+    await page().click(tid("send"));
+    await page().waitForSelector(tid("newchat-page"), { state: "detached", timeout: 30_000 });
+    const made = await chat();
+    assert.ok(made && made !== before, "a new chat opened");
+
+    await page().click(tid("login-card-open"));
+    await page().waitForSelector(card("ready"), { timeout: 45_000 });
+    await page().click(tid("login-card-save"));
+    await page().waitForSelector(tid("login-card"), { state: "detached", timeout: 15_000 });
+    await waitText(page(), "the shared login was saved");
+    assert.equal(await chat(), made);
+    assert.deepEqual(holding(key(FROM_NEW_CHAT).slice(0, 48)), []);
   });
 });

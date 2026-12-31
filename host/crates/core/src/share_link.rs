@@ -11,7 +11,8 @@ pub const PLACEHOLDER: &str = "[login link kept by Helm]";
 /// What rides a message that holds [`PLACEHOLDER`], for the chat alone.
 pub const CHAT_LINE: &str = "The user shared a saved login as a link. Helm kept the link and is importing it; you will be told when it is saved. Do not ask for the link or the password.";
 
-const ADDRESS: &[u8] = b"https://share.dashlane.com/";
+const SCHEME: &str = "https://";
+const ADDRESS: &[u8] = b"share.dashlane.com/";
 const ID_LEN: usize = 36;
 const KEY_LEN: usize = 128;
 
@@ -51,19 +52,33 @@ impl Cursor<'_> {
 
 /// The link that starts at `start`, as `(end, link)`.
 fn at(text: &[u8], start: usize) -> Option<(usize, String)> {
-    if !text.get(start)?.eq_ignore_ascii_case(&b'h') {
-        return None;
-    }
+    let first = *text.get(start)?;
     let mut c = Cursor {
         text,
         at: start + 1,
     };
-    for want in &ADDRESS[1..] {
+    let rest = if first.eq_ignore_ascii_case(&b'h') {
+        for want in &SCHEME.as_bytes()[1..] {
+            if !c.next()?.eq_ignore_ascii_case(want) {
+                return None;
+            }
+        }
+        ADDRESS
+    } else {
+        // Without its scheme: the host must not be the tail of another name or address.
+        let before = start.checked_sub(1).and_then(|i| text.get(i));
+        let joined = before.is_some_and(|b| b.is_ascii_alphanumeric() || b".-/".contains(b));
+        if joined || !first.eq_ignore_ascii_case(&ADDRESS[0]) {
+            return None;
+        }
+        &ADDRESS[1..]
+    };
+    for want in rest {
         if !c.next()?.eq_ignore_ascii_case(want) {
             return None;
         }
     }
-    let mut link = String::from_utf8_lossy(ADDRESS).into_owned();
+    let mut link = format!("{SCHEME}{}", String::from_utf8_lossy(ADDRESS));
     for _ in 0..ID_LEN {
         let b = c.next()?;
         if !(b.is_ascii_hexdigit() || b == b'-') {

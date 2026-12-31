@@ -7,6 +7,7 @@ use crate::route::NewChat;
 use crate::tunnel::{Checked, Report};
 use base64::Engine as _;
 use helm_chats::clock::Clock;
+use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_ipc::{ApiError, AppEvent, OpClass, OpCtx, OpRegistry};
 use rusqlite::{Connection, OptionalExtension};
@@ -481,6 +482,33 @@ fn devices_discard(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     Ok(json!({}))
 }
 
+/// Save words as a plain-text file staged here for a send to another PC.
+fn stage_text(
+    db: &Database,
+    id: &str,
+    chat_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), ApiError> {
+    let dir = mirror::staged_dir(db.path());
+    helm_core::privfs::create_private_dir_all(&dir)
+        .map_err(|_| ApiError::internal("The staged folder could not be made."))?;
+    std::fs::write(dir.join(id), bytes)
+        .map_err(|_| ApiError::internal("The text could not be staged."))?;
+    let spec = Staged {
+        id,
+        chat_id,
+        kind: "text",
+        name,
+        mime: "text/plain",
+        target: id,
+        bytes: bytes.len() as i64,
+    };
+    stage_row(db, &spec).inspect_err(|_| {
+        let _ = std::fs::remove_file(dir.join(id));
+    })
+}
+
 /// `devices_attach`: stage an image or a file on this PC for the next message to a chat that
 /// runs on another device. The composer uses this instead of the chats' own `attachment_put`,
 /// which only knows chats that run here. Answers `{attachmentId}`; the send names it.
@@ -543,6 +571,15 @@ async fn devices_attach(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             if meta.len() > helm_chats::attachments::MAX_FILE_BYTES as u64 {
                 return Err(ApiError::new("too_large", "A file can be at most 25 MB."));
             }
+            // A file that holds a share link crosses as a copy without it.
+            let clean = ctx
+                .services
+                .get::<ChatRuntime>()
+                .and_then(|rt| rt.catch_file_links(&a.chat_id, &std::fs::read(&path).ok()?));
+            if let Some(clean) = clean {
+                stage_text(&db, &id, &a.chat_id, &a.name, &clean)?;
+                return Ok(json!({ "attachmentId": id }));
+            }
             let spec = Staged {
                 id: &id,
                 chat_id: &a.chat_id,
@@ -564,27 +601,8 @@ async fn devices_attach(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             if text.len() > helm_chats::attachments::MAX_FILE_BYTES {
                 return Err(ApiError::new("too_large", "A file can be at most 25 MB."));
             }
-            let dir = mirror::staged_dir(db.path());
-            helm_core::privfs::create_private_dir_all(&dir)
-                .map_err(|_| ApiError::internal("The staged folder could not be made."))?;
-            std::fs::write(dir.join(&id), text.as_bytes())
-                .map_err(|_| ApiError::internal("The text could not be staged."))?;
-            let spec = Staged {
-                id: &id,
-                chat_id: &a.chat_id,
-                kind: "text",
-                name: &a.name,
-                mime: "text/plain",
-                target: &id,
-                bytes: text.len() as i64,
-            };
-            match stage_row(&db, &spec) {
-                Ok(()) => Ok(json!({ "attachmentId": id })),
-                Err(e) => {
-                    let _ = std::fs::remove_file(dir.join(&id));
-                    Err(e)
-                }
-            }
+            stage_text(&db, &id, &a.chat_id, &a.name, text.as_bytes())?;
+            Ok(json!({ "attachmentId": id }))
         }
         "chat" => {
             // A pointer at another chat: nothing to carry, the send writes its link.

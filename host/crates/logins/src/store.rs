@@ -5,6 +5,8 @@ use rusqlite::{params, OptionalExtension, Row, Transaction};
 
 /// Paused: the site said the password was wrong.
 pub const WRONG_PASSWORD: &str = "wrong_password";
+/// The outcome of a sign-in whose password was replaced while it ran.
+const OUTDATED: &str = "outdated";
 /// Paused: two sign-ins in a row did not work.
 pub const FAILED: &str = "failed";
 
@@ -146,7 +148,17 @@ pub fn remove(tx: &Transaction<'_>, id: &str, now: i64) -> rusqlite::Result<bool
     )? > 0)
 }
 
+/// Bring a removed login back, under another label when a later one took its own.
 pub fn restore(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
+    if let Some(l) = by_id(tx, id)?.filter(|l| l.removed_at.is_some()) {
+        if by_label(tx, &l.label)?.is_some() {
+            let label = free_label(tx, &l.site)?;
+            tx.execute(
+                "UPDATE saved_logins SET label = ?2 WHERE id = ?1",
+                [id, &label],
+            )?;
+        }
+    }
     Ok(tx.execute(
         "UPDATE saved_logins SET removed_at = NULL WHERE id = ?1",
         [id],
@@ -191,6 +203,16 @@ pub fn uses_since(tx: &Transaction<'_>, login: &str, since: i64) -> rusqlite::Re
     )
 }
 
+/// The sign-ins still running were made with a password that has just been replaced: their
+/// results say nothing about the new one.
+pub fn outdate_uses(tx: &Transaction<'_>, login: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE saved_login_uses SET outcome = ?2 WHERE login_id = ?1 AND outcome IS NULL",
+        [login, OUTDATED],
+    )?;
+    Ok(())
+}
+
 /// Whether a sign-in with this login still waits for its result.
 pub fn waiting(tx: &Transaction<'_>, login: &str) -> rusqlite::Result<bool> {
     tx.query_row(
@@ -220,20 +242,24 @@ pub fn settle(
     outcome: &str,
     now: i64,
 ) -> rusqlite::Result<Option<Login>> {
-    let login: Option<String> = tx
+    let found: Option<(String, bool)> = tx
         .query_row(
-            "SELECT login_id FROM saved_login_uses WHERE ticket_id = ?1 AND outcome IS NULL",
-            [ticket],
-            |r| r.get(0),
+            "SELECT login_id, outcome IS NOT NULL FROM saved_login_uses
+             WHERE ticket_id = ?1 AND (outcome IS NULL OR outcome = ?2)",
+            [ticket, OUTDATED],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(id) = login else {
+    let Some((id, outdated)) = found else {
         return Ok(None);
     };
     tx.execute(
         "UPDATE saved_login_uses SET outcome = ?2 WHERE ticket_id = ?1",
         [ticket, outcome],
     )?;
+    if outdated {
+        return by_id(tx, &id);
+    }
     match outcome {
         "signed_in" => tx.execute(
             "UPDATE saved_logins SET failures = 0, last_used = ?2 WHERE id = ?1",

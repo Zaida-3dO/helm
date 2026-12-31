@@ -1581,11 +1581,13 @@ async fn send_to_mirror_chat(
     let admitted = Instant::now();
     limits.admit(&ctx.caller_chat_id, Some(to), admitted)?;
     let sender = meta(ctx, &ctx.caller_chat_id)?;
-    let text = frame(
+    let mut text = frame(
         sender["title"].as_str().unwrap_or(""),
         &ctx.caller_chat_id,
         body,
     );
+    // A send to another PC passes no op and no host send, so its share links go here.
+    rt(ctx)?.catch_links(to, &mut text);
     // The words go as the person whose profile the sending chat is in, not whoever the sidebar
     // shows. A chat whose profile is not on the hub yet cannot send.
     let acting = caller_hub_person(ctx).await?;
@@ -1990,6 +1992,14 @@ async fn create_chat_on_device(
         ))
     })?;
     limits.admit(&ctx.caller_chat_id, None, Instant::now())?;
+    let title = match title {
+        Some(t) => {
+            let mut t = t.to_owned();
+            rt(&ctx)?.catch_links("", &mut t);
+            Some(t)
+        }
+        None => None,
+    };
     let made = remote
         .create_chat(crate::remote::RemoteCreateChat {
             device_uid: uid.clone(),
@@ -1997,7 +2007,7 @@ async fn create_chat_on_device(
             project_id: project.to_owned(),
             model: str_arg(a, "model").map(str::to_owned),
             effort: str_arg(a, "effort").map(str::to_owned),
-            title: title.map(str::to_owned),
+            title,
             muted,
         })
         .await

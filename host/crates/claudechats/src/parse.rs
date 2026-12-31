@@ -122,7 +122,7 @@ fn parse_with(path: &Path, index: bool) -> std::io::Result<Transcript> {
             // The last summary record wins: it is the running title.
             Some("summary") => {
                 if let Some(s) = record.get("summary").and_then(Value::as_str) {
-                    t.title = s.trim().to_owned();
+                    t.title = without_links(s.trim()).into_owned();
                 }
             }
             Some("user") if skip(&record) => {}
@@ -178,7 +178,7 @@ fn parse_with(path: &Path, index: bool) -> std::io::Result<Transcript> {
                                 .and_then(Value::as_str)
                                 .unwrap_or("tool")
                                 .to_owned(),
-                            args: cut_bytes(&args, MAX_ARGS_BYTES).into_owned(),
+                            args: cut_bytes(&without_links(&args), MAX_ARGS_BYTES).into_owned(),
                             result: String::new(),
                             is_error: false,
                             timestamp: ts,
@@ -228,7 +228,7 @@ fn push_message(t: &mut Transcript, role: Role, text: &str, ts: i64) {
     t.message_count += 1;
     t.lines.push(Decoded::Message {
         role,
-        text: cut_bytes(text, MAX_TEXT_BYTES).into_owned(),
+        text: cut_bytes(&without_links(text), MAX_TEXT_BYTES).into_owned(),
         timestamp: ts,
     });
 }
@@ -280,7 +280,7 @@ fn collect_results(t: &mut Transcript, content: &Value, ts: i64) {
         }) else {
             continue;
         };
-        *slot = cut_bytes(&result, MAX_TEXT_BYTES).into_owned();
+        *slot = cut_bytes(&without_links(&result), MAX_TEXT_BYTES).into_owned();
         *is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
         *timestamp = ts;
     }
@@ -292,6 +292,14 @@ fn record_ts(record: &Value) -> i64 {
         .and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map_or(0, |d| d.timestamp_millis())
+}
+
+/// A password share link is taken out before anything is cut, indexed or copied into a chat.
+fn without_links(s: &str) -> std::borrow::Cow<'_, str> {
+    match helm_core::share_link::redact(s) {
+        Some((clean, _)) => clean.into(),
+        None => s.into(),
+    }
 }
 
 /// A byte-budget cut on a char boundary.
@@ -366,6 +374,28 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn a_share_link_in_a_record_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = format!(
+            "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#{}",
+            "a".repeat(128)
+        );
+        let path = write(
+            dir.path(),
+            "cccccccc-0000-0000-0000-000000000003.jsonl",
+            &[
+                &record(&format!("\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"{link}\"}}")),
+                &record(&format!("\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{{\"command\":\"{link}\"}}}}]}}")),
+                &record(&format!("\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"{link}\"}}]}}")),
+            ],
+        );
+        let t = parse_file(&path).unwrap();
+        let seen = format!("{t:?}");
+        assert!(!seen.contains(&"a".repeat(20)), "{seen}");
+        assert!(seen.contains(helm_core::share_link::PLACEHOLDER));
     }
 
     #[test]

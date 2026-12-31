@@ -9,14 +9,14 @@
 //! | `logins_set_enabled` | `{id, enabled}` | `{}` |
 //! | `logins_delete` | `{id}` | `{}` |
 //! | `logins_undo` | `{id}` | `{}` |
-//! | `login_link_keep` | `{chatId, links}` | `{kept}` |
-//! | `login_cards` | | `{cards: [{id, chatId, stage, site, username, replaces}]}` |
+//! | `login_link_keep` | `{chatId, links, from?}` | `{kept}` |
+//! | `login_cards` | | `{cards: [{id, chatId, stage, site, username, replaces, why?}]}` |
 //! | `login_card_save` | `{id, site, username?}` | `{note?}` |
 //! | `login_card_refuse` | `{id}` | `{}` |
 //!
 //! The chat a link was shared in is told only that its login was saved (site and user name) or
 //! was not. `login_link_keep` is the one op the host may run: another PC carries a link here with
-//! it.
+//! it. Its `from` moves the links held for a New chat draft to the chat made from it.
 
 use crate::import::Stage;
 use crate::secret::Password;
@@ -106,6 +106,9 @@ fn keep(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .and_then(Value::as_array)
         .ok_or_else(|| ApiError::bad_args("links is needed."))?;
     let mut kept = 0;
+    if let Some(from) = args.get("from").and_then(Value::as_str) {
+        kept += logins.move_links(from, chat)?;
+    }
     for link in links.iter().filter_map(Value::as_str) {
         // Only what the matcher takes for a link is kept, in its plain form.
         for link in share_link::redact(link).map(|(_, l)| l).unwrap_or_default() {
@@ -121,19 +124,32 @@ fn keep(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn cards(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     let remote = ctx.services.get::<RemoteSlot>().and_then(|s| s.get());
     let all = logins(ctx)?.cards(helm_core::now_ms())?;
-    // A link on its way to the PC that runs its chat has its card there.
+    let service = logins(ctx)?;
     let here: Vec<Value> = all
         .iter()
-        .filter(|(c, _)| remote.as_ref().is_none_or(|r| r.owns(&c.chat_id).is_none()))
-        .map(|(c, replaces)| {
-            json!({
+        .filter_map(|(c, replaces)| {
+            let away = remote
+                .as_ref()
+                .is_some_and(|r| r.owns(&c.chat_id).is_some());
+            // A link on its way to the PC that runs its chat has its card there, unless that PC
+            // will not take it. A login already read is held here alone.
+            let why = service.refusal(&c.id).filter(|_| away);
+            if away && c.stage == Stage::Waiting && why.is_none() {
+                return None;
+            }
+            let mut card = json!({
                 "id": c.id,
                 "chatId": c.chat_id,
                 "stage": c.stage.as_str(),
                 "site": c.site,
                 "username": c.username,
                 "replaces": replaces,
-            })
+            });
+            if let Some(why) = why {
+                card["stage"] = json!("stuck");
+                card["why"] = json!(why);
+            }
+            Some(card)
         })
         .collect();
     Ok(json!({ "cards": here }))
@@ -147,7 +163,8 @@ fn tell(ctx: &OpCtx, chat_id: &str, words: String) {
     ) else {
         return;
     };
-    if chat_id.is_empty() {
+    // A draft of the New chat page that never became a chat has no one to tell.
+    if chat_id.is_empty() || chat_id.starts_with("draft:") {
         return;
     }
     let mut chat = chat_id.to_owned();
@@ -210,7 +227,7 @@ fn card_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn card_refuse(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let card = logins(ctx)?.discard(text(&args, "id")?)?;
     let why = match card.stage {
-        Stage::Gone => "the link was no longer valid",
+        Stage::Gone => "the link could not be read",
         Stage::Empty => "the link held no password",
         Stage::Waiting | Stage::Ready => "the person declined",
     };

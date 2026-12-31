@@ -318,7 +318,11 @@ impl AppExecutor {
             Self::record_send(&mut log, caller, to, now);
             now
         };
-        let text = framed(args["message"].as_str().unwrap_or(""));
+        let mut text = framed(args["message"].as_str().unwrap_or(""));
+        // A send to another PC passes no op and no host send, so its share links go here.
+        if let Some(rt) = w.services.get::<helm_chats::ChatRuntime>() {
+            rt.catch_links(to, &mut text);
+        }
         if let Err(e) = remote
             .send_as(
                 helm_chats::types::ChatSendArgs {

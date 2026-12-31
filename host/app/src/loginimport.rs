@@ -13,7 +13,7 @@
 
 use helm_chats::remote::RemoteSlot;
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
-use helm_logins::import::Stage;
+use helm_logins::import::{Sent, Stage};
 use helm_logins::secret::Password;
 use helm_logins::service::Logins;
 use serde::Deserialize;
@@ -132,6 +132,7 @@ fn guard(window: &WebviewWindow, share: Url) -> tauri::Result<()> {
     use webview2_com::{
         take_pwstr, NavigationStartingEventHandler, PermissionRequestedEventHandler,
     };
+    let unguarded = window.clone();
     window.with_webview(move |platform| {
         // SAFETY: COM calls on the controller Tauri created, made on the thread that owns it.
         let done = unsafe {
@@ -159,7 +160,8 @@ fn guard(window: &WebviewWindow, share: Url) -> tauri::Result<()> {
             })()
         };
         if let Err(e) = done {
-            log::warn!("login import: the window was not locked down: {e}");
+            log::warn!("login import: the window was not locked down, so it is closed: {e}");
+            let _ = unguarded.destroy();
         }
     })
 }
@@ -344,14 +346,30 @@ pub fn start_carrying(runtime: &helm_chats::ChatRuntime, services: &helm_ipc::Se
                     |chat, link| {
                         let remote = remote.clone();
                         async move {
+                            let name = remote.owns(&chat).map(|d| remote.device_name(&d));
                             let args = json!({"chatId": chat, "links": [link.as_str()]});
-                            remote.chat_op("login_link_keep", args).await.is_ok()
+                            match remote.chat_op("login_link_keep", args).await {
+                                Ok(_) => Sent::Arrived,
+                                Err(e) => refusal(&e, name.as_deref().unwrap_or("That PC")),
+                            }
                         }
                     },
                 )
                 .await;
         }
     });
+}
+
+/// What a failed hand-over says: a PC that answered and refused, or one not reached.
+fn refusal(e: &ApiError, pc: &str) -> Sent {
+    match e.code.as_str() {
+        // An older Helm does not know the op and calls it bad arguments.
+        "bad_args" | "refused" => Sent::Refused(format!(
+            "{pc} needs a newer Helm before it can save this login. Update it there."
+        )),
+        "not_allowed" => Sent::Refused(e.message.clone()),
+        _ => Sent::Away,
+    }
 }
 
 pub fn register_ops(reg: &mut OpRegistry) {
@@ -362,6 +380,21 @@ pub fn register_ops(reg: &mut OpRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pc_that_refuses_a_link_is_told_apart_from_one_away() {
+        for (code, refused) in [
+            ("bad_args", true),
+            ("refused", true),
+            ("not_allowed", true),
+            ("offline", false),
+            ("reconnecting", false),
+            ("unconfirmed", false),
+        ] {
+            let got = refusal(&ApiError::new(code, "why"), "Laptop");
+            assert_eq!(matches!(got, Sent::Refused(_)), refused, "{code}");
+        }
+    }
 
     #[test]
     fn the_window_stays_on_the_share_page_and_its_check() {

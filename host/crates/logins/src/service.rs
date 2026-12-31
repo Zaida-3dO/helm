@@ -39,13 +39,15 @@ pub struct Logins {
     pub(crate) creds: CredentialStore,
     pub(crate) events: Arc<dyn EventSink>,
     mcp: Option<Arc<McpStore>>,
+    /// Held link id to why the PC that runs its chat will not take it.
+    pub(crate) refused: Mutex<HashMap<String, String>>,
     /// Ticket id to the chat that asked for it: only that chat's worker may report on it.
     pending: Mutex<HashMap<String, String>>,
     /// Holds a check and what it allows together.
     gate: Mutex<()>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -71,6 +73,13 @@ pub fn masked(username: &str) -> String {
     } else {
         format!("{first}\u{2026}")
     }
+}
+
+/// Whether `username`, already trimmed, can be saved.
+pub(crate) fn valid_username(username: &str) -> bool {
+    !username.is_empty()
+        && username.chars().count() <= 254
+        && !username.chars().any(char::is_control)
 }
 
 /// Why a login cannot be used now, with the next step.
@@ -118,6 +127,7 @@ impl Logins {
             creds,
             events,
             mcp,
+            refused: Mutex::default(),
             pending: Mutex::default(),
             gate: Mutex::new(()),
         }
@@ -138,10 +148,7 @@ impl Logins {
     ) -> Result<(Login, Option<String>), ApiError> {
         let site = site::parse(typed_site).map_err(ApiError::bad_args)?;
         let username = username.trim();
-        if username.is_empty()
-            || username.chars().count() > 254
-            || username.chars().any(char::is_control)
-        {
+        if !valid_username(username) {
             return Err(ApiError::bad_args("Type the email or user name."));
         }
         let login = {
@@ -178,6 +185,7 @@ impl Logins {
                             [&id, username, &site.origins.join(" ")],
                         )?;
                         store::set_enabled(tx, &id, true)?;
+                        store::outdate_uses(tx, &id)?;
                     } else {
                         let label = store::free_label(tx, &site.name)?;
                         store::insert(
@@ -205,6 +213,9 @@ impl Logins {
             login
         };
         let note = match &self.mcp {
+            Some(mcp) if !helm_mcp::server_change::has_browser_server(mcp) => {
+                Some("Saved. To let chats use it, set up My browser in Settings, MCP.".to_owned())
+            }
             Some(mcp) => helm_mcp::server_change::allow_sites(mcp, &site.hosts)
                 .err()
                 .map(|why| format!("Saved. Chats cannot click on the site yet: {why}")),

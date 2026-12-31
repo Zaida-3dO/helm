@@ -82,6 +82,8 @@ interface Cfg {
   secret?: string;
   leaseKey?: string;
   signIns?: string;
+  /** An older broker: `browser_sign_in` takes no `login_ticket`. */
+  noTicket?: boolean;
   page?: Page;
   acts?: string;
   /** Gate mode: a consequential click, tick or key press comes back as the broker's ask about
@@ -341,7 +343,7 @@ function callTool(name: string, args: Json): { result?: Json; error?: Json } {
       return { result: text("lease L1 is active: one tab of your browser") };
     case "browser_status": {
       const n = (callTool.counts[name] = (callTool.counts[name] ?? 0) + 1);
-      const line = `statuses ${n}: lease ${String(args.lease_key ?? "")} active`;
+      const line = `statuses ${n}: lease ${String(args.lease_key ?? "")} active sites=${process.env.BROKER_ATTACHED_ACT_SITES ?? ""}`;
       if (cfg.statuses) fs.appendFileSync(cfg.statuses, `${line}\n`);
       const url = cfg.statusUrls?.[Math.min(n, cfg.statusUrls.length) - 1];
       return { result: url ? accepted({ state: "active", url }) : text(line) };
@@ -350,6 +352,8 @@ function callTool(name: string, args: Json): { result?: Json; error?: Json } {
       if (cfg.released) fs.appendFileSync(cfg.released, `${String(args.lease_key ?? "")}\n`);
       return { result: text("released") };
     case "browser_navigate":
+      // A browser helper that dies under the call, so that the next call starts a new one.
+      if (args.url === "exit") process.exit(0);
       return { result: text(`at ${String(args.url ?? "")}${cfg.secret ? ` (${cfg.secret})` : ""}`) };
     case "browser_act":
       if ((cfg.act ?? "needs_owner") === "ok") return { result: text("clicked") };
@@ -389,7 +393,7 @@ function handle(m: Json): Json | undefined {
     case "ping":
       return reply({ result: {} });
     case "tools/list":
-      return reply({ result: { tools: TOOLS.map((name) => ({ name, description: `fake broker ${name}`, inputSchema: schema })) } });
+      return reply({ result: { tools: TOOLS.map((name) => ({ name, description: `fake broker ${name}`, inputSchema: name === "browser_sign_in" && !cfg.noTicket ? { ...schema, properties: { ...schema.properties, login_ticket: { type: "string" } } } : schema })) } });
     case "tools/call": {
       const r = callTool(String(params.name ?? ""), (params.arguments ?? {}) as Json);
       return reply(r.error ? { error: r.error } : { result: r.result });

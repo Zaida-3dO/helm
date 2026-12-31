@@ -5,7 +5,8 @@ import { ApiError } from '../api/client.ts';
 import type { ChatOps } from '../api/ops.ts';
 import type { ProjectNode } from '../api/projects.ts';
 import type { ChatRecord } from '../api/types.ts';
-import { LAST_PROJECT_KEY, NewChatController, draftOps, newChat, type NewChatEnv } from './controller.ts';
+import { DRAFT_PREFIX, LAST_PROJECT_KEY, NewChatController, draftOps, newChat, type NewChatEnv } from './controller.ts';
+import { PLACEHOLDER } from '../composer/loginLink.ts';
 import { primaryFolderMenuItem } from './menu.ts';
 import { addExistingFolder, addNewFolder, currentFolder, setPrimaryFolder } from './projects.ts';
 import { ASK_EACH_TIME, NO_DEFAULT_BOARD, createBoardProject, getDefaultBoard, setDefaultBoard } from './boards.ts';
@@ -359,6 +360,21 @@ test('New chat in a project moves a typed draft there, keeping the text; the fol
   h.ctl.show({ folder: 'c:/code/site' });
   assert.equal(h.ctl.draft?.projectId, 'b-site', 'a folder with a board over it picks that board');
   assert.equal(h.ctl.place().folder, 'c:/code/site');
+});
+
+test('a login link pasted on the page becomes the new chat\'s before the words are sent', async () => {
+  for (const device of [null, { uid: 'd2', name: 'Laptop' }]) {
+    const h = harness();
+    h.ctl.setProjects([...PROJECTS, ...BOARDS]);
+    h.ctl.show({ projectId: 'b-site' });
+    if (device) Object.assign(h.ctl, { device, remoteProjectId: 'p-far' });
+    const ops = draftOps(h.env.ops, h.ctl);
+    await ops.send(h.ctl.draft!.id, 'sub-1', `log in ${PLACEHOLDER}`, 'default', 1, {});
+    const seen = h.calls.map((c) => c.op);
+    const moved = seen.indexOf('login_link_keep');
+    assert.ok(moved >= 0 && moved < seen.indexOf('send'), seen.join(' '));
+    assert.deepEqual(h.calls[moved]!.args[0], { chatId: h.calls[seen.indexOf('send')]!.args[0], links: [], from: DRAFT_PREFIX });
+  }
 });
 
 test('the first send creates the chat on the chosen board, moves the images and opens it', async () => {

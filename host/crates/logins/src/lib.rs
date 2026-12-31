@@ -60,6 +60,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         events.clone(),
         services.get::<helm_mcp::McpStore>(),
     ));
+    logins.forget_orphans(&profile.path("credentials"));
     // A password removed a day ago goes even if nobody opens the list again.
     let weak = Arc::downgrade(&logins);
     std::thread::spawn(move || {

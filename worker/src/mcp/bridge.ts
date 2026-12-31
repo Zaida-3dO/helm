@@ -205,6 +205,8 @@ interface Entry {
   status: ServerStatus;
   /** The sites the running process started with: removing one of these needs a new process. */
   floor?: Set<string>;
+  /** Whether its browser_sign_in takes a login ticket, from the last tool list read. */
+  takesTicket?: boolean;
 }
 
 /** Two set-ups that differ at most in the list of sites. */
@@ -818,11 +820,14 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         if (old && old.key === key) continue;
         // A site added to the browser's list, or one removed that was added since it started, is
         // read from the list's file while it runs: the server is not a changed one.
-        if (old && sameBesidesSites(old.server, s)) {
+        // A browser helper too old for saved logins is also too old to read that file.
+        if (old && old.takesTicket !== false && sameBesidesSites(old.server, s)) {
           const running = !!(old.session && !old.session.closed) || !!old.connecting;
           const now = sitesOf(s.env);
           if (!running || [...(old.floor ?? [])].every((site) => now.has(site))) {
             old.server = s;
+            old.key = key;
+            for (const l of loaded.values()) if (l.serverId === id) l.key = key;
             continue;
           }
         }
@@ -888,6 +893,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
           throw new McpError(pe.message);
         }
         emit(e, "connected", { toolCount: list.length });
+        const signInTool = isBrokerServer(e.server) ? list.find((tool) => tool.name === "browser_sign_in") : undefined;
+        if (signInTool) e.takesTicket = "login_ticket" in ((signInTool.inputSchema as { properties?: Json } | undefined)?.properties ?? {});
         const t = terms(query, e.server.id);
         // A tool whose name reveals a secret cannot be renamed safely, so it is not offered.
         const safe = list.filter((tool) => toolNameOk(tool.name) && !e.red.reveals(tool.name));
@@ -985,6 +992,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       const savedLogin = browser && l.tool === "browser_sign_in" && sent.action === "saved_login";
       const said = (text: string) => ({ content: [{ type: "text", text: `[Helm] ${e.red.text(text)}` }], isError: true, source });
       if (savedLogin) {
+        if (e.takesTicket === false) return said("The browser tool on this PC is too old for saved logins; update it and chats can sign in with them for you.");
         const lease = typeof sent.lease_key === "string" ? sent.lease_key : "";
         if (!lease || typeof sent.login !== "string" || !sent.login.trim()) return said("Name the tab (lease_key) and the saved login (login, its label from app_logins list).");
         if (pc && pc.toLowerCase() !== "here") return said('A saved login is used only on this chat\'s own PC: claim a tab with pc "here" and sign in there.');

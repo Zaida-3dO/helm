@@ -217,6 +217,30 @@ test("a saved login: Helm alone holds the ticket, and a new site restarts nothin
   bridge.configure(withSites("b.example"));
   await bridge.tools({ server: "browser" });
   assert.match(await status(), /statuses 1:/);
+
+  // A site added and then removed is gone when the browser next starts.
+  bridge.configure(withSites("b.example,c.example"));
+  bridge.configure(withSites("b.example"));
+  assert.match(await status(), /statuses 2:/, "the tools loaded before still work");
+  await assert.rejects(bridge.call(generatedName("browser", "browser_navigate"), { lease_key: "L1", url: "exit" }));
+  const restarted = await status();
+  assert.match(restarted, /statuses 1:/);
+  assert.match(restarted, /sites=b\.example"/);
+
+  // A browser tool that takes no ticket is asked nothing and still restarts for a new site.
+  const older = { signIns, statuses, noTicket: true };
+  const old = (sites: string) => ({ revision: `old-${sites}`, servers: [broker(older, { env: { BROKER_ATTACHED_ACT_SITES: sites } })] });
+  bridge.configure(old("a.example"));
+  await bridge.tools({ server: "browser" });
+  asks.length = 0;
+  const refused = await signIn("shop.example");
+  assert.ok(refused.isError);
+  assert.match(JSON.stringify(refused.content), /too old for saved logins/);
+  assert.deepEqual(asks, []);
+  assert.match(await status(), /statuses 1:/);
+  bridge.configure(old("a.example,b.example"));
+  await bridge.tools({ server: "browser" });
+  assert.match(await status(), /statuses 1:/);
   bridge.close();
 });
 

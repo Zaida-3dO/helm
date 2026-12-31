@@ -1221,6 +1221,13 @@ fn add_site(list: &mut [McpServer], sc: &SiteChange, now: &[String]) -> Result<(
     Ok(())
 }
 
+/// Whether the built-in browser server is set up on this PC.
+pub fn has_browser_server(store: &McpStore) -> bool {
+    store
+        .snapshot()
+        .is_ok_and(|s| browser_server(&s.servers).is_ok())
+}
+
 /// Put each of `hosts` the browser's list lacks on it. Saving a saved login does this: the
 /// user's own save is the yes, so no card is shown.
 pub fn allow_sites(store: &McpStore, hosts: &[String]) -> Result<(), String> {
@@ -1502,7 +1509,7 @@ fn apply_site(store: &McpStore, sc: &SiteChange) -> String {
     };
     match add() {
         Ok(()) => format!(
-            "Applied. Chats may click on {}. Carry on where you were: the browser helper takes the new list without starting again.",
+            "Applied. Chats may click on {}. Carry on where you were; if your tab is gone, claim it again.",
             sc.site
         ),
         Err(e) => not_applied(&e),

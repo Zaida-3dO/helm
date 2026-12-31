@@ -72,11 +72,17 @@ function Card({ card, saved, ops, typeIt }: { card: LoginCard; saved: SavedLogin
   };
   const replaces = card.replaces || replacesSaved(saved, site, username);
   const refuse = () => run(() => ops.refuseCard(card.id));
-  const dead = card.stage === 'gone' || card.stage === 'empty';
   return (
     <section className="login-card" data-testid="login-card" data-stage={card.stage} aria-label="Shared login">
-      {card.stage === 'waiting' && <p className="login-card-title">A shared login is waiting</p>}
-      {dead && <p className="login-card-title">{card.stage === 'gone' ? 'This link is no longer valid' : 'This link holds no password'}</p>}
+      {(card.stage === 'waiting' || card.stage === 'stuck') && <p className="login-card-title">A shared login is waiting</p>}
+      {card.stage === 'stuck' && <p className="login-card-note">{card.why}</p>}
+      {card.stage === 'empty' && <p className="login-card-title">This link holds no password</p>}
+      {card.stage === 'gone' && (
+        <>
+          <p className="login-card-title">This link could not be read</p>
+          <p className="login-card-note">It may be used up, or this PC offline.</p>
+        </>
+      )}
       {card.stage === 'ready' && (
         <form
           id={`login-card-${card.id}`}
@@ -113,6 +119,11 @@ function Card({ card, saved, ops, typeIt }: { card: LoginCard; saved: SavedLogin
         </div>
       )}
       <div className="login-card-buttons">
+        {card.stage === 'stuck' && (
+          <Button variant="text" data-testid="login-card-refuse" disabled={busy} onClick={() => void refuse()}>
+            Discard
+          </Button>
+        )}
         {card.stage === 'waiting' && (
           <>
             <Button variant="text" data-testid="login-card-refuse" disabled={busy} onClick={() => void refuse()}>
@@ -133,7 +144,17 @@ function Card({ card, saved, ops, typeIt }: { card: LoginCard; saved: SavedLogin
             </Button>
           </>
         )}
-        {dead && (
+        {card.stage === 'gone' && (
+          <>
+            <Button variant="text" data-testid="login-card-refuse" disabled={busy} onClick={() => void refuse()}>
+              Dismiss
+            </Button>
+            <Button variant="primary" data-testid="login-card-open" disabled={busy} onClick={() => void run(() => ops.openImport(card.id))}>
+              Try again
+            </Button>
+          </>
+        )}
+        {card.stage === 'empty' && (
           <>
             <Button variant="text" data-testid="login-card-refuse" disabled={busy} onClick={() => void refuse()}>
               Dismiss

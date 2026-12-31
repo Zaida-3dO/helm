@@ -1,3 +1,4 @@
+use crate::import::{Sent, Stage};
 use crate::secret::Password;
 use crate::service::{Logins, NOTICE, PER_HOUR, RESULT_WAIT_MS, UNDO_MS};
 use crate::tools::{RESULT_TOOL, TICKET_LINE, TICKET_TOOL, TOOL};
@@ -495,6 +496,18 @@ async fn two_uses_that_did_not_sign_in_refuse_the_next_request() {
     e.sign_in("code.example", "unclear");
     assert_eq!(e.row("code.example")["paused"], "failed");
 
+    // A sign-in begun before the password was saved again says nothing about the new one.
+    e.save("race.example", "me@race.example").await;
+    let old = e.ticket("c0", "race.example").unwrap();
+    e.save("race.example", "me@race.example").await;
+    e.tool(
+        "c0",
+        RESULT_TOOL,
+        json!({"ticketId": old["ticketId"], "outcome": "wrong_password"}),
+    )
+    .unwrap();
+    assert_eq!(e.row("race.example")["paused"], Value::Null);
+
     // A password that cannot be read hands nothing out and is not counted as a use.
     let saved = e.save("lost.example", "me@lost.example").await;
     let id = saved["login"]["id"].as_str().unwrap();
@@ -544,12 +557,39 @@ async fn a_chats_removal_is_undone_and_a_day_later_is_for_good() {
         .unwrap();
     assert_eq!(e.row("shop.example")["username"], "me@shop.example");
 
+    // Brought back after another took its name, it gets one of its own.
+    e.window("logins_delete", json!({"id": id})).await.unwrap();
+    let third = e.save("shop.example", "third@shop.example").await;
+    assert_eq!(third["login"]["label"], "shop.example");
+    e.window("logins_undo", json!({"id": id})).await.unwrap();
+    let mut labels: Vec<String> = e
+        .logins
+        .list(helm_core::now_ms())
+        .unwrap()
+        .into_iter()
+        .map(|l| l.label)
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["shop.example", "shop.example 2", "shop.example 3"]);
+
     e.window("logins_delete", json!({"id": id})).await.unwrap();
     assert!(file.exists());
     e.logins.purge(helm_core::now_ms() + UNDO_MS + 1).unwrap();
     assert!(!file.exists());
     assert!(e.window("logins_undo", json!({"id": id})).await.is_err());
-    assert!(e.mcp.snapshot().is_ok());
+    // With no browser set up yet, saving says what to do, in words for a person.
+    let revision = e.mcp.snapshot().unwrap().revision;
+    e.mcp
+        .mutate(Some(&revision), |l| {
+            l.clear();
+            Ok(())
+        })
+        .unwrap();
+    let note = e.save("new.example", "me@new.example").await["note"].clone();
+    assert_eq!(
+        note,
+        "Saved. To let chats use it, set up My browser in Settings, MCP."
+    );
 }
 
 /// Every byte under the profile, as text.
@@ -653,13 +693,51 @@ async fn a_shared_login_is_held_sealed_and_saved_refused_carried_or_dropped() {
                 |chat| chat == "far",
                 |chat, link| {
                     got.lock().unwrap().push((chat, link.to_string()));
-                    async move { arrived }
+                    async move {
+                        if arrived {
+                            Sent::Arrived
+                        } else {
+                            Sent::Away
+                        }
+                    }
                 },
             )
             .await;
         assert_eq!(*got.lock().unwrap(), [("far".to_owned(), link('c'))]);
         assert_eq!(e.logins.card(&away).is_err(), arrived);
     }
+
+    // A PC that will not take it: the link stays here, and its card says why.
+    let old = e.logins.keep("far", &link('8')).unwrap();
+    for why in [Some("Update Helm there."), None] {
+        e.logins
+            .carry(
+                |chat| chat == "far",
+                |_, _| async move { why.map_or(Sent::Away, |w| Sent::Refused(w.to_owned())) },
+            )
+            .await;
+        assert_eq!(
+            e.logins.refusal(&old).as_deref(),
+            Some("Update Helm there.")
+        );
+    }
+    e.logins
+        .carry(|chat| chat == "far", |_, _| async { Sent::Arrived })
+        .await;
+    assert!(e.logins.card(&old).is_err());
+    assert_eq!(e.logins.refusal(&old), None);
+
+    // A link pasted on the New chat page becomes the new chat's.
+    let drafted = e.logins.keep("draft:1", &link('7')).unwrap();
+    e.ops
+        .call_host(
+            "login_link_keep",
+            json!({"chatId": "c0", "links": [], "from": "draft:"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(e.logins.card(&drafted).unwrap().chat_id, "c0");
+    e.logins.discard(&drafted).unwrap();
 
     // The host, for another PC, hands a link over; what is no link is not kept.
     e.ops
@@ -670,6 +748,40 @@ async fn a_shared_login_is_held_sealed_and_saved_refused_carried_or_dropped() {
         .await
         .unwrap();
     assert_eq!(cards().await.as_array().unwrap().len(), 2);
+
+    // A user name from the page that could not be saved is left for the person to type.
+    let id = e.logins.keep("c0", &link('f')).unwrap();
+    e.logins
+        .read_login(&id, "shop.example", "two\nlines", &password)
+        .unwrap();
+    assert_eq!(e.logins.card(&id).unwrap().username, "");
+    e.window(
+        "login_card_save",
+        json!({"id": id, "site": "shop.example", "username": "typed@shop.example"}),
+    )
+    .await
+    .unwrap();
+
+    // A page that could not be read leaves the link, to be tried again.
+    let id = e.logins.keep("c0", &link('9')).unwrap();
+    e.logins.read_nothing(&id, Stage::Gone).unwrap();
+    assert_eq!(*e.logins.link(&id).unwrap(), link('9'));
+    e.window("login_card_refuse", json!({"id": id}))
+        .await
+        .unwrap();
+
+    // Files a crash left without a row go at the next start; the held ones stay.
+    let folder = e.dir.path().join("credentials");
+    for name in ["loginlink-dead.cred", "loginread-dead.cred"] {
+        std::fs::write(folder.join(name), b"x").unwrap();
+    }
+    e.logins.forget_orphans(&folder);
+    assert!(!folder.join("loginlink-dead.cred").exists());
+    assert!(!folder.join("loginread-dead.cred").exists());
+    assert_eq!(cards().await.as_array().unwrap().len(), 2);
+    for card in cards().await.as_array().unwrap() {
+        assert!(e.logins.link(card["id"].as_str().unwrap()).is_ok());
+    }
 
     // An unused link is deleted after a day.
     let day = crate::import::HELD_MS;
