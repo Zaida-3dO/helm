@@ -256,6 +256,7 @@ async fn route(
         | "chat_set_fast_mode"
         | "chat_set_rollover"
         | "chat_set_end_check"
+        | "chat_set_tags"
         // What the side panel and the transcript keep about one chat, run where it is.
         | "review_turns"
         | "review_turn_diff"

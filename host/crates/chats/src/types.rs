@@ -236,7 +236,13 @@ pub struct ChatRecord {
     /// Kept out of every chat list: a Telegram group that only captures or keeps messages writes
     /// here all day and is noise in the sidebar. The chat stays searchable, keeps its history and
     /// still opens by its id; relay sets this for the capture and archive group modes.
+    #[serde(default)]
     pub list_hidden: bool,
+
+    /// The chat's tags ([`crate::tags`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub tags: Vec<String>,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a

@@ -8,7 +8,7 @@ import { useShell } from '../shell/context.ts';
 import { ConfirmDialog, ContextMenu, toast, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
 import { SidebarData } from './data.ts';
-import { chatMenuItems } from './menus.ts';
+import { chatMenuItems, tagsPrompt } from './menus.ts';
 import { withChatIcons } from './menuIcons.tsx';
 import { IconMore } from '../ui/icons.tsx';
 import { deleteChatConfirm, PromptDialog, type Prompt } from './Sidebar.tsx';
@@ -105,6 +105,8 @@ export function ChatMenu({ chatId }: { chatId: string | null }) {
           markUnread: () => void act.markUnread(r),
           pin: (p) => void act.pin(r, p),
           mute: (m) => void act.mute(r, m),
+          setTags: (t: string[]) => void act.setTags(r, t),
+          editTags: () => setPrompt(tagsPrompt(r.tags ?? [], (t) => act.setTags(r, t))),
           archive: () => void act.archive(r),
           restore: () => void act.restore(r),
           remove: () => setConfirm(deleteChatConfirm(r, () => act.remove(r), device?.name)),

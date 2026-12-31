@@ -100,6 +100,7 @@ export function remoteRow(c: RemoteChatRecord, hasChildren: boolean): SidebarRow
     pinned: c.pinned,
     unread,
     muted: c.muted,
+    ...(c.tags?.length ? { tags: c.tags } : {}),
     stalled: c.stalled,
     local: isLocalModelId(c.model),
     model: c.model,

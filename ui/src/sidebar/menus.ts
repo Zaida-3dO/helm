@@ -35,6 +35,9 @@ export interface ChatMenuActions {
   markUnread(): void;
   pin(pinned: boolean): void;
   mute(muted: boolean): void;
+  /** Left out for a chat another PC runs: its tags are set there. */
+  setTags?: (tags: string[]) => void;
+  editTags?: () => void;
   archive(): void;
   restore(): void;
   remove(): void;
@@ -89,6 +92,34 @@ export function nestTargets(i: ChatMenuInput): SidebarRow[] {
   );
 }
 
+/** The tag that keeps a chat: tidying up neither lists nor archives it. */
+export const LONG_LIVED = 'long-lived';
+
+/** "Long lived" typed or listed by a person reads with a space; stored it is `long-lived`. */
+export const tagLabel = (tag: string): string => tag.replace(/-/g, ' ');
+
+function tagItems(tags: string[], a: ChatMenuActions): MenuItem[] {
+  const set = a.setTags;
+  if (!set || !a.editTags) return [];
+  const kept = tags.includes(LONG_LIVED);
+  return [
+    { id: 'keep', label: kept ? 'Stop keeping as long lived' : 'Keep as long lived', onSelect: () => set(kept ? tags.filter((t) => t !== LONG_LIVED) : [...tags, LONG_LIVED]) },
+    { id: 'tags', label: 'Tags…', onSelect: a.editTags },
+  ];
+}
+
+/** The Tags prompt: the tags as one line, commas between. */
+export function tagsPrompt(tags: string[], save: (tags: string[]) => Promise<unknown>) {
+  return {
+    title: 'Tags',
+    label: 'Tags, separated by commas',
+    value: tags.map(tagLabel).join(', '),
+    onSave: async (v: string) => {
+      await save(v.split(',').map((t) => t.trim()).filter(Boolean));
+    },
+  };
+}
+
 export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] {
   const r = i.row;
   const busy = r.status === 'starting' || r.status === 'running' || r.status === 'stopping';
@@ -106,6 +137,7 @@ export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] 
     { id: 'pin', label: r.pinned ? 'Unpin chat' : 'Pin chat', shortcut: 'Ctrl+Alt+P', onSelect: () => a.pin(!r.pinned) },
     { id: 'rename', label: 'Rename chat…', shortcut: 'Ctrl+Alt+R', onSelect: a.rename },
     { id: 'mute', label: r.muted ? 'Unmute chat' : 'Mute chat', onSelect: () => a.mute(!r.muted) },
+    ...tagItems(r.tags ?? [], a),
     { id: 'unread', label: 'Mark as unread', shortcut: 'Ctrl+Shift+U', disabled: r.unread, onSelect: a.markUnread },
     {
       id: 'move',

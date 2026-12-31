@@ -135,6 +135,7 @@ import {
   X,
   Zap,
   ZoomIn,
+  Tag,
 } from 'lucide-react';
 import { kitIcon } from './iconBase.ts';
 
@@ -215,6 +216,7 @@ export const IconGitFork = kitIcon(GitFork, 'git-fork');
 export const IconGitPullRequest = kitIcon(GitPullRequest, 'git-pull-request');
 export const IconPin = kitIcon(Pin, 'pin');
 export const IconUnpin = kitIcon(PinOff, 'pin-off');
+export const IconTag = kitIcon(Tag, 'tag');
 export const IconArchive = kitIcon(Archive, 'archive');
 /** Restore an archived chat (rotate-ccw). */
 export const IconRestore = kitIcon(RotateCcw, 'rotate-ccw');

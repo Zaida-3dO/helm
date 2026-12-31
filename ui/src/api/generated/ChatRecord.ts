@@ -122,4 +122,8 @@ endCheck?: string,
  * here all day and is noise in the sidebar. The chat stays searchable, keeps its history and
  * still opens by its id; relay sets this for the capture and archive group modes.
  */
-listHidden: boolean, };
+listHidden: boolean, 
+/**
+ * The chat's tags ([`crate::tags`]).
+ */
+tags?: Array<string>, };

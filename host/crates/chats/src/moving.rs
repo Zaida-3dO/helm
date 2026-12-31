@@ -68,6 +68,7 @@ const TABLES: &[(&str, &str)] = &[
     ("chat_summary", BY_CHAT),
     ("chat_completions", BY_CHAT),
     ("chat_mutes", BY_CHAT),
+    ("chat_tags", BY_CHAT),
     ("chat_attention", BY_CHAT),
     ("chat_triage", BY_CHAT),
     ("chat_flags", BY_CHAT),

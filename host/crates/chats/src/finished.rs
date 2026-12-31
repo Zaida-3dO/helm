@@ -12,7 +12,7 @@
 //! started that has not yet sent it a completed report, a restart or a stop check still owed to
 //! it, a question or approval waiting on the person, a flag it raised for them, a message that
 //! arrived after the hand-over (the person typing included), a draft in its composer, a pinned
-//! chat, a side chat, and the chat the person has open. Each chat is archived once per
+//! or long-lived chat, a side chat, and the chat the person has open. Each chat is archived once per
 //! hand-over: a chat the person restores stays restored until it hands over again. A message
 //! another chat sends to a chat the sweep archived restores it and is delivered; a chat the
 //! person archived by hand stays archived.
@@ -81,6 +81,8 @@ pub struct Cand {
     pub archived: bool,
     pub side: bool,
     pub pinned: bool,
+    /// Tagged [`crate::tags::LONG_LIVED`].
+    pub long_lived: bool,
     /// A message is saved, queued or being handed over.
     pub queued: bool,
     /// A background job or a subagent is running in the chat's worker.
@@ -113,6 +115,7 @@ pub enum Skip {
     Archived,
     Side,
     Pinned,
+    LongLived,
     Busy,
     Queued,
     Background,
@@ -136,6 +139,8 @@ pub fn decide(c: &Cand, now: i64) -> Result<(), Skip> {
         Err(Skip::Side)
     } else if c.pinned {
         Err(Skip::Pinned)
+    } else if c.long_lived {
+        Err(Skip::LongLived)
     } else if c.busy {
         Err(Skip::Busy)
     } else if c.queued {
@@ -251,7 +256,8 @@ fn candidate(
                                           AND m.origin = 'other_chat' AND s.created_at >= k.created_at
                                           AND {SENT_BY_K})),
                 EXISTS(SELECT 1 FROM restart_continuations r WHERE r.chat_id = c.id)
-                  OR EXISTS(SELECT 1 FROM chat_stop_holds h WHERE h.chat_id = c.id)
+                  OR EXISTS(SELECT 1 FROM chat_stop_holds h WHERE h.chat_id = c.id),
+                EXISTS(SELECT 1 FROM chat_tags g WHERE g.chat_id = c.id AND g.tag = 'long-lived')
          FROM chats c LEFT JOIN chat_activity a ON a.chat_id = c.id
          WHERE c.id = ?1"
     ))?;
@@ -272,6 +278,7 @@ fn candidate(
                 stamp: r.get(9)?,
                 reports_owed: r.get(10)?,
                 continuing: r.get(11)?,
+                long_lived: r.get(12)?,
                 ..Cand::default()
             })
         })
@@ -463,6 +470,9 @@ pub fn keeps_open(
     if c.pinned {
         return Ok(Some("the chat is pinned"));
     }
+    if c.long_lived {
+        return Ok(Some("the chat is tagged long-lived"));
+    }
     if c.open {
         return Ok(Some("the person has the chat open"));
     }
@@ -523,11 +533,12 @@ mod tests {
     #[test]
     fn a_finished_chat_is_archived_only_when_nothing_else_holds_it() {
         type Edit = fn(&mut Cand);
-        let rows: [(&str, Edit, Result<(), Skip>); 19] = [
+        let rows: [(&str, Edit, Result<(), Skip>); 20] = [
             ("quiet past the grace", |_| {}, Ok(())),
             ("archived", |c| c.archived = true, Err(Skip::Archived)),
             ("side chat", |c| c.side = true, Err(Skip::Side)),
             ("pinned", |c| c.pinned = true, Err(Skip::Pinned)),
+            ("long-lived", |c| c.long_lived = true, Err(Skip::LongLived)),
             ("turn running", |c| c.busy = true, Err(Skip::Busy)),
             ("message queued", |c| c.queued = true, Err(Skip::Queued)),
             (

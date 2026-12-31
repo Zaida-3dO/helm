@@ -163,6 +163,7 @@ export class SidebarData {
       pinned: c.pinned,
       unread,
       muted: c.muted,
+      tags: c.tags,
       stalled: c.stalled,
       local: isLocalModelId(c.model),
       model: c.model,

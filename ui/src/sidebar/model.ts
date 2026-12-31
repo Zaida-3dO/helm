@@ -265,9 +265,10 @@ export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, fini
 /** The marks that ride the title line, in draw order: the muted bell right after the title, the
  *  shared-from disc, and the children count (collapsed parents only — an expanded one reaches its
  *  children through the chevron). These stay put on hover; the far-right cluster changes there. */
-export function titleCluster(b: { muted: boolean; shared: boolean; children: number; expanded: boolean }): ('mute' | 'shared' | 'children')[] {
-  const out: ('mute' | 'shared' | 'children')[] = [];
+export function titleCluster(b: { muted: boolean; tagged?: boolean; shared: boolean; children: number; expanded: boolean }): ('mute' | 'tags' | 'shared' | 'children')[] {
+  const out: ('mute' | 'tags' | 'shared' | 'children')[] = [];
   if (b.muted) out.push('mute');
+  if (b.tagged) out.push('tags');
   if (!b.expanded && b.children > 0) out.push('children');
   if (b.shared) out.push('shared');
   return out;

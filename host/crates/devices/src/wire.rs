@@ -785,6 +785,7 @@ pub const CHAT_READS: &[&str] = &[
 pub const CHAT_WRITES: &[&str] = &[
     "chat_retry_now",
     "chat_set_end_check",
+    "chat_set_tags",
     "item_link_add",
     "item_link_set_main",
     "login_link_keep",

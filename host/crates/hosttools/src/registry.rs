@@ -83,6 +83,7 @@ const CHANGES_A_CHAT: &[&str] = &[
     "chat_rename",
     "chat_restore",
     "chat_set_model",
+    "chat_set_tags",
     "chat_stop",
 ];
 

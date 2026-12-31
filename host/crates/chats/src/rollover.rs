@@ -1863,6 +1863,11 @@ fn carry_person(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusqlit
          SELECT ?2, profile_id FROM chat_shares WHERE chat_id = ?1",
         [old, new],
     )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO chat_tags(chat_id, tag)
+         SELECT ?2, tag FROM chat_tags WHERE chat_id = ?1",
+        [old, new],
+    )?;
     Ok(())
 }
 

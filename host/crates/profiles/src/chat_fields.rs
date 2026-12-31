@@ -1,5 +1,5 @@
 //! Undo for what a chat changes about another chat that the chat's own row does not record:
-//! whether it is muted, the roll-over size and end-of-turn check it has of its own, which profile it belongs to and which
+//! whether it is muted, its tags, the roll-over size and end-of-turn check it has of its own, which profile it belongs to and which
 //! profiles it is shared with.
 //!
 //! `app_update_chat` reads a snapshot of the chat before and after (the `chat_fields_snapshot`
@@ -43,6 +43,10 @@ pub fn snapshot(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Value> {
     if let Some(command) = helm_chats::end_check::get(tx, chat)? {
         snap["endCheck"] = json!(command);
     }
+    let tags = helm_chats::tags::of(tx, chat)?;
+    if !tags.is_empty() {
+        snap["tags"] = json!(tags);
+    }
     Ok(snap)
 }
 
@@ -59,6 +63,8 @@ fn put_back(tx: &Transaction<'_>, chat: &str, snap: &Value) -> Result<(), String
     .map_err(sql)?;
     helm_chats::autoroll::set_own(tx, chat, snap["rolloverTokens"].as_u64()).map_err(sql)?;
     helm_chats::end_check::set(tx, chat, snap["endCheck"].as_str()).map_err(sql)?;
+    let tags: Vec<String> = serde_json::from_value(snap["tags"].clone()).unwrap_or_default();
+    helm_chats::tags::set(tx, chat, &tags).map_err(sql)?;
     if let Some(p) = snap["profileId"].as_str().filter(|p| !p.is_empty()) {
         if store::get(tx, p).map_err(|e| e.to_string())?.is_some() {
             store::assign(tx, &ids, p).map_err(|e| e.message())?;
@@ -98,7 +104,7 @@ impl SettingsExtension for ChatFields {
 
     fn describe(&self, key: &str) -> Option<Value> {
         (key == KEY).then(|| {
-            json!({"type": "object", "about": "Carries Undo for a chat's mute, roll-over size, end-of-turn check, profile and sharing, which app_update_chat changes."})
+            json!({"type": "object", "about": "Carries Undo for a chat's mute, tags, roll-over size, end-of-turn check, profile and sharing, which app_update_chat changes."})
         })
     }
 
@@ -177,6 +183,7 @@ mod tests {
             helm_chats::mute::set_muted(tx, "c", true, 5)?;
             helm_chats::autoroll::set_own(tx, "c", Some(600_000))?;
             helm_chats::end_check::set(tx, "c", None)?;
+            helm_chats::tags::set(tx, "c", &["long-lived".to_owned()])?;
             store::assign(tx, &ids, &bea)?;
             store::share(tx, &ids, &cato, true)?;
             Ok(())

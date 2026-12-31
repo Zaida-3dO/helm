@@ -223,6 +223,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("profiles", Tool),
     ("chat_profiles", Tool),
     ("chat_shares", Tool),
+    ("chat_tags", Tool),
     // A person the user unlinked or deleted stays so until they link them on purpose.
     ("declined_people", Data),
     // Messages other devices sent here, kept a week so a repeat runs once.
