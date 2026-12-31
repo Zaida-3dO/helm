@@ -3123,7 +3123,7 @@ kind is required and says what the message is: steer (an instruction or correcti
             obj(
                 json!({
                     "projectId": {"type": "string", "description": "The board to show the chat on; defaults to this chat's board."},
-                    "folder": {"type": "string", "maxLength": 4096, "description": "A git worktree of the board's folder to run in. Any other folder is refused."},
+                    "folder": {"type": "string", "maxLength": 4096, "description": "A git worktree of the board's folder; any other is refused."},
                     "message": {"type": "string", "minLength": 1, "maxLength": 16384},
                     "title": {"type": "string", "minLength": 1, "maxLength": 512},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36, "description": "Defaults to this chat; null for top level."},
