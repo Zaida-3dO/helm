@@ -222,15 +222,23 @@ fn code_name(code: &str) -> &'static str {
     .unwrap_or("changed")
 }
 
-pub fn mark_delivered(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
-    tx.execute("UPDATE agent_waits SET delivered = 1 WHERE id = ?1", [id])?;
+/// `chat` is the chat the message was for: a roll over that moved the wait since leaves it owed,
+/// to the successor.
+pub fn mark_delivered(tx: &Transaction<'_>, id: &str, chat: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE agent_waits SET delivered = 1 WHERE id = ?1 AND chat_id = ?2",
+        [id, chat],
+    )?;
     Ok(())
 }
 
 /// The chat refused the message every time: nothing is owed any more, but it was never delivered
 /// (`delivered = 2`).
-pub fn mark_given_up(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
-    tx.execute("UPDATE agent_waits SET delivered = 2 WHERE id = ?1", [id])?;
+pub fn mark_given_up(tx: &Transaction<'_>, id: &str, chat: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE agent_waits SET delivered = 2 WHERE id = ?1 AND chat_id = ?2",
+        [id, chat],
+    )?;
     Ok(())
 }
 

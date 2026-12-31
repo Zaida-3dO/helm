@@ -328,6 +328,10 @@ impl Actor {
                 text = e.clone();
             }
         }
+        let reached = usage
+            .as_ref()
+            .filter(|_| status == MessageStatus::Complete)
+            .map(|u| u.input_tokens + u.cache_read_tokens + u.cache_write_tokens);
         let entry = MessageEntry {
             id: key.clone(),
             parent_id: None,
@@ -348,6 +352,9 @@ impl Actor {
             self.last_error_row = Some(key);
         }
         self.record(Entry::message(entry));
+        if let Some(n) = reached.and_then(|n| u64::try_from(n).ok()) {
+            crate::rollover::on_reply(&self.sh, &self.chat_id, n);
+        }
     }
 
     pub(super) fn flush(&mut self) {

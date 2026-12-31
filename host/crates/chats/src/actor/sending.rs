@@ -58,7 +58,14 @@ impl Actor {
     }
 
     pub(super) fn dispatch_inner(&mut self, sid: &str) {
-        let Some(sub) = self.submission(sid) else {
+        // Sent while the chat rolls over: it waits, and moves to the successor.
+        if crate::rollover::holds(&self.sh.db, &self.chat_id, sid) {
+            self.emit_pending();
+            return;
+        }
+        // Read after that check: a roll over may have moved it to the successor meanwhile, and
+        // sent from here it would read "Sending" there for good.
+        let Some(sub) = self.submission(sid).filter(|s| s.chat_id == self.chat_id) else {
             return;
         };
         // Only a message still waiting to be handed over is sent. Every sender saves the row
@@ -66,11 +73,6 @@ impl Actor {
         // for the same message (start-up hands over everything unsent, a settle sends what was
         // returned) never writes a second prompt.
         if sub.state != SubmissionState::Saved {
-            return;
-        }
-        // Sent while the chat rolls over: it waits, and moves to the successor.
-        if crate::rollover::holds(&self.sh.db, &self.chat_id, sid) {
-            self.emit_pending();
             return;
         }
         // A message ends any hold on the last turn's finish: that is written and announced first,

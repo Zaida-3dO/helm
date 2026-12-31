@@ -54,7 +54,8 @@
 //!
 //! The same flow runs itself when a chat's turn ends and its context has grown past the
 //! roll-over setting ([`on_turn_end`]): the chat is idle at that moment, so every check the op
-//! makes holds, and the only difference is who asks.
+//! makes holds, and the only difference is who asks. A turn that runs on well past the setting
+//! without ending is asked in its middle ([`on_reply`]).
 
 use crate::actor::Cmd;
 use crate::clock::Clock;
@@ -374,6 +375,8 @@ fn try_again_later(chat: &str) {
 struct Flight {
     /// The hand-off is asked for, or written: nothing else runs on the old chat from here on.
     asked: bool,
+    /// The successor is being briefed: the work has moved, so all that arrives goes there.
+    moving: bool,
     /// The chat's turn was stopped by someone else than the roll over itself.
     stopped: bool,
     /// Until when a stop of the chat's turn is the roll over's own.
@@ -400,7 +403,7 @@ fn with_flight(chat: &str, f: impl FnOnce(&mut Flight)) {
 /// over's own words and the answer to a card always go through. So does what was sent from a phone
 /// or said aloud: its answer goes back from the chat it was given to.
 pub(crate) fn holds(db: &helm_core::db::Database, chat: &str, sid: &str) -> bool {
-    let Some(asked) = IN_FLIGHT.lock().unwrap().get(chat).map(|f| f.asked) else {
+    let Some(f) = IN_FLIGHT.lock().unwrap().get(chat).copied() else {
         return false;
     };
     db.snapshot(|tx| {
@@ -415,18 +418,22 @@ pub(crate) fn holds(db: &helm_core::db::Database, chat: &str, sid: &str) -> bool
     })
     .ok()
     .flatten()
-    .is_some_and(|(origin, kind)| waits(asked, SubmissionOrigin::parse(&origin), &kind))
+    .is_some_and(|(origin, kind)| waits(f, SubmissionOrigin::parse(&origin), &kind))
 }
 
-/// Whether a message of this origin and kind waits; `asked` once the hand-off is asked for.
-fn waits(asked: bool, origin: SubmissionOrigin, kind: &str) -> bool {
+/// Whether a message of this origin and kind waits while the roll over stands at `f`.
+fn waits(f: Flight, origin: SubmissionOrigin, kind: &str) -> bool {
     use SubmissionOrigin as O;
-    if kind == MessageKind::RollOver.as_str()
-        || matches!(origin, O::Answer | O::Telegram | O::Voice | O::Speaker)
-    {
+    if kind == MessageKind::RollOver.as_str() {
         return false;
     }
-    asked || from_the_user(origin.as_str()) || matches!(origin, O::Schedule | O::Page)
+    if f.moving {
+        return true;
+    }
+    if matches!(origin, O::Answer | O::Telegram | O::Voice | O::Speaker) {
+        return false;
+    }
+    f.asked || from_the_user(origin.as_str()) || matches!(origin, O::Schedule | O::Page)
 }
 /// Children a running roll over has told to stop, each with the chat being rolled over. They are
 /// let go with that chat's IN_FLIGHT slot ([`release`]).
@@ -1065,6 +1072,7 @@ fn start(
         let request_id = uuid::Uuid::new_v4().to_string();
         let mark = last_message_id(rt, &chat.id).map_err(crate::ops::sql)?;
         let since = helm_core::now_ms();
+        let mid_turn = !settled(rt, &chat.id);
         with_flight(&chat.id, |f| f.asked = true);
         crate::submit::host_send(
             rt,
@@ -1092,6 +1100,7 @@ fn start(
             id: request_id,
             mark,
             since,
+            mid_turn,
         })
     } else {
         None
@@ -1136,6 +1145,8 @@ struct Request {
     mark: i64,
     /// When it went out, Unix ms.
     since: i64,
+    /// It went into a turn that was running.
+    mid_turn: bool,
 }
 
 /// The roll-over flow past the guards: wait (bounded) for the cascaded children, ask the parent
@@ -1260,6 +1271,7 @@ fn send_request(
     // not be read as the hand-off.
     let mark = last_message_id(rt, &chat.id).map_err(|e| e.to_string())?;
     let since = helm_core::now_ms();
+    let mid_turn = !settled(rt, &chat.id);
     with_flight(&chat.id, |f| f.asked = true);
     crate::submit::host_send(
         rt,
@@ -1278,7 +1290,12 @@ fn send_request(
         Err(halt) => halt,
         Ok(()) => Halt::Failed(e.message),
     })?;
-    Ok(Request { id, mark, since })
+    Ok(Request {
+        id,
+        mark,
+        since,
+        mid_turn,
+    })
 }
 
 /// End a turn that ran past the wait, so the next request is not read into it.
@@ -1383,20 +1400,9 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
         }
     }
     let rt = Arc::new(ChatRuntime { sh: sh.clone() });
-    let chat = match rt
-        .db()
-        .snapshot(|tx| crate::store::get_chat(tx, chat_id, 0))
-    {
-        Ok(Some(c)) => c,
-        Ok(None) => return,
-        Err(e) => {
-            log::warn!("roll over check for {chat_id}: {e}");
-            return;
-        }
-    };
-    if chat.archived || chat.side_source_id.is_some() {
+    let Some(chat) = chat_to_roll(&rt, chat_id) else {
         return;
-    }
+    };
     if let Some(Asked { target, mark, at }) = asked {
         let (model, effort) = target;
         // The hand-off is the chat's own reply, written in the turn that called the tool: one
@@ -1420,9 +1426,48 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
         }
         return;
     }
-    if let Err(e) = start(&rt, &seam.ctx, &chat, None, None, auto_tokens) {
-        log::warn!("auto roll over of {chat_id}: {}", e.message);
-        AUTO_DONE.lock().unwrap().remove(chat_id);
+    start_auto(&rt, &seam.ctx, &chat, auto_tokens);
+}
+
+/// A reply in a running turn reported `reached` tokens of context. A turn can go on for hours
+/// without ever reaching [`on_turn_end`], so one well past its line is asked now: the request
+/// goes into the running turn.
+pub(crate) fn on_reply(sh: &Arc<Shared>, chat_id: &str, reached: u64) {
+    let Some(seam) = sh.host.get().cloned() else {
+        return;
+    };
+    if settles_next(chat_id) || rolling_over(chat_id) {
+        return;
+    }
+    let window = crate::autoroll::window_of(sh, chat_id);
+    let over = sh
+        .db
+        .snapshot(|tx| crate::autoroll::over_mid_turn(tx, chat_id, window, reached))
+        .unwrap_or(false);
+    if !over || !may_fire(chat_id) {
+        return;
+    }
+    let rt = Arc::new(ChatRuntime { sh: sh.clone() });
+    if let Some(chat) = chat_to_roll(&rt, chat_id) {
+        start_auto(&rt, &seam.ctx, &chat, Some(reached));
+    }
+}
+
+/// The chat's record, when it is one that can roll over.
+fn chat_to_roll(rt: &ChatRuntime, chat_id: &str) -> Option<ChatRecord> {
+    let chat = rt
+        .db()
+        .snapshot(|tx| crate::store::get_chat(tx, chat_id, 0))
+        .inspect_err(|e| log::warn!("roll over check for {chat_id}: {e}"))
+        .ok()??;
+    (!chat.archived && chat.side_source_id.is_none()).then_some(chat)
+}
+
+/// Start the roll over Helm decided on; one that cannot start is tried again.
+fn start_auto(rt: &Arc<ChatRuntime>, ctx: &OpCtx, chat: &ChatRecord, tokens: Option<u64>) {
+    if let Err(e) = start(rt, ctx, chat, None, None, tokens) {
+        log::warn!("auto roll over of {}: {}", chat.id, e.message);
+        AUTO_DONE.lock().unwrap().remove(&chat.id);
     }
 }
 
@@ -1514,8 +1559,11 @@ async fn wait_for_handoff(
             })
             .map_err(|e| e.to_string())?
             .unwrap_or(request.mark);
+        // Asked in the middle of a turn, the agent may just have worked on: then only a reply
+        // laid out as a hand-off counts, and it is asked again now that it is quiet.
         let text = handoff_after(rt, &chat.id, asked_at)
             .map_err(|e| e.to_string())?
+            .filter(|text| !request.mid_turn || headings_in(text) >= 3)
             .ok_or_else(|| {
                 "The agent stopped without writing a hand-off. Nothing was changed.".to_owned()
             })?;
@@ -1663,6 +1711,8 @@ async fn carry_on(
         discard(ctx, rt, &new_id).await;
         return Err(halt);
     }
+    // From here nothing runs on the old chat: what comes now is read by the successor.
+    with_flight(&chat.id, |f| f.moving = true);
     // Read last, so a message sent a moment ago is in it too.
     let later = later_messages(rt, &chat.id, handoff.since);
     let text = cut(
@@ -3646,6 +3696,20 @@ mod tests {
             )
         })
         .unwrap();
+        // While the hand-off is written, what was said aloud still goes to the old chat; once
+        // the successor is being briefed it waits like the rest, all but the roll over's own.
+        let mut at = Flight {
+            asked: true,
+            ..Flight::default()
+        };
+        assert!(!waits(at, SubmissionOrigin::Voice, ""));
+        at.moving = true;
+        assert!(waits(at, SubmissionOrigin::Voice, ""));
+        assert!(!waits(
+            at,
+            SubmissionOrigin::App,
+            MessageKind::RollOver.as_str()
+        ));
         let (archived, unread) = db
             .write(|tx| end_roll_over(tx, &old, &new, &old, 9))
             .unwrap()

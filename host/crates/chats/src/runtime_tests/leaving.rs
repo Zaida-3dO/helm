@@ -239,6 +239,25 @@ async fn roll_over_hands_the_work_to_a_successor_and_archives_the_old_chat() {
         "the jump's page runs past the successor boundary"
     );
     assert!(!jumped["sessionMarks"].as_array().unwrap().is_empty());
+    // An order to send a message that has since moved to the successor, reaching the old chat
+    // (or any other), leaves it alone: sent from there it would read "Sending" for good.
+    let bystander = h.create().await;
+    h.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('moved', ?1, 'late', 'saved', 1)",
+            [&new],
+        )
+    })
+    .unwrap();
+    for other in [&chat, &bystander] {
+        h.rt.command(other, crate::actor::Cmd::Dispatch("moved".into()))
+            .unwrap();
+    }
+    let_pass(Duration::from_millis(200)).await;
+    assert_eq!(
+        h.col("SELECT state || ' ' || (SELECT count(*) FROM messages WHERE source_key = 'u:moved') FROM submissions WHERE id = 'moved'"),
+        ["saved 0"]
+    );
 }
 
 /// One host-tool call from a chat's worker, answered as the worker reads it.
@@ -846,6 +865,56 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
              ORDER BY timestamp, sequence, id"
         )),
         ["context", "user"]
+    );
+
+    // A turn that runs on well past the setting without ending is asked in its middle.
+    let mut h = harness();
+    attach_ops_host(&h);
+    h.db.write(|tx| helm_core::prefs::set_raw(tx, "rolloverTokens", &json!(100)))
+        .unwrap();
+    let chat = h.create().await;
+    let (sid, _) = h.send(&chat, "build the thing", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    echo(&w, &sid).await;
+    // Past the line, but with no work behind it yet; then far past both.
+    reply(&h, &w, "msg_1", "Built part one.").await;
+    let said = |mid: &str, text: &str, tokens: u64| json!({"type": "message_end", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": text}], "usage": {"input_tokens": tokens}, "status": "complete"}});
+    w.emit(said("msg_2", "On to part two.", 100_000)).await;
+    let p = w.expect("prompt").await;
+    assert_eq!(p["streamingBehavior"], "steer");
+    assert!(p["text"].as_str().unwrap().contains("rolled over"));
+    ack(&w, &p).await;
+    let asked = p["submissionId"].as_str().unwrap();
+    w.emit(json!({"type": "submission_delivered", "submissionId": asked}))
+        .await;
+    echo(&w, asked).await;
+    // It works on and ends the turn without a hand-off: its last words are not taken for one.
+    w.emit(said("msg_3", "Built part two.", 110_000)).await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    let p = w.expect("prompt").await;
+    assert!(p["text"].as_str().unwrap().contains("did not arrive"));
+    ack(&w, &p).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    w.emit(said(
+        "msg_4",
+        "Goal: finish it. Left to do: part three.",
+        110_000,
+    ))
+    .await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    let mut w2 = h.worker().await;
+    w2.ready().await;
+    let first = w2.expect("prompt").await;
+    let text = first["text"].as_str().unwrap();
+    assert!(
+        text.contains("Left to do: part three.") && !text.contains("Built part two."),
+        "{text}"
     );
 }
 
