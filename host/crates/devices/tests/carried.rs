@@ -203,6 +203,14 @@ const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
     ("agent_feedback", "a note on that session's turns"),
     ("build_queue", "the queue follows chat_succession"),
     (
+        "chat_channels",
+        "follow::inherit gives it to the next session",
+    ),
+    (
+        "chat_folder_changes",
+        "what happened to that session, kept so it can be put back",
+    ),
+    (
         "chat_agent_moves",
         "the gatekeeper carries it: agent_mode_carried",
     ),
