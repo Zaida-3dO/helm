@@ -2068,7 +2068,7 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
     let votes =
         w.db.snapshot(|tx| super::schema::lesson_votes(tx, id))
             .unwrap();
-    assert_eq!(votes, vec![(0, true)]);
+    assert_eq!((votes.len(), votes[0].0, votes[0].2), (1, 0, true));
     w.r.vote(
         &w.pid,
         id,
@@ -2160,6 +2160,24 @@ fn the_votes_are_stored_with_everything_an_agent_reads() {
             up: false
         }]
     );
+    // Made again with other words, the section has no vote yet, and the one on the old words stays
+    // for the review.
+    w.db.write(|tx| {
+        tx.execute(
+            "UPDATE es_vote SET section_json = replace(section_json, '{', '{ ')",
+            [],
+        )
+    })
+    .unwrap();
+    w.r.vote(&w.pid, id, 0, true, &[], None).unwrap();
+    let answer =
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+            .unwrap();
+    assert_eq!((answer.votes.len(), answer.votes[0].up), (1, true));
+    let kept =
+        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10, true))
+            .unwrap();
+    assert_eq!(kept.len(), 2);
 }
 
 #[test]

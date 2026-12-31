@@ -7,6 +7,7 @@
 //! American voice when the reader's Spanish is and one is installed.
 
 use serde_json::{json, Value};
+use std::time::Duration;
 
 /// Where the voice service listens.
 pub const VOICE_URL: &str = "http://127.0.0.1:18960";
@@ -25,12 +26,18 @@ pub struct EsSpeechState {
     pub voice: String,
 }
 
-fn agent() -> ureq::Agent {
+/// How long the service has to say what it can do: it is asked while a card draws.
+const LIST_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// How long it has to speak: a long sentence takes seconds to make.
+const SPEAK_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_millis(1_500)))
+        .timeout_connect(Some(LIST_TIMEOUT))
+        .timeout_global(Some(timeout))
         .user_agent("helm-spanish")
         .build()
         .new_agent()
@@ -38,7 +45,10 @@ fn agent() -> ureq::Agent {
 
 /// The voices the service lists, empty when it does not answer.
 fn voices() -> Vec<String> {
-    let Ok(mut resp) = agent().get(&format!("{VOICE_URL}/v1/voices")).call() else {
+    let Ok(mut resp) = agent(LIST_TIMEOUT)
+        .get(&format!("{VOICE_URL}/v1/voices"))
+        .call()
+    else {
         return Vec::new();
     };
     let text = resp
@@ -101,7 +111,7 @@ pub fn speak(text: &str, voice: &str) -> Result<Vec<u8>, String> {
         return Err(format!("At most {MAX_SPEECH_CHARS} characters at a time."));
     }
     let body = json!({ "input": text, "voice": voice, "response_format": "wav" });
-    let mut resp = agent()
+    let mut resp = agent(SPEAK_TIMEOUT)
         .post(&format!("{VOICE_URL}/v1/audio/speech"))
         .header("Content-Type", "application/json")
         .send(body.to_string())

@@ -199,6 +199,8 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
     if (tokens.length > 0) store.wordInfoFor(tokens);
   }, [tokens, store]);
 
+  // Which of them have arrived: the marks are drawn again when that changes, and only then.
+  const known = tokens.filter((w) => store.readingsFor(w).length > 0).join(' ');
   const lessonWords = useMemo<EsWord[]>(() => {
     const out: EsWord[] = [];
     for (const w of tokens) {
@@ -217,7 +219,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
       }
     }
     return out;
-  }, [tokens, store]);
+  }, [tokens, known, store]);
 
   // Mark the words of the drawn section that the table knows; hover and focus open their card.
   // Marking rewrites text nodes, so it is kept to the blocks, which never change once drawn (the

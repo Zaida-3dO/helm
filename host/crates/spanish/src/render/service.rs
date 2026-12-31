@@ -2122,9 +2122,16 @@ impl Renderer {
             parts: row.parts.clone(),
             parts_total: row.parts.len(),
             sections: row.sections.clone(),
+            // Only those on the sections as they read now.
             votes: votes
                 .into_iter()
-                .map(|(s, up)| EsLessonVote { section: s, up })
+                .filter(|(s, voted, _)| {
+                    row.sections
+                        .get(*s as usize)
+                        .and_then(|now| serde_json::to_string(now).ok())
+                        .is_some_and(|now| now == *voted)
+                })
+                .map(|(s, _, up)| EsLessonVote { section: s, up })
                 .collect(),
             model: row.model.clone(),
             guide_version: row.guide_version.clone(),

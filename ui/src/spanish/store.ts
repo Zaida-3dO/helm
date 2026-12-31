@@ -399,6 +399,11 @@ export class SpanishStore {
     );
     if (missing.length === 0) return;
     for (const w of missing) this.infosPending.add(w);
+    // The host answers 60 words a call.
+    for (let i = 0; i < missing.length; i += 60) this.fetchInfos(missing.slice(i, i + 60));
+  }
+
+  private fetchInfos(missing: string[]): void {
     void this.ops
       .wordInfo(missing)
       .then((rows) => {

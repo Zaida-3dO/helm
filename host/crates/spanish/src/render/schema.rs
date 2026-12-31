@@ -125,7 +125,7 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
              guide_version TEXT,
              created_at    INTEGER NOT NULL,
              handled       INTEGER NOT NULL DEFAULT 0,
-             UNIQUE (lesson_id, section)
+             UNIQUE (lesson_id, section, section_json)
          );",
     )
 }
@@ -639,12 +639,14 @@ pub fn lesson_finish(
     Ok(())
 }
 
-/// The reader's vote on each section of a lesson: (section place, up).
-pub fn lesson_votes(conn: &Connection, lesson_id: i64) -> R<Vec<(i64, bool)>> {
-    let mut st =
-        conn.prepare("SELECT section, up FROM es_vote WHERE lesson_id = ?1 ORDER BY section")?;
+/// The reader's votes on a lesson: (section place, the section as it was voted on, up). A lesson
+/// made again keeps those on its earlier sections, for the review.
+pub fn lesson_votes(conn: &Connection, lesson_id: i64) -> R<Vec<(i64, String, bool)>> {
+    let mut st = conn.prepare(
+        "SELECT section, section_json, up FROM es_vote WHERE lesson_id = ?1 ORDER BY section, id",
+    )?;
     let rows = st.query_map([lesson_id], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0))
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))
     })?;
     rows.collect()
 }
@@ -715,9 +717,8 @@ pub fn vote_put(
         "INSERT INTO es_vote (profile_id, lesson_id, section, up, reasons, note, selection,
                                   sentence, section_json, model, guide_version, created_at, handled)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)
-         ON CONFLICT(lesson_id, section) DO UPDATE SET
-             up = excluded.up, reasons = excluded.reasons, note = excluded.note,
-             section_json = excluded.section_json, model = excluded.model,
+         ON CONFLICT(lesson_id, section, section_json) DO UPDATE SET
+             up = excluded.up, reasons = excluded.reasons, note = excluded.note, model = excluded.model,
              guide_version = excluded.guide_version, created_at = excluded.created_at,
              handled = 0",
         params![
