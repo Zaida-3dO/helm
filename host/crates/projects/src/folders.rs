@@ -35,8 +35,17 @@ pub fn start(services: &Services) {
     std::thread::spawn(move || {
         match change_over(&db, &follow) {
             Ok(Some(list)) => {
-                let moved = list.iter().filter(|(_, r)| r.is_ok()).count();
-                log::info!("chats now follow their project's folder: {moved} moved");
+                let moved: Vec<&str> = list
+                    .iter()
+                    .filter(|(_, r)| r.is_ok())
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                log::info!(
+                    "chats now follow their project's folder: {} moved",
+                    moved.len()
+                );
+                // The window read its chats before they moved.
+                rt.announce_open(&moved);
             }
             Ok(None) => {}
             Err(e) => log::error!("chats were not moved to their projects' folders: {e}"),
@@ -64,10 +73,16 @@ fn prepare(db: &Database, follow: &Follow) -> Result<bool, DbError> {
     }
     let backups = follow.root.join("backups");
     let copy = backups.join("before-folder-changeover.db");
-    // One left by a try that stopped halfway is the older, and so the better, of the two.
+    // One left by a try that stopped halfway is the older, and so the better, of the two. It
+    // takes its name only once it is whole, so half a copy never passes for one.
     if !copy.exists() {
         helm_core::privfs::create_private_dir_all(&backups)?;
-        db.copy_to(&copy)?;
+        let part = copy.with_extension("part");
+        if part.exists() {
+            std::fs::remove_file(&part)?;
+        }
+        db.copy_to(&part)?;
+        std::fs::rename(&part, &copy)?;
     }
     db.write(|tx| {
         tx.execute(

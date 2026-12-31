@@ -429,8 +429,12 @@ pub fn align_idle(ctx: &OpCtx, chats: &[String]) {
     let Some(db) = ctx.services.get::<Database>() else {
         return;
     };
-    let follow = Follow::of(&ctx.services);
     let rt = ctx.services.get::<crate::runtime::ChatRuntime>();
+    // The one launches use, so the two never move the same chat at once.
+    let follow = rt
+        .as_ref()
+        .and_then(|rt| rt.sh.follow.get().cloned())
+        .unwrap_or_else(|| Follow::of(&ctx.services));
     for id in chats {
         if let Some(rt) = &rt {
             if rt.has_worker(id) {

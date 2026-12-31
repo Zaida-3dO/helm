@@ -1811,6 +1811,27 @@ impl ChatRuntime {
             .is_some_and(|h| h.live.lock().unwrap().has_worker)
     }
 
+    /// Tell the window about each of `ids` that is not archived, as it stands now.
+    pub fn announce_open(&self, ids: &[&str]) {
+        for id in ids {
+            let rev = self.sh.clock.next();
+            match self
+                .sh
+                .db
+                .snapshot(|tx| crate::store::get_chat(tx, id, rev))
+            {
+                Ok(Some(chat)) if !chat.archived => self.sh.events.emit(
+                    ChatEvent::Chat {
+                        chat: Box::new(chat),
+                    }
+                    .to_app_event(),
+                ),
+                Ok(_) => {}
+                Err(e) => log::warn!("chat {id}: not announced: {e}"),
+            }
+        }
+    }
+
     /// Where workers' chats follow their project's folder (once).
     pub fn set_follow(&self, f: crate::follow::Follow) {
         if self.sh.follow.set(f).is_err() {
