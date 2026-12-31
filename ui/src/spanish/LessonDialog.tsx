@@ -200,7 +200,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   const lessonWords = useMemo<EsWord[]>(() => {
     const out: EsWord[] = [];
     for (const w of tokens) {
-      const info = store.infoFor(w);
+      const info = store.readingsFor(w)[0];
       if (info) {
         out.push({
           surface: w,
@@ -232,14 +232,12 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
   const openWordCard = useCallback(
     (el: HTMLElement) => {
-      const box = el.getBoundingClientRect();
-      openCard(store, {
+        openCard(store, {
         kind: 'word',
         head: el.textContent ?? '',
-        rect: { left: box.left, bottom: box.bottom },
+        lines: Array.from(el.getClientRects()),
         sentence: el.closest('[data-es-sentence]')?.getAttribute('data-es-sentence') ?? null,
         english: null,
-        gloss: el.getAttribute('data-gloss') || null,
         noLesson: true,
         keep: () => undefined,
       });
@@ -263,7 +261,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
       sound.current.pause();
       return;
     }
-    void fetchSound(store.ops, speech?.voice, text, false)
+    void fetchSound(store.ops, speech?.voice, text)
       .then((data) => {
         sound.current?.pause();
         const a = new Audio(data);
@@ -321,13 +319,14 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         speech?.available && (
           <button
             type="button"
-            className="ui-btn ui-btn-icon"
+            className="es-card-say"
             aria-label={playing ? 'Stop' : 'Hear it'}
-            title="Hear it"
+            title={playing ? 'Stop' : 'Hear it'}
             data-testid="es-lesson-say"
+            data-playing={playing ? '' : undefined}
             onClick={() => speak(at.selection)}
           >
-            {playing ? <IconStop size={15} /> : <IconSpeaker size={15} />}
+            {playing ? <IconStop size={14} filled /> : <IconSpeaker size={16} />}
           </button>
         )
       }
@@ -434,7 +433,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
         {!failed && sections.length === 0 && (
           <div className="es-lesson-loading" data-testid="es-lesson-loading">
-            <p className="muted">Making the lesson… it takes about half a minute.</p>
+            <p className="muted">Making the lesson… this can take a minute or two.</p>
             <div className="es-lesson-skeleton" aria-hidden="true">
               <span />
               <span />
@@ -611,12 +610,13 @@ function BlockView({ b, speak }: { b: EsLessonBlock; speak: (text: string) => vo
               </span>
               <button
                 type="button"
-                className="es-lesson-say"
+                className="es-card-say es-card-say-slow"
                 aria-label="Hear it"
+                title="Hear it"
                 data-testid="es-example-say"
                 onClick={() => speak(it.es)}
               >
-                <IconSpeaker size={13} />
+                <IconSpeaker size={14} />
               </button>
               <span className="es-en muted">{it.en}</span>
             </span>

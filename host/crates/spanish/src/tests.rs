@@ -918,3 +918,25 @@ fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
     })
     .unwrap();
 }
+
+#[test]
+fn a_form_is_read_as_every_word_it_can_be_with_its_dictionary_forms_meanings() {
+    let table = crate::lexicon::word_table();
+    let of = |word: &str| table.readings(word);
+    // A form of a verb carries what form it is; what it means is its dictionary form's.
+    let tengas = of("tengas");
+    assert_eq!(tengas[0].lemma, "tener");
+    assert_eq!(tengas[0].pos, "verb");
+    assert!(tengas[0].senses.iter().any(|s| s.contains("to hold")));
+    // "lista" is both the feminine of "listo" and a list.
+    let lista = of("lista");
+    let lemmas: Vec<&str> = lista.iter().map(|r| r.lemma.as_str()).collect();
+    assert!(
+        lemmas.contains(&"listo") && lemmas.contains(&"lista"),
+        "{lemmas:?}"
+    );
+    assert!(lista
+        .iter()
+        .all(|r| !r.senses.is_empty() || r.lemma == "listar"));
+    assert!(of("zzzz").is_empty());
+}

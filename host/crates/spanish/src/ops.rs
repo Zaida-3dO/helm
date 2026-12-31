@@ -125,9 +125,9 @@ pub fn register_ops(reg: &mut OpRegistry) {
             .words
             .iter()
             .take(60)
-            .filter_map(|w| {
+            .flat_map(|w| {
                 let w = w.trim();
-                table.lookup(w).map(|i| {
+                table.readings(w).into_iter().map(move |i| {
                     json!({
                         "word": w,
                         "lemma": i.lemma,

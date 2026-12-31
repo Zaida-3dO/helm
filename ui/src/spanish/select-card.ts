@@ -1,17 +1,80 @@
 // The word card opens by itself when a selection inside one Spanish message is let go: no button
 // to press first. The range snaps to whole words (a word even partly covered counts), the snapped
-// range gets a light mark of its own while the browser's selection is left alone, and code, paths
+// range gets a light mark behind it while the browser's selection is left alone, and code, paths
 // and links inside the selection are not translated. A selection reaching into another message,
 // or into the English fold, gets no card: the ordinary toolbar works as now.
 
 import { closeCard, markRange, openCard } from './WordCard.tsx';
-import { sentenceAt, snapOffsets, splitSentences } from './model.ts';
-import { currentSpanishStore, type SpanishStore } from './store.ts';
+import { lettersOf, sentenceAt, sentencesOf, snapOffsets, type SentenceSpan } from './model.ts';
+import { currentSpanishStore } from './store.ts';
 
-/** Where a marked word must never be taken from: code, links, keys, the English fold, and what
- * Markdown hydrates. */
-const SKIP =
-  'code, pre, a, kbd, samp, script, style, button, math, .es-card, .selection-toolbar, [data-es-original]';
+/** What is no part of a message's text. */
+const OUTSIDE = 'script, style, .es-card, .selection-toolbar, [data-es-original], [data-testid="es-own-original"], .md-code-tools';
+/** What stands in a sentence but is never translated as a word. */
+const SKIP = 'code, pre, a, kbd, samp, button, math';
+/** Where one line of text ends and the next begins. */
+const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, blockquote, div';
+
+interface Run {
+  node: Text;
+  /** Where the node's text starts in the whole. */
+  at: number;
+  skip: boolean;
+}
+
+/** A message's text as it is drawn, its lines apart, and which text node each part is. */
+export function bodyText(body: HTMLElement): { text: string; runs: Run[] } {
+  const runs: Run[] = [];
+  let text = '';
+  let block: Element | null = null;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement?.closest(OUTSIDE) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const node = n as Text;
+    const here = node.parentElement?.closest(BLOCK) ?? null;
+    // The line breaks Markdown leaves between blocks are not text of theirs.
+    if (!node.data.trim() && /^(UL|OL|TABLE|TBODY|TR)$|md/.test(`${node.parentElement?.tagName} ${node.parentElement?.className}`)) continue;
+    if (runs.length && here !== block) text += '\n';
+    block = here;
+    runs.push({ node, at: text.length, skip: !!node.parentElement?.closest(SKIP) });
+    text += node.data.replace(/\n/g, ' ');
+  }
+  return { text, runs };
+}
+
+/** The sentence of a drawn message that holds the place `[start, end)`, when one holds all of it. */
+export function sentenceIn(body: HTMLElement, node: Node): SentenceSpan | undefined {
+  const { text, runs } = bodyText(body);
+  const run = runs.find((r) => r.node === node || node.contains(r.node));
+  return run ? sentenceAt(sentencesOf(text), run.at, run.at + 1) : undefined;
+}
+
+/** The part of the message's text a range covers, leaving out what is never translated. */
+function covered(runs: Run[], range: Range): [number, number] | null {
+  let start = -1;
+  let end = -1;
+  for (const r of runs) {
+    if (r.skip || !range.intersectsNode(r.node)) continue;
+    const from = range.startContainer === r.node ? range.startOffset : 0;
+    const to = range.endContainer === r.node ? range.endOffset : r.node.data.length;
+    if (to <= from) continue;
+    if (start < 0) start = r.at + from;
+    end = r.at + to;
+  }
+  return start < 0 ? null : [start, end];
+}
+
+/** The range over the text offsets `[s, e)`. */
+function rangeFor(runs: Run[], s: number, e: number): Range | null {
+  const first = runs.find((r) => s < r.at + r.node.data.length);
+  const last = [...runs].reverse().find((r) => e > r.at);
+  if (!first || !last) return null;
+  const range = document.createRange();
+  range.setStart(first.node, Math.max(0, s - first.at));
+  range.setEnd(last.node, Math.min(last.node.data.length, e - last.at));
+  return range;
+}
 
 function rowIdOf(node: Node | null): number | null {
   const el = node instanceof Element ? node : node?.parentElement;
@@ -20,132 +83,56 @@ function rowIdOf(node: Node | null): number | null {
   return Number.isFinite(id) ? id : null;
 }
 
-interface Piece {
-  node: Text;
-  from: number;
-  to: number;
-  text: string;
-}
-
-/** The selected text node by node, in order, without code, links and keys: their offsets are into
- * the joined text, which is what the card snaps and the sentence is cut from. */
-function selectedPieces(body: HTMLElement, range: Range): Piece[] {
-  const out: Piece[] = [];
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.parentElement?.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
-  });
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    const node = n as Text;
-    const whole = document.createRange();
-    whole.selectNodeContents(node);
-    // No overlap either way.
-    if (range.compareBoundaryPoints(Range.END_TO_START, whole) >= 0) continue;
-    if (whole.compareBoundaryPoints(Range.END_TO_START, range) >= 0) continue;
-    const before = whole.cloneRange();
-    before.setEnd(range.startContainer, range.startOffset);
-    const upto = whole.cloneRange();
-    upto.setEnd(range.endContainer, range.endOffset);
-    const from = before.toString().length;
-    const to = Math.min(node.data.length, upto.toString().length);
-    if (to > from) out.push({ node, from, to, text: node.data.slice(from, to) });
-  }
-  return out;
-}
-
-/** A range over `text` offsets [s, e) built back from the pieces' own offsets. */
-function rangeFor(pieces: Piece[], s: number, e: number): Range | null {
-  let acc = 0;
-  for (const p of pieces) {
-    const len = p.to - p.from;
-    if (s < acc + len && e > acc) {
-      const r = document.createRange();
-      const from = Math.max(0, s - acc) + p.from;
-      const to = Math.min(len, e - acc) + p.from;
-      r.setStart(p.node, from);
-      r.setEnd(p.node, to);
-      return r;
-    }
-    acc += len;
-  }
-  return null;
-}
-
-/** A selection inside a lesson: the card opens as it does in a message, but with the lesson's own
- * Spanish string as the sentence, no row to score, and no lesson of its own. */
-function openLessonCard(store: SpanishStore, lesson: Element, range: Range): void {
-  const pieces = selectedPieces(lesson as HTMLElement, range);
-  if (pieces.length === 0) return;
-  const text = pieces.map((p) => p.text).join('');
-  const [s0, e0] = snapOffsets(text, 0, text.length);
-  const snapped = text.slice(s0, e0);
-  if (!snapped.trim()) return;
-  const snappedRange = rangeFor(pieces, s0, e0);
-  const box = snappedRange?.getBoundingClientRect() ?? range.getBoundingClientRect();
-  const holder = (range.startContainer instanceof Element
-    ? range.startContainer
-    : range.startContainer.parentElement)?.closest('[data-es-sentence]');
-  const sentence = holder?.textContent?.trim() ?? null;
-  const whole = sentence === null || snapped.trim() === sentence;
-  store.noteCard(snapped, whole ? null : sentence);
-  openCard(store, {
-    kind: 'span',
-    head: snapped,
-    rect: { left: box.left, bottom: box.bottom },
-    sentence: whole ? null : sentence,
-    english: null,
-    whole,
-    noLesson: true,
-    keep: () => undefined,
-  });
-  if (snappedRange) markRange(snappedRange.getClientRects());
-}
-
 /** Installs the listener; the returned function removes it. */
 export function installSelectionCard(): () => void {
   const onUp = (e: MouseEvent) => {
     const t = e.target as Element | null;
-    if (t?.closest?.('.selection-toolbar, .es-card, .es-card-mark-layer')) return;
+    if (t?.closest?.('.selection-toolbar, .es-card')) return;
     const store = currentSpanishStore();
     if (!store) return;
     const s = document.getSelection();
     if (!s || s.isCollapsed || s.rangeCount === 0) return;
     const range = s.getRangeAt(0);
-    const anchorNode = s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement;
-    const lesson = anchorNode?.closest('[data-es-lesson]');
-    if (lesson) {
-      if (lesson.contains(range.commonAncestorContainer)) openLessonCard(store, lesson, range);
-      return;
-    }
-    const anchorRow = rowIdOf(s.anchorNode);
-    const focusRow = rowIdOf(s.focusNode);
-    if (anchorRow === null || anchorRow !== focusRow) return;
-    const body = anchorNode?.closest('[data-es-body]');
-    if (!body || !body.contains(range.commonAncestorContainer)) return;
-    const pieces = selectedPieces(body as HTMLElement, range);
-    if (pieces.length === 0) return;
-    const text = pieces.map((p) => p.text).join('');
-    const [s0, e0] = snapOffsets(text, 0, text.length);
-    const snapped = text.slice(s0, e0);
-    if (!snapped.trim()) return;
-    const snappedRange = rangeFor(pieces, s0, e0);
-    const sentences = splitSentences(text);
-    const sentence = sentenceAt(sentences, s0, e0);
-    const whole = snapped.trim() === text.trim() || !sentence;
-    const box = snappedRange?.getBoundingClientRect() ?? range.getBoundingClientRect();
-    const toolbar = document.querySelector<HTMLElement>('[data-testid="selection-toolbar"]');
-    const english = store.englishFor(anchorRow) ?? null;
-    store.noteSpan([anchorRow], snapped);
+    const anchor = s.anchorNode instanceof Element ? s.anchorNode : s.anchorNode?.parentElement;
+    const body = anchor?.closest<HTMLElement>('[data-es-body]');
+    const row = rowIdOf(s.anchorNode);
+    // A triple click ends just past the message: it is still a selection of this one.
+    const end = range.endOffset === 0 ? null : rowIdOf(range.endContainer);
+    if (!body || row === null || rowIdOf(s.focusNode) === null || (end !== null && end !== row)) return;
+    const { text, runs } = bodyText(body);
+    const at = covered(runs, range);
+    if (!at) return;
+    let [from, to] = snapOffsets(text, at[0], at[1]);
+    // Spaces and marks at either edge are no part of what was asked about.
+    while (from < to && !/[\p{L}\p{N}¿¡]/u.test(text[from] ?? '')) from += 1;
+    while (to > from && /\s/.test(text[to - 1] ?? '')) to -= 1;
+    const drawn = runs
+      .map((r, i) => {
+        if (r.skip) return '';
+        const gap = i > 0 && r.at > (runs[i - 1]?.at ?? 0) + (runs[i - 1]?.node.data.length ?? 0) ? ' ' : '';
+        return gap + text.slice(Math.max(from, r.at), Math.max(from, Math.min(to, r.at + r.node.data.length)));
+      })
+      .join('')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!/\p{L}/u.test(drawn)) return;
+    const sentence = sentenceAt(sentencesOf(text), from, to);
+    // The whole of a sentence, or more than one: its translation is the thing, on its own.
+    const whole = !sentence || lettersOf(drawn) === lettersOf(sentence.text);
+    const head = whole ? drawn : drawn.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+    const snapped = rangeFor(runs, from, to) ?? range;
+    const lines = Array.from(snapped.getClientRects()).filter((r) => r.width > 0);
+    store.noteSpan([row], head);
     openCard(store, {
       kind: 'span',
-      head: snapped,
-      rect: { left: box.left, bottom: box.bottom },
-      toolbarTop: toolbar ? toolbar.getBoundingClientRect().top : undefined,
+      head,
+      lines: lines.length ? lines : [snapped.getBoundingClientRect()],
       sentence: whole ? undefined : sentence?.text,
-      english,
+      english: store.englishFor(row) ?? null,
       whole,
       keep: () => undefined,
     });
-    if (snappedRange) markRange(snappedRange.getClientRects());
+    markRange(snapped);
   };
   const onDown = (e: MouseEvent) => {
     const t = e.target as Element | null;

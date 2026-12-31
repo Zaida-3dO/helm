@@ -1,18 +1,16 @@
-// The card's and the lesson's speaker: the sound of a text, fetched once per session. The voice
-// service is this computer's; the host refuses the call when there is none.
+// The sound of a Spanish text, fetched once a session: the host asks the voice service on this
+// computer, the page only plays what it is handed. Slower is the player's speed, not another sound.
 
 import type { EsOps } from './api.ts';
 
-/** The sound already fetched this session, by voice, speed and text. */
 const sounds = new Map<string, string>();
 
-/** The wav of `text` as a data url, fetched and cached: a word is fetched once. */
-export async function fetchSound(ops: EsOps, voice: string | undefined, text: string, slow: boolean): Promise<string> {
-  const key = `${voice ?? ''} ${slow ? 'slow' : ''} ${text}`;
+/** The text as a `data:` address an `Audio` can play. */
+export async function fetchSound(ops: EsOps, voice: string | undefined, text: string): Promise<string> {
+  const key = `${voice ?? ''} ${text}`;
   const known = sounds.get(key);
   if (known) return known;
-  const r = await ops.speak(text);
-  const data = `data:audio/wav;base64,${r.bytes}`;
+  const data = `data:audio/wav;base64,${(await ops.speak(text)).bytes}`;
   sounds.set(key, data);
   return data;
 }

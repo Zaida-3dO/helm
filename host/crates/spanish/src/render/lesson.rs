@@ -44,6 +44,10 @@ pub const SECTION_MAX_WORDS_ONE: usize = 170;
 pub const SECTION_MAX_WORDS_MORE: usize = 85;
 /// The longest a part's text may be.
 pub const MAX_PART_CHARS: usize = 80;
+/// A selection of up to this many words is one part.
+const LONE_PART_WORDS: usize = 4;
+/// From this many words on, an example need carry only half of a part's content words.
+const LONG_PHRASE_WORDS: usize = 4;
 
 /// The parts of the guide and what picks each, in the order the matching tries them: the ones a
 /// single telling word picks come first, so an article or a verb ending cannot crowd them out.
@@ -319,6 +323,25 @@ pub fn parse_parts(answer: &Value, selection: &str) -> Option<Vec<EsLessonPart>>
     }
 }
 
+/// A short selection of one clause is its own part, so the model is not asked to split it: a
+/// phrase such as "cuando llegue" reads worse in halves.
+pub fn lone_part(selection: &str) -> Option<EsLessonPart> {
+    let text = selection.trim();
+    let words = tokenize(text).len();
+    let one_clause = !text
+        .trim_end_matches(['.', '!', '?', '…'])
+        .contains(['.', '!', '?', ';', ':']);
+    (words > 0 && words <= LONE_PART_WORDS && one_clause && text.chars().count() <= MAX_PART_CHARS)
+        .then(|| EsLessonPart {
+            text: text.to_owned(),
+            kind: if words == 1 {
+                EsLessonPartKind::Word
+            } else {
+                EsLessonPartKind::Unit
+            },
+        })
+}
+
 // ---- The blocks ----
 
 /// What the checks found in one section's answer: the blocks that may be drawn, what was dropped
@@ -392,6 +415,31 @@ pub fn keep_person(check: &mut SectionCheck, english: Option<&str>) {
             "The meaning block swaps \"I\" and \"you\"; keep the person of the sentence."
                 .to_owned(),
         );
+    }
+}
+
+/// A compare row sets a line of the reader's own text beside its English: a row from anywhere else
+/// goes, and the block with it when too little is left.
+pub fn keep_to_text(check: &mut SectionCheck, selection: &str, sentence: Option<&str>) {
+    let joined = |s: &str| {
+        let words: Vec<String> = tokenize(s).iter().map(|t| fold(t.text)).collect();
+        format!(" {} ", words.join(" "))
+    };
+    let text = joined(&format!("{selection} {}", sentence.unwrap_or("")));
+    let mut lost = false;
+    check.blocks.retain_mut(|b| {
+        let EsLessonBlock::Compare { rows } = b else {
+            return true;
+        };
+        rows.retain(|r| text.contains(&joined(&r.es)));
+        let keep = rows.len() >= 2 && rows.iter().any(|r| r.matched);
+        lost |= !keep;
+        keep
+    });
+    if lost {
+        check
+            .dropped
+            .push("The compare block has lines that are not in the sentence.".to_owned());
     }
 }
 
@@ -604,10 +652,11 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
     }
 }
 
-/// Whether an example uses the phrase or a form of it: the phrase itself, or the dictionary form
-/// of every content word of the phrase among the example's words. Function words (articles,
-/// pronouns, prepositions…) are not required: "se me ha olvidado" is carried by "Olvidé las
-/// llaves". A phrase the word list does not know must appear as written.
+/// Whether an example uses the phrase or a form of it: the phrase itself, or the dictionary forms
+/// of its content words among the example's words, every one for a short phrase and half for a
+/// longer one. Function words (articles, pronouns, prepositions…) are not required: "se me ha
+/// olvidado" is carried by "Olvidé las llaves". A phrase the word list does not know must appear
+/// as written.
 fn example_carries(example: &str, selection: &str) -> bool {
     let ex = fold(example);
     let sel = fold(selection);
@@ -649,10 +698,10 @@ fn example_carries(example: &str, selection: &str) -> bool {
                 .unwrap_or_else(|| fold(t.text))
         })
         .collect();
-    // A whole sentence is explained by its pattern: an example that swaps a noun or two still
-    // shows it, so half of a long phrase's words are enough.
+    // A longer phrase is explained by its pattern: an example that swaps a noun or two still
+    // shows it, so half of its words are enough.
     let found = want.iter().filter(|w| have.contains(*w)).count();
-    if want.len() > 3 {
+    if tokenize(selection).len() >= LONG_PHRASE_WORDS {
         found * 2 >= want.len()
     } else {
         found == want.len()

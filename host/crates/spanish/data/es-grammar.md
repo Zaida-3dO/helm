@@ -22,6 +22,8 @@ it is what a lesson says when it explains.
   tres", "es de España").
 - "estar" is how or where something is right now: state, location, result ("estoy cansado",
   "está en casa", "la puerta está abierta").
+- English says "to be" for both, so the reader has to choose between them: say which one the
+  sentence takes and why.
 - The same adjective changes meaning: "es listo" (clever by nature), "está listo" (ready now);
   "es rico" (rich), "está rico" (tastes good).
 - "estar + participle" is the state something is left in ("está roto" = it is broken). The passive
@@ -42,7 +44,7 @@ it is what a lesson says when it explains.
   The thing liked is the subject, so the verb agrees with it: "me gusta el café", "me gustan las
   casas"; with an infinitive it stays singular ("me gusta bailar").
 - The same family: encantar, molestar, importar, doler ("me duele la cabeza"), faltar.
-- Never "yo gusto los perros" for "I like dogs": the person liking takes "me, te, le, nos, les".
+- Never "yo gusto los perros" for "I like dogs": the person liking takes "me, te, le, nos, os, les".
 
 ## the personal "a"
 
@@ -72,8 +74,10 @@ it is what a lesson says when it explains.
 
 - Triggers: wishes and wants ("quiero que…"), emotions ("me alegra que…"), impersonal expressions
   ("es importante que…"), recommendations ("recomiendo que…"), doubt ("dudo que…"), "ojalá".
-- Also: "cuando" with a future meaning ("cuando llegue"), "antes de que", "para que",
-  "a menos que", "sin que".
+- Also: "antes de que", "para que", "a menos que", "sin que".
+- "cuando" takes the subjunctive only about a moment still to come, and the other verb then looks
+  forward too ("cuando llegue te llamo", "cuando tenga tiempo, iré"). A habit takes the
+  indicative ("cuando tengo tiempo, leo").
 - "creer/pensar que" with belief takes the indicative; "no creer/no pensar que" takes the
   subjunctive.
 - "si" unreal takes the imperfect subjunctive ("si tuviera dinero, viajaría"); "si" real takes the
@@ -83,6 +87,8 @@ it is what a lesson says when it explains.
 
 - Adjectives agree in gender and number with the noun: "la casa grande", "las casas grandes".
 - "mucho", "todo", "cada" agree too: "muchas casas", "todos los días".
+- An adjective usually follows its noun ("casas grandes"). Some can come before it with a
+  different feel ("grandes casas" = great houses), so do not call that order wrong.
 - A participle with "haber" never agrees ("han llegado"); with "estar" or "ser" it does
   ("están casadas", "son conocidas").
 - A few adjectives shorten before a singular noun: "grande" → "gran" ("una gran casa"), and before
@@ -90,7 +96,8 @@ it is what a lesson says when it explains.
 
 ## tener phrases
 
-- "tener que + infinitive" = must, have to: "tengo que irme".
+- "tener que + infinitive" = must, have to: "tengo que irme". This "que" does not mean "that":
+  "tengo que" is one piece, "I have to".
 - Many states English says with "be" Spanish says with "tener": "tengo hambre" (I am hungry),
   "tengo sueño" (sleepy), "tengo calor / frío" (hot / cold), "tengo prisa" (in a hurry),
   "tengo ganas de" (feel like), "tengo 30 años" (I am 30).

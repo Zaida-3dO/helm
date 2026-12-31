@@ -687,6 +687,8 @@ const WAIT: Duration = Duration::from_secs(20);
 struct Script {
     calls: Mutex<Vec<Value>>,
     no_model: AtomicBool,
+    /// What the server says about a free slot; `None`, as here at first, when it does not say.
+    free: Mutex<Option<bool>>,
 }
 
 impl Script {
@@ -703,6 +705,10 @@ impl Script {
 }
 
 impl Translator for Script {
+    fn free_slot(&self, _route: &Value) -> Option<bool> {
+        *self.free.lock().unwrap()
+    }
+
     fn route(&self, _preferred: Option<&str>) -> Result<Value, String> {
         if self.no_model.load(Ordering::SeqCst) {
             return Err(NO_LOCAL_MODEL.into());
@@ -1276,6 +1282,27 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     assert!(busy.reason.as_deref().is_some_and(|r| r.contains("busy")));
     assert_eq!(w.script.calls().len(), calls);
 
+    // A server that says a slot is free is believed, a local chat mid-turn or not; one that says
+    // none is keeps the message waiting.
+    *w.script.free.lock().unwrap() = Some(false);
+    let again_busy = w.render(short_reply, again);
+    assert_eq!(again_busy.state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(w.script.calls().len(), calls);
+    // A selection is being looked at, so it never waits.
+    let asked = w.r.span(&w.pid, "the dog", "en", None).unwrap();
+    assert!(w.wait());
+    assert_eq!(
+        w.r.span_get(&w.pid, asked.id).unwrap().state,
+        EsRenderState::Ready
+    );
+    let calls = w.script.calls().len();
+    *w.script.free.lock().unwrap() = Some(true);
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(w.script.calls().len(), calls + 1, "the free slot is taken");
+    *w.script.free.lock().unwrap() = None;
+
     // Once it is free, a new ask goes through.
     w.db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = 'loc'", []))
         .unwrap();
@@ -1287,6 +1314,32 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
         (EsRenderState::Ready, Some("Hola, gracias."))
     );
     assert_eq!(w.history(), history);
+}
+
+#[test]
+fn a_slot_is_free_when_one_is_idle_and_nothing_is_queued() {
+    let live = |slots: &[&str], queued: u64, waiting: u64| {
+        let slots: Vec<Value> = slots.iter().map(|s| json!({ "state": s })).collect();
+        json!({"live": {"parallel": 3, "slots": slots, "queued": queued, "waiting": waiting}})
+    };
+    for (name, metrics, want) in [
+        ("one idle", live(&["reading", "idle"], 0, 0), Some(true)),
+        (
+            "all taken",
+            live(&["reading", "generating"], 0, 0),
+            Some(false),
+        ),
+        ("one queued", live(&["idle"], 1, 0), Some(false)),
+        ("one waiting its turn", live(&["idle"], 0, 1), Some(false)),
+        (
+            "no slots",
+            json!({"live": {"parallel": 0, "slots": []}}),
+            None,
+        ),
+        ("another server", json!({"status": "ok"}), None),
+    ] {
+        assert_eq!(super::translator::slot_free(&metrics), want, "{name}");
+    }
 }
 
 #[test]
@@ -1532,6 +1585,34 @@ fn the_lesson_blocks_are_checked_before_they_are_shown() {
         super::lesson::keep_person(&mut check, Some(english));
         assert_eq!(check.blocks.len() == 1, kept, "{meaning} / {english}");
         assert_eq!(check.dropped.is_empty(), kept, "{meaning} / {english}");
+    }
+
+    // A compare row from somewhere else goes; with too few left, the block goes too.
+    let rows = |second: &str| {
+        json!({"blocks": [{"kind": "compare", "rows": [
+            {"es": "Tengo que", "en": "I have to", "matched": true},
+            {"es": second, "en": "x", "matched": true},
+            {"es": "la llave", "en": "the key", "matched": true}
+        ]}]})
+    };
+    for (second, left) in [("darme cuenta.", 1), ("la mesa", 0)] {
+        let mut check = super::lesson::parse_section(&rows(second), "olvidar", 170);
+        super::lesson::keep_to_text(&mut check, "Tengo que darme cuenta.", None);
+        assert_eq!(check.blocks.len(), left, "{second}");
+    }
+
+    // A short selection of one clause is its own part; a longer or a two-clause one is split.
+    for (selection, lone) in [
+        ("cuando llegue", true),
+        ("Me gustan los perros.", true),
+        ("por el parque para comprar pan", false),
+        ("Ven. Ya está.", false),
+    ] {
+        assert_eq!(
+            super::lesson::lone_part(selection).is_some(),
+            lone,
+            "{selection}"
+        );
     }
 
     // A bad section: a block nobody wrote, a table form outside the word list, and examples that

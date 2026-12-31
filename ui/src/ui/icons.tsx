@@ -122,6 +122,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   Trash,
+  Turtle,
   TriangleAlert,
   Undo2,
   Upload,
@@ -183,6 +184,8 @@ export const IconPeople = kitIcon(Users, 'users');
 export const IconZoomIn = kitIcon(ZoomIn, 'zoom-in');
 /** A message that came from a speaker. */
 export const IconSpeaker = kitIcon(Volume2, 'volume-2');
+/** Hear it slowly. */
+export const IconSlow = kitIcon(Turtle, 'turtle');
 
 // Sidebar.
 export const IconPanelLeft = kitIcon(PanelLeft, 'panel-left');
