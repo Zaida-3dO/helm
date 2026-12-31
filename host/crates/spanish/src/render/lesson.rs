@@ -356,6 +356,45 @@ pub fn parse_section(answer: &Value, selection: &str, max_words: usize) -> Secti
     }
 }
 
+/// The meaning keeps the person of the English original: a sentence about "I" is not explained as
+/// being about "you", nor the other way round. An original with both, or neither, says nothing.
+pub fn keep_person(check: &mut SectionCheck, english: Option<&str>) {
+    const FIRST: [&str; 6] = ["i", "i'm", "i've", "i'll", "i'd", "my"];
+    const SECOND: [&str; 6] = ["you", "you're", "you've", "you'll", "you'd", "your"];
+    let Some(english) = english else { return };
+    // Quoted words are the ones being talked about, not the explanation's own voice.
+    let says = |text: &str, any: &[&str]| {
+        let mut quoted = false;
+        text.to_lowercase()
+            .replace('’', "'")
+            .split(|c: char| c.is_whitespace() || ",.;:!?()—".contains(c))
+            .any(|w| {
+                let inside = quoted || w.starts_with(['"', '“']);
+                if w.matches(['"', '“', '”']).count() % 2 == 1 {
+                    quoted = !quoted;
+                }
+                !inside && any.contains(&w)
+            })
+    };
+    let first = says(english, &FIRST) || says(english, &["me"]);
+    let second = says(english, &SECOND);
+    let other: &[&str] = match (first, second) {
+        (true, false) => &SECOND,
+        (false, true) => &FIRST,
+        _ => return,
+    };
+    let before = check.blocks.len();
+    check
+        .blocks
+        .retain(|b| !matches!(b, EsLessonBlock::Meaning { text } if says(text, other)));
+    if check.blocks.len() < before {
+        check.dropped.push(
+            "The meaning block swaps \"I\" and \"you\"; keep the person of the sentence."
+                .to_owned(),
+        );
+    }
+}
+
 /// Drop blocks from the end (never the meaning) until the section fits its word bound.
 pub fn trim_too_long(mut blocks: Vec<EsLessonBlock>, max_words: usize) -> Vec<EsLessonBlock> {
     while blocks.len() > 1 {

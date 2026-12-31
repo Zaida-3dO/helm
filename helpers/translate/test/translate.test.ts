@@ -293,6 +293,7 @@ test("the lesson prompts carry the blocks, the pictures and the retry reasons", 
     false,
   );
   assert.match(s, /meaning first, always/);
+  assert.match(s, /Keep the person of the sentence/);
   assert.match(s, /"kind":"table"/);
   for (const icon of SCENE_ICONS) assert.ok(s.includes(icon), `the scene set names ${icon}`);
   assert.match(s, /Keep the whole section under 85 words/);

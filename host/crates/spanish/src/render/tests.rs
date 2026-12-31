@@ -1519,6 +1519,21 @@ fn the_lesson_blocks_are_checked_before_they_are_shown() {
     assert_eq!(check.blocks.len(), 3);
     assert!(check.blocks.iter().any(|b| b.drawn()), "the table draws");
 
+    // The meaning keeps the sentence's person; quoted words do not count, and an original with
+    // both persons says nothing.
+    for (meaning, english, kept) in [
+        ("You forgot the key.", "I forgot the key.", false),
+        ("I forgot the key, not \"you\".", "I forgot the key.", true),
+        ("I am to be told.", "You have to tell me.", true),
+        ("My turn to tell.", "You have to tell us.", false),
+    ] {
+        let one = json!({"blocks": [{"kind": "meaning", "text": meaning}]});
+        let mut check = super::lesson::parse_section(&one, "olvidar", 170);
+        super::lesson::keep_person(&mut check, Some(english));
+        assert_eq!(check.blocks.len() == 1, kept, "{meaning} / {english}");
+        assert_eq!(check.dropped.is_empty(), kept, "{meaning} / {english}");
+    }
+
     // A bad section: a block nobody wrote, a table form outside the word list, and examples that
     // never use the selection. All of them are dropped, each with its reason.
     let bad = json!({"blocks": [

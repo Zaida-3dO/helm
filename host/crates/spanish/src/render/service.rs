@@ -2325,7 +2325,8 @@ impl Renderer {
                     break;
                 }
             };
-            let check = lesson::parse_section(&answer, &part.text, limit);
+            let mut check = lesson::parse_section(&answer, &part.text, limit);
+            lesson::keep_person(&mut check, job.english.as_deref());
             if check.dropped.is_empty() && !check.too_long {
                 return Ok(EsLessonSection {
                     heading: part.text.clone(),

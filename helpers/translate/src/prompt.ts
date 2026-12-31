@@ -239,6 +239,8 @@ export function lessonSectionPrompt(
   parts.push(
     [
       "The section is made of blocks. Pick the ones that help, in this order: meaning first, always; then any of pieces, compare, roles, table, scene, watch_out, examples. At least one drawn block (pieces, compare, roles, table or scene) in every section where it helps. Never any HTML, SVG or Markdown inside the values.",
+      'Keep the person of the sentence: when it says "I", say "I", "me", "my", never "you". Wrong: "You forgot the key: it slipped from you." Right: "I forgot the key: it slipped my mind." Use "you" only for the reader, in advice.',
+      "Every value is something the learner reads, never a note to yourself. A Spanish piece with no English of its own gets a description like \"part of the verb\", never \"do not translate\".",
       "Block formats (JSON):",
       '- {"kind":"meaning","text": one or two sentences saying what the part means here}',
       '- {"kind":"pieces","parts":[{"es": a Spanish piece, "en": its English}]} — how it is built: the Spanish pieces in a row, the English of each under it, joined up',
@@ -253,7 +255,7 @@ export function lessonSectionPrompt(
   parts.push(
     [
       "One good example of the answer, for the part \"se me ha olvidado\" in \"Se me ha olvidado la llave.\" (English: \"I forgot the key.\"):",
-      '{"blocks":[{"kind":"meaning","text":"You forgot the key — it slipped from your mind. In Spanish the thing forgotten is the subject, and \\"me\\" says it slipped from you."},{"kind":"pieces","parts":[{"es":"se","en":"(here: from me)"},{"es":"me","en":"to me"},{"es":"ha olvidado","en":"has forgotten"}]},{"kind":"compare","rows":[{"es":"Se me ha olvidado","en":"I forgot","matched":true},{"es":"la llave","en":"the key","matched":true}]},{"kind":"examples","items":[{"es":"Se me ha olvidado el ordenador.","en":"I forgot the computer."},{"es":"Se me han olvidado las llaves.","en":"I forgot the keys."}]}]}',
+      '{"blocks":[{"kind":"meaning","text":"I forgot the key: it slipped my mind. In Spanish the thing forgotten is the subject, and \\"me\\" is \\"from me\\"."},{"kind":"pieces","parts":[{"es":"se","en":"part of the verb"},{"es":"me","en":"from me"},{"es":"ha olvidado","en":"has forgotten"}]},{"kind":"compare","rows":[{"es":"Se me ha olvidado","en":"I forgot","matched":true},{"es":"la llave","en":"the key","matched":true}]},{"kind":"examples","items":[{"es":"Se me ha olvidado el ordenador.","en":"I forgot the computer."},{"es":"Se me han olvidado las llaves.","en":"I forgot the keys."}]}]}',
     ].join("\n"),
   );
   if (feedback) {
