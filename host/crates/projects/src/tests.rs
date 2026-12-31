@@ -1160,6 +1160,14 @@ fn group_counts_and_pins_follow_the_profile_the_sidebar_shows() {
     .unwrap();
     active(Some(&pat));
     assert_eq!(node(&db, &board).chat_count, 1);
+    // So does one kept out of the list, or its project would show as an empty group.
+    let hide = |hidden: bool| {
+        db.write(|tx| helm_chats::store::set_list_hidden(tx, &shared_out, hidden))
+            .unwrap();
+    };
+    hide(true);
+    assert_eq!(node(&db, &board).chat_count, 0);
+    hide(false);
 
     // Pins belong to the profile that made them: Pat's pin is not home's, and the order each
     // sidebar uses follows its own pins.

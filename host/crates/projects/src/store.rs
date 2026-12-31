@@ -460,8 +460,8 @@ fn active_scope(tx: &Transaction<'_>) -> Option<(String, bool)> {
     Some((id, is_home))
 }
 
-/// Non-archived, non-side chats per shown group that the profile the sidebar shows can see
-/// (its own, those shared with it, and for the home profile any without an owner), in one
+/// Non-archived, non-side chats the list may show, per shown group, that the profile on show can
+/// see (its own, those shared with it, and for the home profile any without an owner), in one
 /// grouped read. A board holding none of them reads 0 and the sidebar hides it.
 fn chat_counts(tx: &Transaction<'_>) -> rusqlite::Result<HashMap<String, i64>> {
     let scope = active_scope(tx);
@@ -472,7 +472,7 @@ fn chat_counts(tx: &Transaction<'_>) -> rusqlite::Result<HashMap<String, i64>> {
     let mut st = tx.prepare(
         "SELECT COALESCE(g.project_id, c.project_id), count(*) FROM chats c
          LEFT JOIN chat_groups g ON g.chat_id = c.id
-         WHERE c.archived = 0 AND c.side_source_id IS NULL
+         WHERE c.archived = 0 AND c.side_source_id IS NULL AND c.list_hidden = 0
            AND (?1 IS NULL
                 OR c.profile_id = ?1
                 OR EXISTS (SELECT 1 FROM chat_shares s WHERE s.chat_id = c.id AND s.profile_id = ?1)
