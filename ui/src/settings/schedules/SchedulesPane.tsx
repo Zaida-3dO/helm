@@ -27,7 +27,7 @@ import { approvalChat } from '../../schedules/approval.ts';
 import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Place } from '../../panel/Place.tsx';
-import { Button, ConfirmDialog, EmptyState, GroupHead, Item, ItemList, LoadingItems, LoadFailed, Picker, Switch, Tile, toast, type ItemAction, type MenuItem } from '../../ui/index.ts';
+import { Button, ConfirmDialog, EmptyState, GroupHead, Item, ItemList, LoadingItems, LoadFailed, Picker, Switch, Tile, toast, type MenuItem } from '../../ui/index.ts';
 import { IconChat, IconCheck, IconCopy, IconEdit, IconHistory, IconPlus, IconRemind, IconRestart, IconSchedules, IconSend, IconTerminal, IconTrash, IconWarning } from '../../ui/icons.tsx';
 import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
@@ -187,6 +187,7 @@ export function SchedulesPane() {
         revision: s.revision,
         title: patch.title,
         message: patch.message,
+        description: patch.description,
         kind: patch.kind,
         destination: patch.destination,
         chatId: patch.chatId,
@@ -203,6 +204,7 @@ export function SchedulesPane() {
         requestId: requestId(),
         title: patch.title,
         message: patch.message,
+        description: patch.description,
         timing: patch.timing,
         kind: patch.kind,
         destination: patch.destination,
@@ -248,6 +250,7 @@ export function SchedulesPane() {
           schedule: s,
           title: s.definition.title,
           message: s.definition.message,
+          description: s.definition.description ?? '',
           chatId: s.definition.chatId,
           timing: s.definition.timing,
           kind: s.definition.kind,
@@ -280,7 +283,7 @@ export function SchedulesPane() {
           <Button
             variant="primary"
             small
-            onClick={() => setEditing({ title: '', message: '', chatId: defaultChat, timing: null })}
+            onClick={() => setEditing({ title: '', message: '', description: '', chatId: defaultChat, timing: null })}
             data-testid="schedule-new"
           >
             <IconPlus size={14} />
@@ -359,7 +362,7 @@ export function SchedulesPane() {
                           defaultChat={defaultChat}
                           store={store}
                           enabledFor={live.filter((s) => s.definition.template === t.id)}
-                          onCustomise={(chatId) => setEditing({ title: t.title, message: t.message, chatId, timing: t.timing, template: t.id })}
+                          onCustomise={(chatId) => setEditing({ title: t.title, message: t.message, description: t.summary, chatId, timing: t.timing, template: t.id })}
                         />
                       ))}
                     </ItemList>
@@ -403,7 +406,8 @@ function TemplateRow({
     if (!chatId) return;
     setBusy(true);
     try {
-      await store.create({ requestId: requestId(), title: template.title, message: template.message, timing: template.timing, chatId, template: template.id });
+      // The template's summary is what it does: it becomes the new schedule's description.
+      await store.create({ requestId: requestId(), title: template.title, message: template.message, description: template.summary, timing: template.timing, chatId, template: template.id });
     } catch (e) {
       toast.show({ kind: 'error', text: errorText(e) });
     } finally {
@@ -467,6 +471,7 @@ function ScheduleRow({
   const shell = useShell();
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const inactive = s.state === 'completed' || s.state === 'cancelled';
@@ -514,7 +519,6 @@ function ScheduleRow({
     else onEdit();
   };
 
-  const actions: ItemAction[] = cancelled ? [] : [{ id: 'edit', icon: <IconEdit size={15} />, label: 'Edit', onClick: onEdit, testId: `schedule-${s.id}-edit`, disabled: busy }];
   const more: () => MenuItem[] = () => [
     ...(needsApproval(s) ? [{ id: 'approve', label: 'Open the approval', icon: <IconTerminal size={14} />, onSelect: () => void approve() }] : []),
     ...(ended ? [{ id: 'reopen', label: 'Reopen', icon: <IconRestart size={14} />, onSelect: () => void act(async () => { const out = await store.reopen(s); if (out.note) toast.show({ kind: 'info', text: out.note }); }) }] : []),
@@ -564,8 +568,7 @@ function ScheduleRow({
       sub={trouble || `${timingText(s.definition.timing)} · ${destinationText(s)}`}
       twoLines
       meta={status ? <span data-testid={`schedule-${s.id}-status`}>{status}</span> : undefined}
-      onOpen={cancelled ? undefined : onEdit}
-      actions={actions}
+      onOpen={() => setExpanded((e) => !e)}
       more={more}
       end={
         !inactive ? (
@@ -579,6 +582,17 @@ function ScheduleRow({
         ) : undefined
       }
     >
+      {expanded && (
+        <div className="sched-detail" data-testid={`schedule-${s.id}-detail`}>
+          <p>{s.definition.description || 'No description.'}</p>
+          {!cancelled && (
+            <Button small variant="secondary" onClick={onEdit} data-testid={`schedule-${s.id}-edit`}>
+              <IconEdit size={14} />
+              Edit
+            </Button>
+          )}
+        </div>
+      )}
       {ends && <p className="sched-fine" data-testid={`schedule-${s.id}-ends`}>{ends}</p>}
       {confirmDelete && (
         <ConfirmDialog

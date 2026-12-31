@@ -27,6 +27,7 @@ import {
   scheduleCardFacts,
   statusText,
   textProblem,
+  descriptionProblem,
   timingText,
   timingToDraft,
   toLocalInput,
@@ -163,6 +164,12 @@ test('titles and messages are checked the way the host checks them', () => {
   assert.match(textProblem('é'.repeat(81), 'x', 'prompt') ?? '', /too long/, '162 bytes');
   assert.equal(textProblem('é'.repeat(80), 'x', 'prompt'), null, '160 bytes');
   assert.match(textProblem('a', 'x'.repeat(8001), 'prompt') ?? '', /8000/);
+  // The description: required when a schedule is made, checked when given.
+  assert.match(descriptionProblem('  ', true) ?? '', /say what/i);
+  assert.equal(descriptionProblem('  ', false), null, 'an old schedule may stay without one');
+  assert.match(descriptionProblem('é'.repeat(101), false) ?? '', /too long/, '202 bytes');
+  assert.equal(descriptionProblem('é'.repeat(100), false), null, '200 bytes');
+  assert.equal(descriptionProblem('Watches the build.', false), null);
   assert.equal(sameTiming({ kind: 'interval', seconds: 60 }, { kind: 'interval', seconds: 60 }), true);
   assert.equal(sameTiming({ kind: 'interval', seconds: 60 }, { kind: 'interval', seconds: 61 }), false);
 });

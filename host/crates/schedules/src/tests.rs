@@ -61,6 +61,7 @@ fn new(request: &str, chat: &str, timing: Timing) -> NewSchedule {
         definition: Definition {
             title: " Check-in ".into(),
             message: "How is it going?".into(),
+            description: Some("Keeps me posted on how the work is going.".into()),
             timing,
             kind: ScheduleKind::Prompt,
             destination: Destination::Chat,
@@ -233,6 +234,17 @@ fn create_refuses_bad_input_a_missing_or_archived_chat_and_a_past_time() {
     let mut empty = new("d", &c, interval(60));
     empty.definition.message = "  ".into();
     assert!(try_make(empty).is_err());
+    // A description is checked when given; one may be left out (the tools and the editor are what
+    // require it).
+    let mut long = new("f", &c, interval(60));
+    long.definition.description = Some("x".repeat(201));
+    assert!(try_make(long).is_err());
+    let mut lined = new("g", &c, interval(60));
+    lined.definition.description = Some("first\nsecond".into());
+    assert!(try_make(lined).is_err());
+    let mut bare = new("h", &c, interval(60));
+    bare.definition.description = None;
+    assert!(try_make(bare).is_ok());
     sql(&db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&c]);
     assert!(try_make(new("e", &c, interval(60))).is_err());
 }
@@ -299,6 +311,55 @@ fn an_update_needs_the_current_revision_and_bumps_it() {
         })
         .unwrap();
     assert_eq!((ok.definition.title.as_str(), ok.revision), ("New", 2));
+    // A description: a value sets it, null takes it away, and one too long is refused.
+    let described = db
+        .write(|tx| {
+            store::update(
+                tx,
+                &ZONE,
+                T0,
+                &s.id,
+                2,
+                Update {
+                    description: Some(Some(" Watches the build. ".into())),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        described.definition.description.as_deref(),
+        Some("Watches the build.")
+    );
+    let cleared = db
+        .write(|tx| {
+            store::update(
+                tx,
+                &ZONE,
+                T0,
+                &s.id,
+                3,
+                Update {
+                    description: Some(None),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(cleared.definition.description, None);
+    assert!(db
+        .write(|tx| store::update(
+            tx,
+            &ZONE,
+            T0,
+            &s.id,
+            4,
+            Update {
+                description: Some(Some("x".repeat(201))),
+                ..Default::default()
+            }
+        ))
+        .is_err());
 }
 
 #[test]

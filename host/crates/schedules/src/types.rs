@@ -101,6 +101,11 @@ pub struct Definition {
     /// What to send or show. Only a [`ScheduleKind::Script`] schedule may leave it empty: its
     /// program is then all it does.
     pub message: String,
+    /// What the schedule does and why, in one or two sentences. Every schedule made from now on
+    /// carries one; one made before this field keeps working without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
     pub timing: Timing,
     #[serde(default)]
     pub kind: ScheduleKind,

@@ -22,6 +22,7 @@ pub const MAX_CLAIMS_PER_TICK: usize = 8;
 pub const KEEP_RUNS: i64 = 100;
 const MAX_TITLE: usize = 160;
 const MAX_MESSAGE: usize = 8000;
+const MAX_DESCRIPTION: usize = 200;
 const MAX_REQUEST_ID: usize = 256;
 const MAX_ERROR: usize = 240;
 
@@ -177,6 +178,19 @@ pub fn check_text(kind: ScheduleKind, title: &str, message: &str) -> Option<Stri
             .any(|c| c.is_control() && !c.is_whitespace())
     {
         return Some("The message must be 1 to 8000 bytes of text.".into());
+    }
+    None
+}
+
+/// The refusal text for a description that cannot be saved, or `None`. A description is checked
+/// when given; the schedule tools and the editor are what require one when a schedule is made. A
+/// schedule saved before the field keeps working without it, and an update may take one away.
+pub fn check_description(description: Option<&str>) -> Option<String> {
+    let d = description.map(str::trim).filter(|d| !d.is_empty())?;
+    if d.len() > MAX_DESCRIPTION || d.chars().any(char::is_control) {
+        return Some(
+            "The description must be 1 to 200 characters with no control characters.".into(),
+        );
     }
     None
 }
@@ -585,6 +599,10 @@ pub fn create(
     }
     let mut def = new.definition;
     def.title = def.title.trim().to_owned();
+    def.description = def
+        .description
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty());
     let key = format!("ui:{}", new.request_id);
     if let Some(existing) = tx
         .query_row(
@@ -604,6 +622,10 @@ pub fn create(
         ));
     }
     if let Some(m) = check_text(def.kind, &def.title, &def.message) {
+        return Err(bad(m));
+    }
+    // A description is checked when given; the schedule tools and the editor are what require one.
+    if let Some(m) = check_description(def.description.as_deref()) {
         return Err(bad(m));
     }
     if let Some(m) = timing::check(&def.timing) {
@@ -653,6 +675,8 @@ pub struct Update {
     pub project_id: Option<String>,
     /// `Some(None)` goes back to the board over the folder.
     pub board_id: Option<Option<String>>,
+    /// `None` leaves it, `Some(None)` takes the description away, `Some(Some(v))` sets it.
+    pub description: Option<Option<String>>,
     pub created_by_chat: Option<String>,
     pub unasked: Option<bool>,
     pub paused: Option<bool>,
@@ -691,6 +715,12 @@ pub fn update(
     }
     if let Some(t) = u.title {
         r.def.title = t.trim().to_owned();
+    }
+    if let Some(d) = u.description {
+        if let Some(m) = check_description(d.as_deref()) {
+            return Err(bad(m));
+        }
+        r.def.description = d.map(|d| d.trim().to_owned()).filter(|d| !d.is_empty());
     }
     // The destination is checked only when the update touches it, so a pause or a rename still
     // works on a schedule whose chat has since been archived.

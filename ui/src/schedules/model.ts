@@ -9,6 +9,7 @@ export const MIN_INTERVAL_SECONDS = 60;
 export const MAX_INTERVAL_SECONDS = 31_536_000;
 export const MAX_TITLE = 160;
 export const MAX_MESSAGE = 8000;
+export const MAX_DESCRIPTION = 200;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -431,6 +432,15 @@ export function textProblem(title: string, message: string, kind: ScheduleKind):
   if (new TextEncoder().encode(t).length > MAX_TITLE) return 'The name is too long (160 characters at most).';
   if (!message.trim() && kind !== 'script') return 'Write the message to send.';
   if (new TextEncoder().encode(message).length > MAX_MESSAGE) return 'The message is too long (8000 bytes at most).';
+  return null;
+}
+
+/** The first problem with a description, or null. A schedule made now must say what it does and
+ * why; one made before the field may keep going without, and an edit may take it away again. */
+export function descriptionProblem(description: string, required: boolean): string | null {
+  const d = description.trim();
+  if (!d) return required ? 'Say what the schedule does and why, in one or two sentences.' : null;
+  if (new TextEncoder().encode(d).length > MAX_DESCRIPTION) return 'The description is too long (200 characters at most).';
   return null;
 }
 

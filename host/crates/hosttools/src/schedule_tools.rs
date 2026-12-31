@@ -1,6 +1,7 @@
 //! The schedule tools: list, create, update and cancel, as thin wrappers over the schedules
 //! crate's own ops, so an agent's schedule is checked by exactly the rules the Settings editor
-//! uses (name and message length, the timing limits, an existing unarchived chat, at most 256).
+//! uses (name and message length, a description saying what it does and why, the timing limits,
+//! an existing unarchived chat, at most 256).
 //!
 //! - Writes run only when the user explicitly asked, like the other mutating tools.
 //! - The agent never quotes a revision: the tool reads the current one and the op still refuses a
@@ -351,6 +352,10 @@ async fn list(ctx: ToolCtx, a: Value) -> ToolResult {
 async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     let str_of = |k: &str| a.get(k).and_then(Value::as_str);
     let title = str_of("title").ok_or_else(|| refuse("title is required."))?;
+    let description = str_of("description")
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| refuse("description is required."))?;
     let kind = str_of("kind").unwrap_or("prompt");
     let message = match str_of("message") {
         Some(m) => m,
@@ -358,6 +363,7 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
         None => return Err(refuse("message is required.")),
     };
     screen_label("The title", title)?;
+    screen_label("The description", description)?;
     let t = timing(
         a.get("timing")
             .ok_or_else(|| refuse("timing is required."))?,
@@ -388,7 +394,7 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
             Some(id) => format!("tool:{}:{id}", ctx.caller_chat_id),
             None => format!("tool:{}", uuid::Uuid::new_v4()),
         },
-        "title": title, "message": message, "timing": t,
+        "title": title, "message": message, "description": description, "timing": t,
         "kind": kind, "destination": destination, "chatId": chat,
         "madeInChat": ctx.caller_chat_id,
     });
@@ -430,6 +436,17 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
     args.insert("revision".into(), current["revision"].clone());
     if let Some(t) = a.get("title").and_then(Value::as_str) {
         screen_label("The title", t)?;
+    }
+    // An empty description takes it away; null (or nothing) leaves what is there.
+    if let Some(v) = a.get("description").filter(|v| !v.is_null()) {
+        let d = v
+            .as_str()
+            .ok_or_else(|| refuse("description must be text."))?;
+        let t = d.trim();
+        if !t.is_empty() {
+            screen_label("The description", t)?;
+        }
+        args.insert("description".into(), json!(t));
     }
     for k in [
         "title",
@@ -475,7 +492,7 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
             );
         }
         return Err(refuse(
-            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, boardId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
+            "Nothing to change: pass title, message, description, timing, kind, destination, chatId, projectId, boardId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
     // Only a change that could make it a poll is looked at: one that was saved stays editable.
@@ -543,6 +560,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short name, at most 160 characters."},
+                    "description": {"type": "string", "description": "What the schedule does and why, in one or two sentences, at most 200 characters. Required."},
                     "message": {"type": "string", "description": "What to send, at most 8000 bytes. Optional for a script."},
                     "timing": timing_schema(),
                     "kind": {"type": "string", "enum": ["prompt", "reminder", "script"], "description": "prompt (default) sends the message to a chat; reminder shows it to the user as a note in Helm and sends nothing; script runs the program in script and sends the message only when it finds something to do, so checking uses no model."},
@@ -559,7 +577,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "whyModel": {"type": "string", "description": WHY_MODEL},
                     "endScript": {"type": "string", "description": "A program and its arguments that Helm runs before each due run and after each run; exit code 0 finishes the schedule. Staged for approval, as script is."}
                 },
-                "required": ["title", "timing"],
+                "required": ["title", "description", "timing"],
                 "additionalProperties": false
             }),
         )
@@ -571,13 +589,14 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_update_schedule",
             format!(
-                "Change a schedule's name, message, timing, kind, destination, chat, models or program, or pause (paused: true) or resume (paused: false) it, or change how it ends by itself (endAt, maxRuns, endWords, endScript). A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
+                "Change a schedule's name, description, message, timing, kind, destination, chat, models or program, or pause (paused: true) or resume (paused: false) it, or change how it ends by itself (endAt, maxRuns, endWords, endScript). A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
             ),
             json!({
                 "type": "object",
                 "properties": {
                     "scheduleId": {"type": "string"},
                     "title": {"type": "string"},
+                    "description": {"type": "string", "description": "What the schedule does and why, in one or two sentences, at most 200 characters; an empty one takes it away."},
                     "message": {"type": "string"},
                     "timing": timing_schema(),
                     "kind": {"type": "string", "enum": ["prompt", "reminder", "script"]},
@@ -706,7 +725,7 @@ mod tests {
         let c = call(
             &fake,
             "app_create_schedule",
-            json!({"title": "T", "message": "M", "timing": {"kind": "once", "inSeconds": 60}}),
+            json!({"title": "T", "message": "M", "description": "Does T.", "timing": {"kind": "once", "inSeconds": 60}}),
         )
         .await
         .unwrap();
@@ -715,11 +734,22 @@ mod tests {
         assert_eq!(op, "schedule_create");
         assert_eq!(args["chatId"], "me");
         assert_eq!(args["requestId"], "tool:me:tc1");
+        assert_eq!(args["description"], "Does T.");
         assert!(args["timing"]["at"].as_i64().unwrap() > helm_core::now_ms());
+
+        // A schedule with no description is refused, and the refusal names the missing field.
+        let e = call(
+            &fake,
+            "app_create_schedule",
+            json!({"title": "T", "message": "M", "timing": {"kind": "once", "inSeconds": 60}}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.public.contains("description") && e.changed == crate::Changed::No);
 
         // A prompt into another chat, or a fresh one, says which chat made it; a reminder does not.
         let make = |extra: Value| {
-            let mut a = json!({"title": "T", "message": "M", "timing": {"kind": "interval", "seconds": 86400}});
+            let mut a = json!({"title": "T", "message": "M", "description": "Does T.", "timing": {"kind": "interval", "seconds": 86400}});
             a.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
@@ -807,7 +837,7 @@ mod tests {
         let e = call(
             &fake,
             "app_create_schedule",
-            json!({"title": "bad", "message": "M", "timing": {"kind": "interval", "seconds": 86400}}),
+            json!({"title": "bad", "message": "M", "description": "Does T.", "timing": {"kind": "interval", "seconds": 86400}}),
         )
         .await
         .unwrap_err();
@@ -851,7 +881,7 @@ mod tests {
             &fake,
             "app_create_schedule",
             json!({
-                "title": "T", "timing": {"kind": "monthly", "hour": 9, "minute": 0, "days": [1]},
+                "title": "T", "description": "Does T.", "timing": {"kind": "monthly", "hour": 9, "minute": 0, "days": [1]},
                 "kind": "script", "script": " python new_mail.py ", "endScript": "node check.js",
                 "destination": "newChat", "projectId": "p",
                 "models": ["opus", {"model": "local/box/small", "effort": "low"}], "muted": true,
@@ -969,6 +999,24 @@ mod tests {
             (a["scheduleId"].as_str(), a["reason"].as_str()),
             (Some("s1"), Some("all done"))
         );
+
+        // An update's description goes on trimmed; an empty one goes on as it is, to take it away.
+        call(
+            &fake,
+            "app_update_schedule",
+            json!({"scheduleId": "s1", "description": "  Does T.  "}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(last(&fake).1["description"], "Does T.");
+        call(
+            &fake,
+            "app_update_schedule",
+            json!({"scheduleId": "s1", "description": ""}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(last(&fake).1["description"], "");
 
         // Update and cancel quote the revision they just read; an empty update is refused.
         call(

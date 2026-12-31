@@ -58,13 +58,13 @@ export function scheduleRedirect(tool: string, input: unknown): string {
     case "ScheduleWakeup": {
       const raw = Number(a.delaySeconds);
       const secs = Math.min(3600, Math.max(60, Number.isFinite(raw) ? Math.round(raw) : 60));
-      return `${head} Call app_schedule {"action":"create"} with timing {"kind":"once","inSeconds":${secs}} and a short title and message for the wake-up.${via} ${ASK}`;
+      return `${head} Call app_schedule {"action":"create"} with timing {"kind":"once","inSeconds":${secs}}, a short title, a message and a description saying what the wake-up does.${via} ${ASK}`;
     }
     case "CronCreate": {
       const timing = typeof a.cron === "string" ? cronTiming(a.cron) : null;
       const how = timing
-        ? `Call app_schedule {"action":"create"} with timing ${JSON.stringify(timing)} (times are the user's local time).`
-        : "Call app_schedule {\"action\":\"create\"} with a timing of kind once, interval (seconds, 60 or more) or weekly (hour, minute, days 0 = Monday to 6 = Sunday); this rule does not map onto one of them exactly, so pick the nearest and tell the user.";
+        ? `Call app_schedule {"action":"create"} with timing ${JSON.stringify(timing)} (times are the user's local time), a short title, a message and a description saying what it does.`
+        : "Call app_schedule {\"action\":\"create\"} with a timing of kind once, interval (seconds, 60 or more) or weekly (hour, minute, days 0 = Monday to 6 = Sunday), a short title, a message and a description saying what it does; this rule does not map onto one of them exactly, so pick the nearest and tell the user.";
       return `${head} ${how}${via} ${ASK}`;
     }
     case "CronList":

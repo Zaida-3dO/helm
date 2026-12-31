@@ -10,6 +10,8 @@ export interface CreateArgs {
   requestId: string;
   title: string;
   message: string;
+  /** What the schedule does and why, in one or two sentences. The form requires it for a new one. */
+  description?: string;
   timing: Timing;
   kind?: ScheduleKind;
   destination?: Destination;
@@ -38,6 +40,8 @@ export interface UpdateArgs {
   revision: number;
   title?: string;
   message?: string;
+  /** A value sets it; an empty one takes it away; absent leaves it. */
+  description?: string;
   timing?: Timing;
   kind?: ScheduleKind;
   destination?: Destination;

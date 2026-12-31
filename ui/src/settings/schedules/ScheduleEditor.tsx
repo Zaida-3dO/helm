@@ -8,6 +8,7 @@ import type { Destination, ModelChoice, Schedule, ScheduleKind, Timing } from '.
 import {
   DAY_LABELS,
   defaultDraft,
+  descriptionProblem,
   draftToEnd,
   draftToTiming,
   endToDraft,
@@ -39,6 +40,8 @@ export interface EditorStart {
   schedule?: Schedule;
   title: string;
   message: string;
+  /** What it does and why; empty for a new schedule, the saved words when editing. */
+  description: string;
   chatId: string | null;
   timing: Timing | null;
   kind?: ScheduleKind;
@@ -50,6 +53,8 @@ export interface EditorStart {
 export interface SavePatch {
   title: string;
   message: string;
+  /** What it does and why, trimmed. Required when a schedule is made; empty on an edit takes it away. */
+  description: string;
   kind: ScheduleKind;
   destination: Destination;
   /** The chat to send into or open; empty for a new-chat destination or a reminder with none. */
@@ -95,6 +100,7 @@ export function ScheduleEditor({
 }) {
   const [title, setTitle] = useState(start.title);
   const [message, setMessage] = useState(start.message);
+  const [description, setDescription] = useState(start.description);
   const [chatId, setChatId] = useState<string | null>(start.chatId);
   const [kind, setKind] = useState<ScheduleKind>(start.kind ?? 'prompt');
   const [destination, setDestination] = useState<Destination>(start.destination ?? 'chat');
@@ -129,6 +135,8 @@ export function ScheduleEditor({
   const save = async () => {
     const problem = textProblem(title, message, kind);
     if (problem) return setError(problem);
+    const desc = descriptionProblem(description, !start.schedule);
+    if (desc) return setError(desc);
     if (program && !script.trim()) return setError('Type the program to run.');
     if (!silent && destination === 'chat' && !chatId) return setError('Pick the chat to send into.');
     if (newChat && !projectId) return setError('Pick the project the new chats start in.');
@@ -144,6 +152,7 @@ export function ScheduleEditor({
       await onSave({
         title: title.trim(),
         message,
+        description: description.trim(),
         kind,
         destination: reminder ? 'chat' : destination,
         chatId: newChat ? '' : (chatId ?? ''),
@@ -171,6 +180,16 @@ export function ScheduleEditor({
         <label className="sched-field">
           <span>Name</span>
           <TextInput value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} data-testid="schedule-title" />
+        </label>
+        <label className="sched-field">
+          <span>Description</span>
+          <TextInput
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="What it does and why, in a sentence or two."
+            maxLength={200}
+            data-testid="schedule-description"
+          />
         </label>
         <div className="sched-field">
           <span>What it does</span>

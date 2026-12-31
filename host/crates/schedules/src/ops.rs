@@ -47,6 +47,10 @@ struct CreateArgs {
     request_id: String,
     title: String,
     message: String,
+    /// What the schedule does and why. The schedule tools require it; the op takes one made
+    /// before the field (or a ready-made one) without.
+    #[serde(default)]
+    description: Option<String>,
     timing: Timing,
     #[serde(default)]
     kind: ScheduleKind,
@@ -99,6 +103,9 @@ struct UpdateArgs {
     title: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    /// `None` leaves it, null or an empty text takes it away, a value sets it.
+    #[serde(default, deserialize_with = "set_or_clear")]
+    description: Option<Option<String>>,
     #[serde(default)]
     timing: Option<Timing>,
     #[serde(default)]
@@ -262,6 +269,7 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 definition: Definition {
                     title: a.title,
                     message: a.message,
+                    description: a.description,
                     timing: a.timing,
                     kind: a.kind,
                     destination: a.destination,
@@ -319,6 +327,7 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             Update {
                 title: a.title,
                 message: a.message,
+                description: a.description,
                 timing: a.timing,
                 chat_id: a.chat_id,
                 kind: a.kind,

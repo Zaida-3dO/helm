@@ -144,6 +144,7 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
       assert.match((await page().textContent(tid("schedule-error"))) ?? "", /name/);
       await page().fill(tid("schedule-title"), "Editor made");
       await page().fill(tid("schedule-message"), "Say hello.");
+      await page().fill(tid("schedule-description"), "Says hello every two minutes, to prove the editor works.");
       await page().fill(tid("schedule-every"), "0.5");
       await page().click(tid("schedule-save"));
       assert.match((await page().textContent(tid("schedule-error"))) ?? "", /1 minute/);
@@ -188,6 +189,7 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
       await page().waitForSelector(tid("schedule-editor"), { timeout: 10_000 });
       await page().fill(tid("schedule-title"), "Monthly made");
       await page().fill(tid("schedule-message"), "Say hello.");
+      await page().fill(tid("schedule-description"), "Says hello on the first of the month.");
       await page().click(`${tid("schedule-kind")} [data-value="monthly"]`);
       await page().fill(tid("schedule-time"), "10:00");
       // A day that cannot be picked is named, and nothing is created.

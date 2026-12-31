@@ -12,7 +12,12 @@ export type Definition = { title: string,
  * What to send or show. Only a [`ScheduleKind::Script`] schedule may leave it empty: its
  * program is then all it does.
  */
-message: string, timing: Timing, kind: ScheduleKind, destination: Destination, 
+message: string, 
+/**
+ * What the schedule does and why, in one or two sentences. Every schedule made from now on
+ * carries one; one made before this field keeps working without it.
+ */
+description?: string, timing: Timing, kind: ScheduleKind, destination: Destination, 
 /**
  * The existing chat a prompt is sent into. For a reminder it is the chat to open from the
  * note (empty for none); empty for a new-chat destination.
