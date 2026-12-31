@@ -36,7 +36,7 @@ export function ServicesEdit({ onSaved }: { onSaved: () => void }) {
   };
 
   return (
-    <>
+    <div className="health-services">
       {why && (
         <p className="health-problem" role="alert">
           {why}
@@ -56,6 +56,6 @@ export function ServicesEdit({ onSaved }: { onSaved: () => void }) {
           <Button onClick={() => setDraft(null)}>Cancel</Button>
         </div>
       )}
-    </>
+    </div>
   );
 }

@@ -11,6 +11,10 @@
   color: var(--t);
 }
 
+.health-services {
+  margin-top: var(--space-3);
+}
+
 .health-edit textarea {
   width: 100%;
   font-family: var(--mono, monospace);
