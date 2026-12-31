@@ -19,6 +19,9 @@ import { spanishStoreFor, type SpanishStore } from './store.ts';
 import { observeRow } from './views.ts';
 import './spanish.css';
 
+/** No unit marked: the shared empty set, so the decorate callback does not change. */
+const NO_UNITS: ReadonlySet<string> = new Set();
+
 /** How long the pointer rests on a word before its card shows, and on his own bubble before the original does. */
 export const WORD_DWELL_MS = 350;
 export const OWN_DWELL_MS = 600;
@@ -86,12 +89,14 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
   const { words, fixes } = r;
   const card = useSyncExternalStore(store.subscribe, () => store.cardStateKey());
   const cardState = store.cardState();
-  void card;
+  // The decorate callback must stay put while no unit is marked: every run of it splits the text
+  // nodes, and that would clear a selection the card was opened from — and with it the toolbar
+  // and the copy. The shared empty set is what keeps it put for a selection card.
   const unitKeys = useMemo(() => {
-    if (!cardState || !cardState.sentence) return new Set<string>();
+    if (!cardState?.sentence) return NO_UNITS;
     const unit = store.unitFor(cardState.sentence, cardState.head);
     return new Set(unit ? [...unit.matchAll(/[\p{L}\p{M}ñ]+/gu)].map((m) => m[0].toLowerCase()) : []);
-  }, [store, cardState, card]);
+  }, [store, cardState?.sentence, cardState?.head, card]);
   const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes, unitKeys), [words, fixes, unitKeys]);
 
   // A view that counts: on screen in Spanish.
