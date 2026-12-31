@@ -96,12 +96,12 @@ export function nextRunWords(s: Pick<Schedule, 'state' | 'nextRunAt'>, now: numb
   return days === 1 ? 'next run tomorrow' : `next run ${dateTimeText(s.nextRunAt)}`;
 }
 
-/** The small line under a row's time: "in 2h 5m" while the run is near, "tomorrow" or a weekday
+/** The small line under a row's time: "today" ("now" once it is due), "tomorrow" or a weekday
  *  within the week, else the day and month. */
 export function dayWord(at: number, now: number): string {
   const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
   const days = Math.round((day(at) - day(now)) / 86_400_000);
-  if (days <= 0) return relativeFuture(at, now);
+  if (days <= 0) return at <= now ? 'now' : 'today';
   if (days === 1) return 'tomorrow';
   if (days <= 7) return DAY_LABELS[(new Date(at).getDay() + 6) % 7]!;
   const d = new Date(at);
@@ -172,6 +172,25 @@ export function nextRunsText(t: Timing, now: number): string | null {
   const runs = nextRuns(t, now);
   if (runs.length === 0) return null;
   return `Next: ${runWord(runs[0]!, now)}${runs[1] ? `, then ${runWord(runs[1]!, now)}` : ''}.`;
+}
+
+/** A repeat this often or oftener is in trouble only when several runs in a row go wrong. */
+const OFTEN_SECONDS = 6 * 3600;
+const OFTEN_RUNS = 3;
+
+const UNFINISHED: readonly RunStatus[] = ['dispatching', 'checking', 'started', 'retrying'];
+const WRONG: readonly RunStatus[] = ['failed', 'blocked', 'uncertain'];
+
+/** The run to report a schedule as in trouble with, or null: its newest finished run went wrong, so a
+ *  later good one clears it. One that repeats every 6 hours or less needs its last 3 finished runs
+ *  to have gone wrong. */
+export function troubledRun(t: Timing, runs: readonly Run[]): Run | null {
+  const need = t.kind === 'interval' && t.seconds <= OFTEN_SECONDS ? OFTEN_RUNS : 1;
+  const last = runs
+    .filter((r) => !UNFINISHED.includes(r.status))
+    .sort((a, b) => b.scheduledAt - a.scheduledAt)
+    .slice(0, need);
+  return last.length === need && last.every((r) => WRONG.includes(r.status)) ? last[0]! : null;
 }
 
 /** Whether the schedule stands still until its program is approved: on the card in the chat that made

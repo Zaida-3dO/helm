@@ -230,12 +230,33 @@ test('schedule rows put the failures and the approvals first, then the summary',
     },
     nextRunAt: null,
   });
+  // Runs of one schedule, newest first.
+  const history = (scheduleId: string, ...statuses: Run['status'][]) =>
+    statuses.map((status, i) => run({ scheduleId, status, scheduledAt: NOW - (i + 1) * 60_000, startedAt: NOW - (i + 1) * 60_000 }));
+  // [seconds between runs, statuses newest first, what the row says or nothing]
+  const judged: [number, Run['status'][], string | undefined][] = [
+    [86_400, ['failed', 'done'], 'Failed'],
+    [86_400, ['done', 'failed'], undefined],
+    [86_400, ['nothingToDo', 'blocked'], undefined],
+    [86_400, ['retrying', 'started', 'uncertain', 'done'], 'Unknown'],
+    [21_600, ['failed', 'failed', 'done'], undefined],
+    [21_600, ['failed', 'failed'], undefined],
+    [1800, ['blocked', 'started', 'failed', 'failed', 'done'], 'Chat unavailable'],
+    [21_601, ['failed', 'done'], 'Failed'],
+  ];
+  for (const [seconds, statuses, want] of judged) {
+    const s = schedule({ definition: { ...schedule().definition, timing: { kind: 'interval', seconds } } });
+    const got = scheduleRows(ok([s]), ok(history('s1', ...statuses)), NOW).filter((r) => r.id.startsWith('sched-run-'));
+    assert.deepEqual(got.map((r) => r.meta), want ? [want] : [], `${seconds} ${statuses.join()}`);
+  }
+  const daily = schedule({ id: 's3', definition: { ...schedule().definition, title: 'Daily', timing: { kind: 'weekly', hour: 9, minute: 0, days: [0] } } });
   const runs = [
-    run({ scheduleId: 's1', status: 'failed', error: 'The program dropped.', startedAt: NOW - 60_000 }),
-    run({ scheduleId: 's1', status: 'blocked', startedAt: NOW - 180_000 }),
+    run({ scheduleId: 's1', status: 'failed', error: 'The program dropped.', startedAt: NOW - 60_000, scheduledAt: NOW - 60_000 }),
+    ...history('s1', 'failed', 'failed').map((r) => ({ ...r, scheduledAt: r.scheduledAt - 600_000 })),
+    run({ scheduleId: 's3', status: 'blocked', startedAt: NOW - 180_000 }),
     run({ scheduleId: 's2', status: 'done', startedAt: NOW - 120_000 }),
   ];
-  const rows = scheduleRows(ok([schedule(), nightly]), ok(runs), NOW);
+  const rows = scheduleRows(ok([schedule(), nightly, daily]), ok(runs), NOW);
   assert.equal(rows[0]?.tone, 'danger');
   assert.equal(rows[0]?.meta, 'Failed');
   assert.equal(rows[0]?.title, 'Check-in');
@@ -244,7 +265,8 @@ test('schedule rows put the failures and the approvals first, then the summary',
   assert.equal(rows[1]?.tone, 'warn');
   assert.equal(rows[2]?.id.startsWith('sched-approval-'), true, 'a program without one waits on the person');
   assert.equal(rows[2]?.tone, 'warn');
-  assert.equal(rows[3]?.meta, '2 on');
+  assert.equal(rows[2]?.approve?.id, 's2', 'the row leads to the approval');
+  assert.equal(rows[3]?.meta, '3 on');
   assert.match(rows[3]?.sub ?? '', /Next: Check-in in 1h/);
   // Runs that could not be read are said, not hidden.
   const unread = scheduleRows(ok([schedule()]), fail(), NOW);

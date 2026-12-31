@@ -1,7 +1,9 @@
-// The Schedules place: what runs next first — today, this week, later — then what is off, then the
-// ready-made ones. The time is the biggest thing on a row and a switch turns one on or off; the rest
-// of its actions sit in More. The editor opens one level down inside the place and always shows the
-// next two run times. Every change goes to the host; the list follows its `schedules` event.
+// The Schedules place: Reminders (everything that happens once — the notes that came due and the
+// one-off schedules), then Recurring, each ordered by next run, then what is off, then the
+// ready-made ones. The time is the biggest thing on a row and a switch turns one on or off; the
+// rest of its actions sit in More. The editor opens one level down inside the place and always
+// shows the next two run times. Every change goes to the host; the list follows its `schedules`
+// event.
 // The line on top says when they run and in which time zone; Settings → Schedules only says where
 // they are.
 
@@ -18,8 +20,10 @@ import {
   runText,
   statusText,
   timingText,
+  troubledRun,
 } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
+import { approvalChat } from '../../schedules/approval.ts';
 import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Place } from '../../panel/Place.tsx';
@@ -29,8 +33,6 @@ import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
 import '../../schedules/schedules.css';
 import './schedules-pane.css';
-
-const DAY = 86_400_000;
 
 /** The machine's time zone, e.g. "Europe/London, UTC+01:00". */
 function timeZoneText(): string {
@@ -83,9 +85,10 @@ export function SchedulesSettings() {
   );
 }
 
-/** The last run of each listed schedule, so a failed one can say why on its row. Read again with
- *  every new list: a run can end in failure without the schedule itself changing. */
-function useLastRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<string, Run | null> {
+/** The run each listed schedule is in trouble with (as the Health page judges it), so its row can
+ *  say why. Read again with every new list: a run can end in failure without the schedule itself
+ *  changing. */
+function useTroubledRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<string, Run | null> {
   const [runs, setRuns] = useState<Map<string, Run | null>>(new Map());
   useEffect(() => {
     const wanted = (list ?? []).filter((s) => s.state === 'active' || s.state === 'paused');
@@ -98,7 +101,7 @@ function useLastRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<st
       wanted.map(async (s): Promise<readonly [string, Run | null]> => {
         try {
           const r = await store.runs(s.id);
-          return [s.id, r.runs.length > 0 ? r.runs[0]! : null];
+          return [s.id, troubledRun(s.definition.timing, r.runs)];
         } catch {
           return [s.id, null];
         }
@@ -165,7 +168,7 @@ export function SchedulesPane() {
       });
   }, [editorOpen, shell.api]);
   const [showInactive, setShowInactive] = useState(false);
-  const lastRuns = useLastRuns(store, list?.schedules);
+  const troubled = useTroubledRuns(store, list?.schedules);
 
   const all = list?.schedules ?? [];
   const live = all.filter((s) => s.state === 'active' || s.state === 'paused');
@@ -219,18 +222,17 @@ export function SchedulesPane() {
     setEditing(null);
   };
 
-  // In order of what runs next: today, then this week, then later, then what is off.
+  // What happens once and what recurs, each by next run; then what is off.
   const groups = useMemo(() => {
-    const endOfDay = new Date(now);
-    endOfDay.setHours(23, 59, 59, 999);
-    const active = all.filter((s) => s.state === 'active');
-    const today = active.filter((s) => s.nextRunAt != null && s.nextRunAt <= endOfDay.getTime());
-    const week = active.filter((s) => s.nextRunAt != null && s.nextRunAt > endOfDay.getTime() && s.nextRunAt <= now + 7 * DAY);
-    const later = active.filter((s) => s.nextRunAt == null || s.nextRunAt > now + 7 * DAY);
+    const active = all
+      .filter((s) => s.state === 'active')
+      .sort((a, b) => (a.nextRunAt ?? Number.MAX_SAFE_INTEGER) - (b.nextRunAt ?? Number.MAX_SAFE_INTEGER));
+    const once = active.filter((s) => s.definition.timing.kind === 'once');
+    const recurring = active.filter((s) => s.definition.timing.kind !== 'once');
     const off = all.filter((s) => s.state === 'paused');
     const ended = all.filter((s) => s.state === 'completed' || s.state === 'cancelled');
-    return { today, week, later, off, ended };
-  }, [all, now]);
+    return { once, recurring, off, ended };
+  }, [all]);
 
   const row = (s: Schedule) => (
     <ScheduleRow
@@ -238,7 +240,7 @@ export function SchedulesPane() {
       schedule={s}
       store={store}
       now={now}
-      lastRun={lastRuns.get(s.id)}
+      badRun={troubled.get(s.id)}
       maker={chats.find((c) => c.id === s.definition.createdByChat)?.id ?? null}
       onOpenChat={openChat}
       onEdit={() =>
@@ -297,14 +299,16 @@ export function SchedulesPane() {
             </p>
             {error && <LoadFailed what="Schedules" why={error} onRetry={() => void store.refresh()} />}
             {!error && !list && <LoadingItems rows={3} />}
-            {!error && list && reminders.length > 0 && (
+            {!error && list && reminders.length + groups.once.length > 0 && (
               <>
                 <GroupHead
-                  count={reminders.length}
+                  count={reminders.length + groups.once.length}
                   end={
-                    <Button variant="text" onClick={() => void store.dismiss().catch((e) => toast.show({ kind: 'error', text: errorText(e) }))} data-testid="reminder-dismiss-all">
-                      Dismiss all
-                    </Button>
+                    reminders.length > 0 ? (
+                      <Button variant="text" onClick={() => void store.dismiss().catch((e) => toast.show({ kind: 'error', text: errorText(e) }))} data-testid="reminder-dismiss-all">
+                        Dismiss all
+                      </Button>
+                    ) : undefined
                   }
                 >
                   Reminders
@@ -330,16 +334,15 @@ export function SchedulesPane() {
                       ]}
                     />
                   ))}
+                  {groups.once.map(row)}
                 </ItemList>
               </>
             )}
             {!error && list && (
               <>
-                {group('Today', groups.today)}
-                {group('This week', groups.week)}
-                {group('Later', groups.later)}
+                {group('Recurring', groups.recurring)}
                 {group('Off', groups.off)}
-                {groups.today.length + groups.week.length + groups.later.length + groups.off.length === 0 && (
+                {reminders.length + groups.once.length + groups.recurring.length + groups.off.length === 0 && (
                   <EmptyState icon={<IconSchedules size={22} />} tone="timer" title="Nothing scheduled" testId="schedule-empty">
                     Have a chat start by itself, or get a reminder.
                   </EmptyState>
@@ -447,7 +450,7 @@ function ScheduleRow({
   schedule: s,
   store,
   now,
-  lastRun,
+  badRun,
   maker,
   onOpenChat,
   onEdit,
@@ -455,12 +458,13 @@ function ScheduleRow({
   schedule: Schedule;
   store: ScheduleStore;
   now: number;
-  lastRun: Run | null | undefined;
-  /** The chat that made it, while it is listed: the card that asks for its program's approval is there. */
+  badRun: Run | null | undefined;
+  /** The chat that made it, while it is listed: where to look when no approval card is waiting. */
   maker: string | null;
   onOpenChat: (chatId: string) => void;
   onEdit: () => void;
 }) {
+  const shell = useShell();
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [open, setOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -471,7 +475,8 @@ function ScheduleRow({
   // A schedule that finished by itself can be switched back on (the same as Undo on its notice).
   const ended = s.state === 'completed' && !!s.endedReason;
   const ends = endSummary(s.definition, s.runCount);
-  const failed = lastRun?.status === 'failed';
+  const failed = !!badRun;
+  const trouble = badRun?.error && `Last run${badRun.status === 'failed' ? ' failed' : `: ${runText(badRun, s.definition).toLowerCase()}`}: ${badRun.error.split('\n')[0]}`;
 
   useEffect(() => {
     if (!open) return;
@@ -501,9 +506,17 @@ function ScheduleRow({
   const Glyph = failed ? IconWarning : s.definition.kind === 'reminder' ? IconRemind : s.definition.kind === 'script' ? IconTerminal : IconSend;
   const status = s.state !== 'active' || needsApproval(s) || s.nextRunAt == null || s.nextRunAt <= now ? statusText(s, now) : null;
 
+  // To the Approve card; with none waiting, to the chat that made it, or to typing the program.
+  const approve = async () => {
+    const chat = await approvalChat(shell.api, s).catch(() => null);
+    const where = chat ?? maker;
+    if (where) onOpenChat(where);
+    else onEdit();
+  };
+
   const actions: ItemAction[] = cancelled ? [] : [{ id: 'edit', icon: <IconEdit size={15} />, label: 'Edit', onClick: onEdit, testId: `schedule-${s.id}-edit`, disabled: busy }];
   const more: () => MenuItem[] = () => [
-    ...(needsApproval(s) ? [{ id: 'approve', label: maker ? 'Open the chat that asks' : 'Type the program', icon: <IconTerminal size={14} />, onSelect: () => (maker ? onOpenChat(maker) : onEdit()) }] : []),
+    ...(needsApproval(s) ? [{ id: 'approve', label: 'Open the approval', icon: <IconTerminal size={14} />, onSelect: () => void approve() }] : []),
     ...(ended ? [{ id: 'reopen', label: 'Reopen', icon: <IconRestart size={14} />, onSelect: () => void act(async () => { const out = await store.reopen(s); if (out.note) toast.show({ kind: 'info', text: out.note }); }) }] : []),
     { id: 'runs', label: open ? 'Hide past runs' : 'Past runs', icon: <IconHistory size={14} />, onSelect: () => setOpen((o) => !o) },
     {
@@ -548,7 +561,7 @@ function ScheduleRow({
       }
       title={s.definition.title}
       titleText={s.definition.title}
-      sub={failed && lastRun?.error ? `Last run failed: ${lastRun.error.split('\n')[0]}` : `${timingText(s.definition.timing)} · ${destinationText(s)}`}
+      sub={trouble || `${timingText(s.definition.timing)} · ${destinationText(s)}`}
       twoLines
       meta={status ? <span data-testid={`schedule-${s.id}-status`}>{status}</span> : undefined}
       onOpen={cancelled ? undefined : onEdit}

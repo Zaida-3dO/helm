@@ -16,9 +16,11 @@ import type { Run, Schedule } from '../api/generated/schedules/index.ts';
 import { localModelsOps } from '../settings/localmodels/api.ts';
 import { requestPane } from '../settings/registry.ts';
 import { SETTINGS_DIALOG } from '../settings/index.ts';
-import { Button, GroupHead, Item, ItemList, LoadingItems, Tile } from '../ui/index.ts';
+import { Button, GroupHead, Item, ItemList, LoadingItems, Tile, toast } from '../ui/index.ts';
 import type { Tone } from '../ui/index.ts';
-import { IconAlert, IconBolt, IconHealth, IconLink, IconMail, IconMic, IconPaperPlane, IconRefresh, IconSchedules, IconServer, IconSettings, IconSpeaker } from '../ui/icons.tsx';
+import { IconAlert, IconBolt, IconHealth, IconLink, IconMail, IconMic, IconPaperPlane, IconRefresh, IconSchedules, IconServer, IconSettings, IconSpeaker, IconTerminal } from '../ui/icons.tsx';
+import { approvalChat } from '../schedules/approval.ts';
+import { panelStore } from '../panel/registry.ts';
 import { LocalServices } from './LocalServices.tsx';
 import { hubRows, modelRows, scheduleRows, toolRows, type HealthRow, type Look } from './health.ts';
 import './health.css';
@@ -110,6 +112,16 @@ function OpenHealth() {
     void load();
   }, [load]);
 
+  // To the Approve card; with none waiting, to the schedules, where saving the program approves it.
+  const goApprove = async (s: Schedule) => {
+    const chat = await approvalChat(shell.api, s).catch(() => null);
+    if (chat) shell.chooseChat(chat);
+    else {
+      toast.show({ kind: 'info', text: 'No approval card is waiting. Type the program in the schedule to approve it.' });
+      panelStore.openPlace('schedules');
+    }
+  };
+
   const goSettings = (pane: string) => {
     requestPane(pane);
     shell.openDialog(SETTINGS_DIALOG);
@@ -154,8 +166,11 @@ function OpenHealth() {
                     sub={row.sub}
                     off={row.off}
                     meta={<span data-tone={row.tone}>{row.meta}</span>}
+                    onOpen={row.approve ? () => void goApprove(row.approve as Schedule) : undefined}
                     actions={
-                      row.pane
+                      row.approve
+                        ? [{ id: 'approve', icon: <IconTerminal size={14} />, label: 'Open the approval', onClick: () => void goApprove(row.approve as Schedule), testId: `health-row-${row.id}-approve` }]
+                        : row.pane
                         ? [{ id: 'go', icon: <IconSettings size={14} />, label: 'Open its settings', onClick: () => goSettings(row.pane as string) }]
                         : []
                     }

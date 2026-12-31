@@ -9,7 +9,7 @@ import type { ServerView } from '../api/generated/localmodels/index.ts';
 import type { Run, Schedule } from '../api/generated/schedules/index.ts';
 import { isGoogleServer } from '../settings/mcp/google.ts';
 import { serverReadiness } from '../settings/mcp/readiness.ts';
-import { dateTimeText, needsApproval, relativeFuture, runText } from '../schedules/model.ts';
+import { dateTimeText, needsApproval, relativeFuture, runText, troubledRun } from '../schedules/model.ts';
 import type { Tone } from '../ui/index.ts';
 
 /** One source's fetch: its value, or why it could not be had. */
@@ -31,6 +31,8 @@ export interface HealthRow {
   off?: boolean;
   /** The Settings pane that fixes or checks it, when there is one. */
   pane?: string;
+  /** A schedule whose program waits for approval: the row leads to the card. */
+  approve?: Schedule;
 }
 
 const couldNotLook = (id: string, icon: HealthRow['icon'], title: string, why: string | undefined): HealthRow => ({
@@ -177,17 +179,18 @@ export function scheduleRows(schedules: Look<Schedule[]>, runs: Look<Run[]>, now
   const active = schedules.value.filter((s) => s.state === 'active');
   const rows: HealthRow[] = [];
 
-  const bad = (runs.value ?? [])
-    .filter((r) => r.status === 'failed' || r.status === 'blocked' || r.status === 'uncertain')
-    .sort((a, b) => b.startedAt - a.startedAt)
-    .slice(0, 3);
-  for (const r of bad) {
-    const s = schedules.value.find((x) => x.id === r.scheduleId);
+  const bad = active
+    .flatMap((s) => {
+      const r = troubledRun(s.definition.timing, (runs.value ?? []).filter((x) => x.scheduleId === s.id));
+      return r ? [{ s, r }] : [];
+    })
+    .sort((a, b) => b.r.startedAt - a.r.startedAt);
+  for (const { s, r } of bad) {
     rows.push({
       id: `sched-run-${r.scheduleId}-${r.scheduledAt}`,
       icon: 'alert',
-      title: s?.definition.title ?? 'A schedule',
-      meta: runText(r, s?.definition ?? { kind: 'prompt', message: '' }),
+      title: s.definition.title,
+      meta: runText(r, s.definition),
       tone: r.status === 'failed' ? 'danger' : 'warn',
       sub: [r.error, dateTimeText(r.startedAt)].filter(Boolean).join(' · '),
       pane: 'schedules',
@@ -203,7 +206,7 @@ export function scheduleRows(schedules: Look<Schedule[]>, runs: Look<Run[]>, now
         meta: 'Needs you',
         tone: 'warn',
         sub: 'Its program needs your approval before it can run.',
-        pane: 'schedules',
+        approve: s,
       });
     }
   }

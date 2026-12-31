@@ -218,7 +218,9 @@ test('the editor shows the next two runs, and the small line under a row says ho
   assert.deepEqual(nextRuns({ kind: 'once', at: NOW + 3_600_000 }, NOW), [NOW + 3_600_000]);
   assert.deepEqual(nextRuns({ kind: 'once', at: NOW - 1 }, NOW), []);
   assert.equal(nextRunsText({ kind: 'once', at: NOW - 1 }, NOW), null);
-  assert.equal(dayWord(NOW + 25 * 60_000, NOW), 'in 25 min');
+  // The small line says which day it runs: the row's status column carries "in 25 min".
+  assert.equal(dayWord(NOW + 25 * 60_000, NOW), 'today');
+  assert.equal(dayWord(NOW - 60_000, NOW), 'now');
   assert.equal(dayWord(new Date(2026, 9, 20, 9, 0).getTime(), NOW), 'tomorrow');
   assert.equal(dayWord(new Date(2026, 9, 22, 9, 0).getTime(), NOW), 'Thu');
   assert.equal(dayWord(new Date(2026, 10, 8, 9, 0).getTime(), NOW), '8 Nov');
