@@ -218,6 +218,14 @@ button.ui-item-open:focus-visible::after {
 .ui-item-end:has(> .gives-way) > .ui-item-end-extra {
   grid-area: 1 / 2;
 }
+/* In a narrow window a long status wraps, so the title keeps its room. */
+@media (max-width: 640px) {
+  .ui-item-meta {
+    max-width: 13ch;
+    white-space: normal;
+    text-align: right;
+  }
+}
 /* Out of sight, the actions can still be reached with Tab. */
 .ui-item-actions {
   position: relative;
