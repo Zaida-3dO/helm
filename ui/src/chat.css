@@ -220,9 +220,9 @@ button.danger {
   text-decoration: underline;
 }
 
-/* A message with a sender line: the bubble and the foot line share a box as wide as the wider of the
- * two, so the line ends at the bubble's far edge. The box takes over the bubble's width cap, which
- * would otherwise be a share of the box itself. */
+/* A message with a sender line: the bubble and the foot line share a box as wide as the bubble, so the
+ * line ends at the bubble's far edge. The box takes over the bubble's width cap, which would
+ * otherwise be a share of the box itself. */
 .said-stack {
   display: flex;
   flex-direction: column;
@@ -236,27 +236,29 @@ button.danger {
   width: 100%;
   max-width: none;
 }
-/* The foot line takes the place of the row's bottom padding. A bubble too narrow for it lets it run
- * past the far edge; 111% lets a full-width box's line use the rest of the column. */
+/* The foot line takes the place of the row's bottom padding. It is as wide as the bubble and never
+ * widens it: the name sits at the bubble's far edge, and the hover buttons take no room until they
+ * show. When the two do not both fit, justify-content pushes the name out past that edge. */
 .row-user:has(> .said-stack) {
   padding-bottom: 0;
 }
 .said-foot {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
-  width: max-content;
+  width: 0;
   min-width: 100%;
-  max-width: 111%;
   height: 23px;
   margin-top: 3px;
 }
-/* The line sits at the other end from the hover buttons, and shows with them. */
+/* The line sits at the other end from the hover buttons, and shows with them. Its cap is its own,
+ * not the bubble's: a short message keeps the whole name. */
 .said-foot > .sender-line {
+  flex: none;
+  max-width: min(calc(460 * var(--ui-unit)), 60vw);
   padding: 0;
-  min-width: 0;
-  margin: 0;
+  margin: 0 auto 0 0;
   opacity: 0;
   transition: opacity 120ms var(--ease-out-soft);
 }
@@ -264,11 +266,14 @@ button.danger {
   flex-direction: row-reverse;
 }
 .from-them .said-foot > .sender-line {
-  margin-left: auto;
+  margin: 0 0 0 auto;
 }
 .said-foot > .row-user-actions {
-  position: static;
   flex: none;
+}
+.row-user:hover .said-foot > .row-user-actions,
+.said-foot > .row-user-actions:focus-within {
+  position: static;
 }
 .row-user:hover .sender-line,
 .row-user .sender-line:focus-within,
