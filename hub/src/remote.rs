@@ -6,8 +6,8 @@
 //! - `POST /remote/api/call` with `{"name": "...", "args": {...}, "machine": "..."}`: one call to
 //!   Helm down a relay line that may act for the token's own person, with a `remote`-scope token
 //!   (the pick follows [`crate::lines::Lines::route_for`]). Only the Helm
-//!   tools the hub already forwards, plus the page's own two (`app_list_waiting`,
-//!   `app_answer_waiting`), are accepted; Helm checks every call again on the PC, and the hub
+//!   tools the hub already forwards, plus the page's and the phone app's own
+//!   ([`crate::apptools::REMOTE_ONLY`]), are accepted; Helm checks every call again on the PC, and the hub
 //!   stamps each one `"scope": "remote"` so that the PC can tell the page from any other caller.
 //!   `machine` picks one of the person's computers (default: the most recently active one); the
 //!   answer lists the computers that are connected. The answer is always 200 with `ok`:
@@ -370,6 +370,7 @@ mod tests {
             ("app_list_waiting", Kind::Read),
             ("app_list_attention", Kind::Read),
             ("app_list_projects", Kind::Read),
+            ("app_palettes", Kind::Read),
         ] {
             assert_eq!(Kind::of(tool), kind, "{tool}");
         }
