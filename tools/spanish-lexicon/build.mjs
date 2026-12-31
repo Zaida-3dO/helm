@@ -89,6 +89,9 @@ function shortGloss(text) {
 
 // Senses that describe how a word is used rather than what it means: never a gloss.
 const NOT_A_GLOSS = /^(used |form of|apocopic|(\w+ )?senses\b|substitutes|prepositional form)/i;
+// The same for the card's list of meanings, which is stricter: a note that names the part of speech
+// ("a pronoun used with…") is not a meaning a learner wants in a card.
+const NOT_A_SENSE = /^(used |form of|apocopic|(\w+ )?senses\b|substitutes|prepositional form|(a|an|the)?\s*(pronoun|reflexive|reciprocal|article|preposition|conjunction|suffix|prefix|abbrev|contraction)\b)|\bpronoun\b/i;
 
 // Which part of speech gives a word its gloss when it has several (small words first; an adverb
 // before the rarer conjunction or interjection reading of the same word, as in "bien").
@@ -100,8 +103,35 @@ const posRank = (p, word) => {
   return i < 0 ? POS_ORDER.length : i;
 };
 
-const lemmas = new Map(); // lemma -> { gloss, pos, forms: Set }
+const lemmas = new Map(); // lemma -> { gloss, pos, forms: Set, senses: [], gender, formTags: Map }
 const formOf = new Map(); // form -> Set(lemma), from entries that only say "form of X"
+
+// What an inflected form is, in plain words: who and when ("we, present"), or what kind of form.
+const PERSON = { 'first-person': ['I', 'we'], 'second-person': ['you', 'you all'], 'third-person': ['he, she or it', 'they'] };
+// The tags come one word each ("imperfect", "subjunctive"), so the tense is put back together.
+function tenseOf(t) {
+  const sub = t.has('subjunctive') ? ' subjunctive' : '';
+  for (const w of ['present', 'preterite', 'imperfect', 'future', 'conditional']) if (t.has(w)) return w + sub;
+  if (t.has('imperative')) return 'imperative';
+  return null;
+}
+const PLAIN_EXTRA = ['plural', 'singular', 'comparative', 'superlative', 'masculine', 'feminine', 'neuter'];
+function formDesc(tags) {
+  const t = new Set(tags);
+  const plural = t.has('plural');
+  let subj = null;
+  for (const p of Object.keys(PERSON)) if (t.has(p)) subj = PERSON[p][plural ? 1 : 0];
+  const tense = tenseOf(t);
+  const parts = [];
+  if (subj) parts.push(subj);
+  else if (t.has('participle')) parts.push('past participle');
+  else if (t.has('gerund')) parts.push('gerund');
+  if (tense) parts.push(tense);
+  if (!parts.length) for (const x of PLAIN_EXTRA) if (t.has(x)) parts.push(x);
+  // A person without a tense or a form kind is a tag leftover ("they" for an infinitive): no note.
+  if (subj && !tense && !t.has('participle') && !t.has('gerund')) return '';
+  return parts.slice(0, 3).join(', ');
+}
 
 function addForm(form, lemma) {
   if (form === lemma || !WORD.test(form)) return;
@@ -143,18 +173,44 @@ async function readKaikki(file) {
       continue;
     }
     let entry = lemmas.get(word);
-    if (!entry) lemmas.set(word, (entry = { gloss: '', pos: '', forms: new Set() }));
+    if (!entry) {
+      lemmas.set(word, (entry = { gloss: '', pos: '', forms: new Set(), senses: [], gender: '', formTags: new Map() }));
+    }
     const meaning = own.find((s) => !NOT_A_GLOSS.test(s.glosses?.[0] ?? ''));
     const gloss = shortGloss(meaning?.glosses?.[0] ?? '');
     if (gloss && (!entry.gloss || posRank(e.pos, word) < posRank(entry.pos, word))) {
       entry.gloss = gloss;
       entry.pos = e.pos;
     }
+    // The card's three meanings and the noun's gender: the first senses that define the word.
+    for (const s of own) {
+      if (entry.senses.length >= 3) break;
+      const g = shortGloss(s.glosses?.[0] ?? '');
+      if (g && !NOT_A_SENSE.test(g) && !entry.senses.includes(g)) entry.senses.push(g);
+    }
+    if (!entry.gender) {
+      const tagged = own.find((s) => (s.tags ?? []).some((t) => t === 'feminine' || t === 'masculine'));
+      const gender = (tagged?.tags ?? []).find((t) => t === 'feminine' || t === 'masculine');
+      if (gender) entry.gender = gender;
+      else {
+        const arg = e.head_templates?.find((t) => t.name === 'es-noun')?.args?.['1'];
+        if (arg === 'f') entry.gender = 'feminine';
+        else if (arg === 'm') entry.gender = 'masculine';
+      }
+    }
     for (const f of e.forms ?? []) {
       const tags = f.tags ?? [];
       // Forms with a pronoun attached (dámelo) are left to the app, which strips pronouns itself.
       if (tags.some((t) => SKIP_FORM_TAGS.has(t) || t.startsWith('object-'))) continue;
-      if (typeof f.form === 'string') entry.forms.add(f.form.toLowerCase());
+      if (typeof f.form === 'string') {
+        const form = f.form.toLowerCase();
+        entry.forms.add(form);
+        if (tags.length) {
+          let set = entry.formTags.get(form);
+          if (!set) entry.formTags.set(form, (set = new Set()));
+          for (const t of tags) set.add(t);
+        }
+      }
     }
   }
   console.log(`  ${n} entries read, ${lemmas.size} lemmas, ${formOf.size} form pointers`);
@@ -185,7 +241,9 @@ await readKaikki(kaikkiFile);
 const freq = readFrequencies(freqFile);
 const overrides = readOverrides();
 for (const { lemma } of overrides.values()) {
-  if (!lemmas.has(lemma)) lemmas.set(lemma, { gloss: '', pos: '', forms: new Set() });
+  if (!lemmas.has(lemma)) {
+    lemmas.set(lemma, { gloss: '', pos: '', forms: new Set(), senses: [], gender: '', formTags: new Map() });
+  }
 }
 
 // The forms each lemma's own entry lists, by form (conjugations the pointer entries may not name).
@@ -241,12 +299,45 @@ fs.mkdirSync(dataDir, { recursive: true });
 const text = `${rows.join('\n')}\n`;
 fs.writeFileSync(path.join(dataDir, 'es-lexicon.tsv.gz'), zlib.gzipSync(Buffer.from(text, 'utf8'), { level: 9 }));
 
+// The word card's table: the dictionary forms with their part of speech, a noun's gender and up to
+// three meanings, and the inflected forms whose tags say plainly what they are ("we, present").
+// Columns: form, lemma, rank, pos, gender, meanings (one per line of this cell's \x1f), form note.
+const wordRows = [];
+const wseen = new Set();
+const pushWord = (form, lemma, pos, gender, senses, desc) => {
+  const key = `${form}\t${lemma}`;
+  if (wseen.has(key)) return;
+  wseen.add(key);
+  wordRows.push([form, lemma, rankOf.get(lemma) ?? '', pos, gender, senses.join('\x1f'), desc].join('\t'));
+};
+for (const [lemma] of ranked) {
+  const e = lemmas.get(lemma);
+  pushWord(lemma, lemma, e.pos, e.gender, e.senses, '');
+  for (const [form, tags] of e.formTags) {
+    const desc = formDesc([...tags]);
+    if (desc) pushWord(form, lemma, '', '', [], desc);
+  }
+}
+wordRows.sort((a, b) => {
+  const [fa, , ra] = a.split('\t');
+  const [fb, , rb] = b.split('\t');
+  return Number(ra) - Number(rb) || (fa < fb ? -1 : fa > fb ? 1 : 0);
+});
+const wordsGz = zlib.gzipSync(Buffer.from(`${wordRows.join('\n')}\n`, 'utf8'), { level: 9 });
+fs.writeFileSync(path.join(dataDir, 'es-words.tsv.gz'), wordsGz);
+console.log(`word table: ${wordRows.length} rows, ${(wordsGz.length / 1024).toFixed(0)} KB compressed`);
+
 const today = new Date().toISOString().slice(0, 10);
 const notice = `# Spanish word list: sources and licences
 
 \`es-lexicon.tsv.gz\` maps Spanish word forms to their dictionary form, with a frequency rank and a short
 English gloss for each dictionary form. It is generated by \`tools/spanish-lexicon/build.mjs\` (${today}) and
 holds ${ranked.length} dictionary forms and ${rows.length} rows.
+
+\`es-words.tsv.gz\`, from the same build, is the word card's table: for each dictionary form its part of
+speech, a noun's gender and up to three short meanings; and for an inflected form, plainly what it is
+("we, present", "plural"). Columns are form, lemma, rank, part of speech, gender, meanings and the form
+note; it holds ${wordRows.length} rows.
 
 It is built from two sources, both licensed under Creative Commons Attribution-ShareAlike 4.0
 (https://creativecommons.org/licenses/by-sa/4.0/):

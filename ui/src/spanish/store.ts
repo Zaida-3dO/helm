@@ -4,7 +4,7 @@
 
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
-import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type SpanishEvent } from './api.ts';
+import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type EsWordInfoRow, type EsWordMeaning, type SpanishEvent } from './api.ts';
 import { NO_FLAGS, nextFourAm, wantsRendering, type RowFlags } from './model.ts';
 import { ViewTracker, runTracker } from './views.ts';
 
@@ -97,6 +97,12 @@ export class SpanishStore {
   private readonly mounted = new Map<number, number>();
   private readonly original = new Set<number>();
   private readonly forcedRows = new Set<number>();
+  /** The bundled word table's entries, and what sentences' words mean in them: the word card's
+   * memory, so a hover is instant and the same sentence is never asked twice. */
+  private readonly infos = new Map<string, EsWordInfoRow>();
+  private readonly infosPending = new Set<string>();
+  private readonly meanings = new Map<string, EsWordMeaning>();
+  private readonly rowEnglish = new Map<number, string>();
   private readonly rowRevs = new Map<number, number>();
   private readonly chatRevs = new Map<string, number>();
   private readonly listeners = new Set<Listener>();
@@ -372,6 +378,92 @@ export class SpanishStore {
   /** "Translate all": the whole reply rather than the summary. */
   translateAll(rowId: number, chatId: string, windowChatId: string): void {
     this.again(rowId, chatId, windowChatId, { mode: 'full' });
+  }
+
+  // ---- The word card ----
+
+  /** The English original of a row, as the model's context for a word's meaning in its sentence. */
+  noteEnglish(rowId: number, english: string): void {
+    this.rowEnglish.set(rowId, english);
+  }
+
+  englishFor(rowId: number): string | undefined {
+    return this.rowEnglish.get(rowId);
+  }
+
+  /** The bundled word table's entries for words not yet cached: one call for all of them. A word
+   * the table does not know stays uncached, and the card falls back to the rendering's gloss. */
+  wordInfoFor(words: string[]): void {
+    const missing = [...new Set(words.map((w) => w.trim().toLowerCase()))].filter(
+      (w) => w !== '' && !this.infos.has(w) && !this.infosPending.has(w),
+    );
+    if (missing.length === 0) return;
+    for (const w of missing) this.infosPending.add(w);
+    void this.ops
+      .wordInfo(missing)
+      .then((rows) => {
+        for (const w of missing) this.infosPending.delete(w);
+        for (const r of rows) this.infos.set(r.word.toLowerCase(), r);
+        this.bump();
+      })
+      .catch(() => {
+        for (const w of missing) this.infosPending.delete(w);
+      });
+  }
+
+  infoFor(word: string): EsWordInfoRow | undefined {
+    return this.infos.get(word.trim().toLowerCase());
+  }
+
+  /** What a sentence's words mean in it: the stored answer when every word is there, else a call.
+   * The card looks again while it is open, so a `pending` answer fills in without a button. */
+  askWord(sentence: string, words: string[], english?: string | null, again?: boolean): Promise<EsWordMeaning | null> {
+    const cached = this.meanings.get(sentence);
+    if (cached && !again) {
+      const missing = words.filter((w) => !cached.units.some((u) => u.key.toLowerCase() === w.trim().toLowerCase()));
+      if (missing.length === 0) return Promise.resolve(cached);
+    }
+    return this.ops
+      .word({ sentence, words, english: english ?? null, ...(again ? { again: true } : {}) })
+      .then((m) => {
+        this.meanings.set(sentence, m);
+        this.bump();
+        return m;
+      })
+      .catch(() => null);
+  }
+
+  meaningFor(sentence: string): EsWordMeaning | undefined {
+    return this.meanings.get(sentence);
+  }
+
+  /** The unit a word belongs to in this sentence, when the answer says so. */
+  unitFor(sentence: string, key: string): string | null {
+    const u = this.meanings.get(sentence)?.units.find((u) => u.key.toLowerCase() === key.trim().toLowerCase());
+    return u?.unit ?? null;
+  }
+
+  /** The card open now: its head and the sentence it sits in, so the text can mark the unit's
+   * words lightly while the card is open. */
+  private cardHead: { head: string; sentence: string | null } | null = null;
+
+  noteCard(head: string, sentence: string | null): void {
+    this.cardHead = { head, sentence };
+    this.bump();
+  }
+
+  clearCard(): void {
+    this.cardHead = null;
+    this.bump();
+  }
+
+  cardState(): { head: string; sentence: string | null } | null {
+    return this.cardHead;
+  }
+
+  cardStateKey(): string {
+    const c = this.cardHead;
+    return `${c ? `${c.head}\u0000${c.sentence ?? ''}` : ''}\u0000${this.version}`;
   }
 
   copySpanish(rowId: number): void {

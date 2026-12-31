@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, nextFourAm, noteFor, NO_FLAGS, rowMenuIds, showsSpanish, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, enParts, formLine, nextFourAm, noteFor, NO_FLAGS, otherMeanings, rowMenuIds, sentenceAt, showsSpanish, snapOffsets, splitSentences, unitParts, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -317,4 +317,88 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   assert.equal(store.flags(2).showOriginal, false);
   assert.equal(store.rendering(1), undefined);
   assert.equal(store.rendering(2)?.state, 'ready');
+});
+
+test('the card cuts sentences, snaps selections and reads the answer', () => {
+  // The sentence cutting follows the host's rules: stops end a sentence, abbreviations, list
+  // markers, code and placeholders do not.
+  assert.deepEqual(splitSentences('El dr. García llegó. Luego comimos.').map((s) => s.text), ['El dr. García llegó.', 'Luego comimos.']);
+  assert.deepEqual(splitSentences('Hay pan, agua, etc. Y más.').map((s) => s.text), ['Hay pan, agua, etc. Y más.']);
+  assert.deepEqual(splitSentences('1. Uno. 2. Dos.').map((s) => s.text), ['1. Uno.', '2. Dos.']);
+  assert.deepEqual(splitSentences('Ejecuta `cargo build. test` y listo.').map((s) => s.text), ['Ejecuta `cargo build. test` y listo.']);
+  assert.deepEqual(splitSentences('Corre ⟦1⟧. Luego.').map((s) => s.text), ['Corre ⟦1⟧.', 'Luego.']);
+  assert.deepEqual(splitSentences('La casa y la casa son casas.').map((s) => s.text), ['La casa y la casa son casas.']);
+  // Snapping: a word even partly covered counts, wholly.
+  const text = 'Se me ha olvidado la llave.';
+  assert.deepEqual(snapOffsets(text, 8, 12), [6, 17], 'ha ol covers parts of "ha" and "olvidado"');
+  const at = sentenceAt(splitSentences(text), ...snapOffsets(text, 8, 12));
+  assert.equal(at?.text, text);
+  // The English with the marked part, and nothing when the answer pointed at no part.
+  assert.deepEqual(enParts('⟦I forgot⟧ the key.'), { before: '', marked: 'I forgot', after: ' the key.' });
+  assert.equal(enParts('I forgot the key.'), null);
+  // The unit's words, the quiet line, and the other meanings.
+  assert.deepEqual(unitParts('hace … viento'), ['hace', 'viento']);
+  assert.deepEqual(unitParts('se me ha olvidado'), ['se', 'me', 'ha', 'olvidado']);
+  assert.equal(formLine({ lemma: 'haber', pos: 'verb', gender: '', formDesc: 'we, present' }, 'hemos'), 'we, present · verb');
+  assert.equal(formLine({ lemma: 'casa', pos: 'noun', gender: 'feminine', formDesc: '' }, 'casas'), 'noun · feminine');
+  assert.equal(formLine(undefined, 'x'), '');
+  assert.deepEqual(otherMeanings('I forgot', ['it slipped'], ['house', 'I forgot', 'home']), ['it slipped', 'house', 'home']);
+  assert.deepEqual(otherMeanings('x', ['a', 'a', 'b', 'c', 'd'], []), ['a', 'b', 'c']);
+  // A unit word is its own piece, lightly marked, and a marked word still wins over it.
+  const pieces = splitWords('La casa y la casa son casas.', [], [], new Set(['casa']));
+  assert.deepEqual(pieces.filter((p) => p.unit).map((p) => p.text), ['casa', 'casa']);
+});
+
+test('the card store asks once and remembers the table and the sentence', async () => {
+  const calls: string[] = [];
+  const api = (async (op: string, args: Record<string, unknown> = {}) => {
+    calls.push(op);
+    if (op === 'es_word_info') {
+      return {
+        rows: [{ word: String((args.words as string[])[0] ?? ''), lemma: 'olvidar', rank: 1, pos: 'verb', gender: '', senses: ['house', 'home'], formDesc: 'we, present' }],
+      };
+    }
+    if (op === 'es_word') {
+      return {
+        sha: 's',
+        state: 'ready',
+        reason: null,
+        units: [{ key: String((args.words as string[])[0] ?? ''), unit: 'se me ha olvidado', meaning: 'I forgot', other: [], en: null }],
+      };
+    }
+    return {};
+  }) as never;
+  const store = new SpanishStore({ api, bus: new EventBus() });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  store.wordInfoFor(['olvidado']);
+  await settle();
+  assert.equal(store.infoFor('olvidado')?.formDesc, 'we, present');
+  store.wordInfoFor(['olvidado']);
+  await settle();
+  assert.equal(calls.filter((c) => c === 'es_word_info').length, 1, 'the table is asked once per word');
+  const first = await store.askWord('Se me ha olvidado.', ['olvidado']);
+  assert.equal(first?.units.length, 1);
+  const again = await store.askWord('Se me ha olvidado.', ['olvidado']);
+  assert.equal(again, first);
+  assert.equal(calls.filter((c) => c === 'es_word').length, 1, 'the stored answer means the sentence is never asked twice');
+  assert.equal(store.unitFor('Se me ha olvidado.', 'olvidado'), 'se me ha olvidado');
+  assert.equal(store.unitFor('Se me ha olvidado.', 'llave'), null);
+});
+
+test('a selection inside one sentence sends that sentence, one across two does not', () => {
+  const text = 'Se me ha olvidado la llave. Hace viento en otoño.';
+  const spans = splitSentences(text);
+  assert.equal(spans.length, 2);
+  // Inside one sentence: the sentence it sits in, even when the selection is part of a unit.
+  const inside = sentenceAt(spans, ...snapOffsets(text, 8, 12));
+  assert.equal(inside?.text, 'Se me ha olvidado la llave.');
+  assert.equal(inside?.text.includes('olvidado'), true, 'the selection is part of the unit the card will name');
+  // Across two sentences: no single sentence to send, and the translation stands on its own.
+  const across = sentenceAt(spans, 5, 40);
+  assert.equal(across, undefined);
+  // The whole selection is the sentence: snapping it back keeps exactly the sentence.
+  const last = spans[spans.length - 1];
+  assert.ok(last);
+  const [ws, we] = snapOffsets(text, last.start, last.end);
+  assert.equal(text.slice(ws, we).trim(), last.text.trim());
 });

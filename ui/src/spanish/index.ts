@@ -9,6 +9,7 @@ import { registerRowMenuItem, registerSelectionAction, type SlotContext } from '
 import { ComposerChip } from './ComposerChip.tsx';
 import { chipModel, ROW_MENU_LABEL, rowMenuIds, type RowMenuId } from './model.ts';
 import { inSpanishBody, spanRequest } from './selection.ts';
+import { installSelectionCard } from './select-card.ts';
 import { showSpanPopover } from './SpanPopover.tsx';
 import { currentSpanishStore, type SpanishStore } from './store.ts';
 import { toast } from '../ui/index.ts';
@@ -19,6 +20,9 @@ registerComposerAccessory({
   side: 'start',
   render: (ctx) => createElement(ComposerChip, { ctx }),
 });
+
+// The selection inside a Spanish message opens the word card by itself.
+installSelectionCard();
 
 /** Whether the person has the layer in play for this chat at all (the chip's rule): otherwise no menu item shows. */
 function available(store: SpanishStore, chatId: string): boolean {
@@ -60,9 +64,12 @@ const RUN: Record<RowMenuId, (store: SpanishStore, row: MessageRow, ctx: SlotCon
 registerSelectionAction({
   id: 'es-translate',
   label: 'Translate',
+  // Inside a Spanish message the word card opens by itself when the selection is let go, so the
+  // button stays for the English, where it works as now.
   appliesTo: (sel) => {
     const store = currentSpanishStore();
-    return !!store && available(store, sel.chatId);
+    if (!store || !available(store, sel.chatId)) return false;
+    return !inSpanishBody(document.getSelection()?.anchorNode ?? null);
   },
   run: (sel) => {
     const store = currentSpanishStore();

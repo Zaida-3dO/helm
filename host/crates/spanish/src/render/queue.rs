@@ -14,6 +14,9 @@ pub const MAX_WAITING: usize = 30;
 pub enum Class {
     /// A selection the reader asked to translate.
     Span,
+    /// A word card's in-sentence answer: someone is looking at it now, so it goes ahead of the
+    /// queued message translations.
+    Word,
     /// The reader's own message.
     Own,
     /// A reply on screen.
@@ -22,6 +25,8 @@ pub enum Class {
     Phone,
     /// A newer rendering of a message that already has an older one.
     Rerender,
+    /// The word card's answers prepared behind a finished translation: behind everything else.
+    Prep,
 }
 
 /// A job that can take on what an equal job waiting in the line was asked for.

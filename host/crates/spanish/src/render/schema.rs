@@ -9,6 +9,7 @@
 //! - `es_span`: a selection translated on its own.
 //! - `es_phone`: the messages the phone showed, so what the phone sends back can be tied to a
 //!   rendering, and each rendering is sent once.
+//! - `es_word`: what a sentence's words mean in it, for the word card.
 
 use super::protect::Span;
 use super::types::{EsCheck, EsFix, EsMode};
@@ -71,8 +72,35 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
              message_id    INTEGER,
              sent_version  INTEGER,
              PRIMARY KEY (profile_id, phone_id)
+         );
+         -- What a sentence's words mean in it, so a hover is instant and the same sentence is
+         -- never asked twice: one row per sentence, the entries for the words asked about so far.
+         CREATE TABLE IF NOT EXISTS es_word (
+             text_sha    TEXT PRIMARY KEY,
+             result      TEXT NOT NULL,
+             created_at  INTEGER NOT NULL
          );",
     )
+}
+
+/// The stored entries for a sentence's words, and when they were made.
+pub fn word_find(tx: &Transaction<'_>, sha: &str) -> R<Option<(String, i64)>> {
+    tx.query_row(
+        "SELECT result, created_at FROM es_word WHERE text_sha = ?1",
+        [sha],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .optional()
+}
+
+/// Keep a sentence's entries: the asked-about words already stored stay, the new ones join them.
+pub fn word_put(tx: &Transaction<'_>, sha: &str, result: &str, now: i64) -> R<()> {
+    tx.execute(
+        "INSERT INTO es_word (text_sha, result, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(text_sha) DO UPDATE SET result = excluded.result, created_at = excluded.created_at",
+        params![sha, result, now],
+    )?;
+    Ok(())
 }
 
 /// Remove what is past its keeping: the oldest renderings and phone messages of each reader,

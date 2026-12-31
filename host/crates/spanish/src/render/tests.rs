@@ -738,6 +738,24 @@ impl Translator for Script {
                 }
             }
             _ if text.contains("BROKEN") => Ok(json!({"spanish": "Hola ⟦1⟧", "words": []})),
+            // A Spanish with a word below the known line, for the prepared word-card answers.
+            _ if text.contains("psychologist") => {
+                Ok(json!({"spanish": "El psicólogo habló.", "words": []}))
+            }
+            // The word call: one entry per word asked about, the unit being the word itself.
+            "word" => {
+                let units: Vec<Value> = job["words"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|w| {
+                        json!({"key": w, "unit": w, "meaning": format!("meaning of {w}"), "other": [], "en": null})
+                    })
+                    .collect();
+                Ok(json!({"words": units}))
+            }
             _ => Ok(json!({"spanish": "Hola, gracias.", "words": []})),
         }
     }
@@ -864,6 +882,11 @@ impl World {
 }
 
 fn world() -> World {
+    world_with(false)
+}
+
+/// A world that prepares the marked words' in-sentence answers behind each finished translation.
+fn world_with(prepare: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = MigrationRegistry::new();
     helm_chats::register_migrations(&mut reg);
@@ -924,6 +947,7 @@ fn world() -> World {
             busy_every: Duration::from_millis(5),
             busy_max: Duration::from_millis(60),
             snapshot_ttl_ms: 0,
+            prepare,
         },
     );
     World {
@@ -1322,4 +1346,109 @@ fn selections_and_the_phone_ride_the_same_cache() {
         Some((false, None))
     );
     assert_eq!(w.history(), history);
+}
+
+#[test]
+fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_asked_twice() {
+    let w = world_with(true);
+    let id = w.msg("assistant", "The psychologist spoke.", w.t0 + 10);
+    let opts = RenderOpts::default();
+    assert_eq!(w.render(id, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let ready = w.render(id, opts);
+    assert_eq!(ready.state, EsRenderState::Ready);
+    let word = ready
+        .words
+        .iter()
+        .find(|x| x.key == "psicólogo")
+        .expect("a marked word below the known line");
+    // The preparation ran behind the translation, so the hover finds the answer already stored.
+    let asked = || {
+        w.script
+            .calls()
+            .iter()
+            .filter(|j| j["task"] == "word")
+            .count()
+    };
+    assert!(
+        asked() >= 1,
+        "the marked word's sentence was asked about once"
+    );
+    let got =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            std::slice::from_ref(&word.surface),
+            None,
+        )
+        .unwrap();
+    assert_eq!(got.state, EsRenderState::Ready);
+    assert_eq!(got.units.len(), 1);
+    assert_eq!(got.units[0].meaning, "meaning of psicólogo");
+    let again =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            std::slice::from_ref(&word.surface),
+            None,
+        )
+        .unwrap();
+    assert_eq!(again.state, EsRenderState::Ready);
+    assert_eq!(
+        asked(),
+        1,
+        "the stored answer means the sentence is never asked twice"
+    );
+    // A word the answer does not carry is asked about, and the stored entry stays.
+    let other =
+        w.r.word_meaning(&w.pid, "El psicólogo habló.", &["habló".to_owned()], None)
+            .unwrap();
+    assert_eq!(other.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let both =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            &["psicólogo".to_owned(), "habló".to_owned()],
+            None,
+        )
+        .unwrap();
+    assert_eq!(both.state, EsRenderState::Ready);
+    assert_eq!(both.units.len(), 2, "the new entry joins the stored one");
+}
+
+#[test]
+fn sentences_are_cut_at_stops_that_end_a_sentence() {
+    let rows: [(&str, Vec<&str>); 6] = [
+        (
+            "Dos frases aquí. Otra después.",
+            vec!["Dos frases aquí.", "Otra después."],
+        ),
+        (
+            "El dr. García llegó. Luego comimos.",
+            vec!["El dr. García llegó.", "Luego comimos."],
+        ),
+        (
+            "Hay pan, agua, etc. Y más.",
+            vec!["Hay pan, agua, etc. Y más."],
+        ),
+        ("1. Uno. 2. Dos.", vec!["1. Uno.", "2. Dos."]),
+        (
+            "Ejecuta `cargo build. test` y listo.",
+            vec!["Ejecuta `cargo build. test` y listo."],
+        ),
+        (
+            "La casa y la casa son casas.",
+            vec!["La casa y la casa son casas."],
+        ),
+    ];
+    for (text, want) in rows {
+        let got = super::service::split_sentences(text);
+        assert_eq!(got, want, "{text}");
+    }
+    // A placeholder is not a sentence end, and the tail after a split keeps its own sentence.
+    assert_eq!(
+        super::service::split_sentences("Corre ⟦1⟧. Luego."),
+        vec!["Corre ⟦1⟧.", "Luego."]
+    );
 }

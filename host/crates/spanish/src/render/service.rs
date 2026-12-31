@@ -12,7 +12,10 @@ use super::protect::{self, protect};
 use super::queue::{Class, Job, Pushed, Queue};
 use super::schema::{self, Row, SpanRow};
 use super::translator::Translator;
-use super::types::{EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord};
+use super::types::{
+    EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord, EsWordMeaning,
+    EsWordUnit,
+};
 use crate::learner::types::{
     Analysis, Band, Glossed, Lang, LongReplies, Snapshot, Source, View, Writing,
 };
@@ -58,6 +61,9 @@ pub struct Config {
     pub busy_max: Duration,
     /// How long the pitch of a person is remembered.
     pub snapshot_ttl_ms: i64,
+    /// Whether a finished translation prepares its marked words' in-sentence answers behind it.
+    /// Tests that count the translator's calls turn it off; the app leaves it on.
+    pub prepare: bool,
 }
 
 impl Default for Config {
@@ -66,6 +72,7 @@ impl Default for Config {
             busy_every: Duration::from_secs(3),
             busy_max: Duration::from_secs(600),
             snapshot_ttl_ms: 10_000,
+            prepare: true,
         }
     }
 }
@@ -109,9 +116,22 @@ pub(crate) struct SpanJob {
     phones: Vec<(Option<String>, String)>,
 }
 
+pub(crate) struct WordJob {
+    profile: String,
+    sha: String,
+    sentence: String,
+    /// The English original of the message the sentence comes from, when there is one: the model
+    /// reads the sentence against what it said, so a meaning is not guessed from the Spanish alone.
+    english: Option<String>,
+    words: Vec<String>,
+    /// Prepared behind a finished translation, so a hover is instant: behind everything else.
+    prepared: bool,
+}
+
 pub(crate) enum Work {
     Render(RenderJob),
     Span(SpanJob),
+    Word(WordJob),
 }
 
 impl Job for Work {
@@ -135,6 +155,13 @@ impl Job for Work {
                 for p in b.phones {
                     if !a.phones.contains(&p) {
                         a.phones.push(p);
+                    }
+                }
+            }
+            (Work::Word(a), Work::Word(b)) => {
+                for w in &b.words {
+                    if !a.words.contains(w) {
+                        a.words.push(w.clone());
                     }
                 }
             }
@@ -881,6 +908,7 @@ impl Renderer {
         match work {
             Work::Render(j) => self.run_render(j),
             Work::Span(j) => self.run_span(j),
+            Work::Word(j) => self.run_word(j),
         }
     }
 
@@ -984,6 +1012,11 @@ impl Renderer {
         if let Done::Ready(row) = &done {
             for (hub, phone_id) in &job.phones {
                 self.deliver_phone(&job.profile, hub.as_deref(), phone_id, row);
+            }
+            // The marked words of it get their in-sentence answers prepared behind this job.
+            if self.cfg.prepare {
+                let english = (job.kind == Kind::Reply).then_some(job.text.as_str());
+                self.prepare_words(&job.profile, row, english, now);
             }
         }
     }
@@ -1648,6 +1681,296 @@ impl Renderer {
             );
         }
     }
+
+    // ---- The word card ----
+
+    /// What the asked-about words mean in one sentence. The stored entries when every word is
+    /// there — a hover is then instant and the sentence is never asked twice — else `pending` and
+    /// a job in the line. Never waits on a model: a card answer goes ahead of the queued message
+    /// translations and never waits for a local chat to finish its turn.
+    pub fn word_meaning(
+        &self,
+        profile: &str,
+        sentence: &str,
+        words: &[String],
+        english: Option<&str>,
+    ) -> Result<EsWordMeaning, String> {
+        let text = sentence.trim();
+        if text.is_empty() || words.is_empty() {
+            return Err("There is no sentence and words to ask about.".into());
+        }
+        if text.chars().count() > MAX_SENTENCE_CHARS {
+            return Err("That sentence is too long to ask about.".into());
+        }
+        let now = helm_core::now_ms();
+        let sha = plan::sha_of(text);
+        let stored = self.stored_units(&sha);
+        let missing: Vec<String> = words
+            .iter()
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty() && !stored.iter().any(|u| u.key.eq_ignore_ascii_case(w)))
+            .collect();
+        if missing.is_empty() {
+            return Ok(EsWordMeaning {
+                sha,
+                state: EsRenderState::Ready,
+                reason: None,
+                units: stored,
+            });
+        }
+        let key = word_key(&sha);
+        if self.queue.has(&key) {
+            return Ok(EsWordMeaning {
+                sha,
+                state: EsRenderState::Pending,
+                reason: None,
+                units: stored,
+            });
+        }
+        if let Some((state, why)) = self.paused(&key, now) {
+            return Ok(EsWordMeaning {
+                sha,
+                state,
+                reason: Some(why),
+                units: stored,
+            });
+        }
+        let job = WordJob {
+            profile: profile.to_owned(),
+            sha: sha.clone(),
+            sentence: text.to_owned(),
+            english: english.map(str::to_owned),
+            words: missing,
+            prepared: false,
+        };
+        self.push_word(job);
+        Ok(EsWordMeaning {
+            sha,
+            state: EsRenderState::Pending,
+            reason: None,
+            units: stored,
+        })
+    }
+
+    /// "Try again" on a card: drop the pause a refusal left, so the sentence is asked about again.
+    pub fn unpause_word(&self, key: &str) {
+        self.unpause(key);
+    }
+
+    fn stored_units(&self, sha: &str) -> Vec<EsWordUnit> {
+        self.db
+            .snapshot(|tx| schema::word_find(tx, sha))
+            .ok()
+            .flatten()
+            .map(|(r, _)| serde_json::from_str(&r).unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn push_word(&self, job: WordJob) {
+        let class = if job.prepared {
+            Class::Prep
+        } else {
+            Class::Word
+        };
+        let key = word_key(&job.sha);
+        self.ensure_worker();
+        let _ = self.queue.push(class, key, Work::Word(job));
+    }
+
+    fn run_word(&self, job: WordJob) {
+        let key = word_key(&job.sha);
+        let stored = self.stored_units(&job.sha);
+        let outcome: Result<Vec<EsWordUnit>, (EsRenderState, String)> = (|| {
+            let preferred = self
+                .db
+                .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
+                .unwrap_or_default();
+            let route = self
+                .translator
+                .route(preferred.as_deref())
+                .map_err(|e| (EsRenderState::Waiting, e))?;
+            let mut v = json!({
+                "task": "word",
+                "text": job.sentence,
+                "sentence": job.sentence,
+                "words": job.words,
+            });
+            if let Some(en) = &job.english {
+                v["english"] = json!(en);
+            }
+            merge_route(&mut v, &route);
+            let answer = self
+                .translator
+                .run(&v)
+                .map_err(|e| (EsRenderState::Waiting, e))?;
+            let units: Vec<EsWordUnit> = answer
+                .get("words")
+                .and_then(|w| serde_json::from_value(w.clone()).ok())
+                .unwrap_or_default();
+            if units.is_empty() {
+                return Err((
+                    EsRenderState::Failed,
+                    "The model had nothing to say about these words.".into(),
+                ));
+            }
+            Ok(units)
+        })();
+        match outcome {
+            Ok(units) => {
+                let mut all = stored;
+                for u in units {
+                    if !all.iter().any(|s| s.key.eq_ignore_ascii_case(&u.key)) {
+                        all.push(u);
+                    }
+                }
+                let kept = serde_json::to_string(&all).unwrap_or_default();
+                let _ = self
+                    .db
+                    .write(|tx| schema::word_put(tx, &job.sha, &kept, helm_core::now_ms()));
+                self.unpause(&key);
+            }
+            Err((state, why)) => {
+                self.pause(&key, state, &why, helm_core::now_ms(), PAUSE_MS);
+            }
+        }
+        // The card looks again (it polls while it is open), so the event only names the sentence.
+        self.events.emit(
+            AppEvent::new("spanish")
+                .with("what", "word")
+                .with("sha", job.sha),
+        );
+    }
+
+    /// The marked words of a finished translation get their in-sentence answers prepared, one call
+    /// per sentence, behind everything else in the line: a hover is then instant. A sentence already stored is not asked about again.
+    fn prepare_words(&self, profile: &str, row: &Row, english: Option<&str>, now: i64) {
+        let analysis = match self.analyse_row(profile, row, now) {
+            Ok(a) => a,
+            Err(_) => return,
+        };
+        let words = words_of(&analysis);
+        if words.is_empty() {
+            return;
+        }
+        let mut made = 0;
+        for sentence in split_sentences(&row.spanish) {
+            if made >= MAX_PREPARED_SENTENCES {
+                return;
+            }
+            let tokens: Vec<String> = tokenize(&sentence)
+                .iter()
+                .map(|t| t.text.to_lowercase())
+                .collect();
+            let asked: Vec<String> = words
+                .iter()
+                .filter(|w| tokens.contains(&w.key))
+                .map(|w| w.surface.clone())
+                .collect();
+            if asked.is_empty() {
+                continue;
+            }
+            let sha = plan::sha_of(&sentence);
+            let stored = self.stored_units(&sha);
+            let missing: Vec<String> = asked
+                .into_iter()
+                .filter(|w| !stored.iter().any(|u| u.key.eq_ignore_ascii_case(w)))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            made += 1;
+            self.push_word(WordJob {
+                profile: profile.to_owned(),
+                sha,
+                sentence,
+                english: english.map(str::to_owned),
+                words: missing,
+                prepared: true,
+            });
+        }
+    }
+}
+
+/// The line key of a sentence's word answers.
+pub(crate) fn word_key(sha: &str) -> String {
+    format!("w|{sha}")
+}
+
+/// The longest sentence the card will ask about.
+pub const MAX_SENTENCE_CHARS: usize = 2_000;
+/// The most sentences of one translation get prepared answers.
+const MAX_PREPARED_SENTENCES: usize = 6;
+
+/// Cut a Spanish text into its sentences: a stop mark followed by a space or the end of the text.
+/// Not inside code or a placeholder, not after an abbreviation ("etc.", "Sr."), and not a list
+/// marker ("1." at the start of a line), which are not sentence ends.
+pub fn split_sentences(text: &str) -> Vec<String> {
+    const ABBREV: [&str; 10] = [
+        "etc", "sr", "sra", "dr", "dra", "ej", "ejem", "aprox", "art", "núm",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut start = 0usize;
+    let mut line_start = 0usize;
+    let mut in_code = false;
+    let mut in_ph = false;
+    let mut word = String::new();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            line_start = i + 1;
+            word.clear();
+        }
+        if c == '`' {
+            in_code = !in_code;
+        } else if c == '⟦' {
+            in_ph = true;
+        } else if c == '⟧' {
+            in_ph = false;
+        } else if c.is_alphabetic() {
+            word.push(c);
+            continue;
+        } else if c.is_whitespace() || matches!(c, '-' | '(' | '"' | '—' | ',') {
+            word.clear();
+        }
+        if !matches!(c, '.' | '!' | '?' | '…') || in_code || in_ph {
+            continue;
+        }
+        let end = match chars.get(i + 1) {
+            None => true,
+            Some(n) => n.is_whitespace(),
+        };
+        if !end {
+            continue;
+        }
+        // A list marker ("1." at the start of a line) is not a sentence end.
+        let between: String = chars[line_start.min(i)..i].iter().collect();
+        let bare = between.trim();
+        if !bare.is_empty() && bare.chars().all(|ch| ch.is_ascii_digit()) {
+            continue;
+        }
+        // An abbreviation is not a sentence end either.
+        if ABBREV.contains(&word.to_lowercase().as_str()) {
+            continue;
+        }
+        let piece: String = chars[start..=i].iter().collect();
+        let trimmed = piece.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_owned());
+        }
+        start = i + 1;
+        while start < chars.len() && chars[start].is_whitespace() {
+            start += 1;
+        }
+        line_start = start;
+        word.clear();
+    }
+    let tail: String = chars[start.min(chars.len())..].iter().collect();
+    let tail = tail.trim();
+    if !tail.is_empty() {
+        out.push(tail.to_owned());
+    }
+    out
 }
 
 fn span_answer(r: &SpanRow) -> EsSpanAnswer {

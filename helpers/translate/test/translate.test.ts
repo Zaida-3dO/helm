@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { checkPrompt, renderPrompt, spanPrompt } from "../src/prompt.ts";
-import { parseCheck, parseRender, parseSpan, translate, type TranslateJob } from "../src/translate.ts";
+import { checkPrompt, renderPrompt, spanPrompt, wordPrompt } from "../src/prompt.ts";
+import { parseCheck, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
 
 /** A stand-in claude: answers each run with the next entry of a script (the last one repeats). */
 function fakeClaude(answers: string[]): { command: string; commandArgs: string[]; runs: () => number } {
@@ -163,4 +163,48 @@ test("a job with no local model server is refused, and nothing is started", asyn
     assert.ok("error" in r, JSON.stringify(over));
   }
   assert.equal(f.runs(), 0);
+});
+
+test("the word answer keeps the entries asked about, with a unit that carries the word", () => {
+  const good = JSON.stringify({
+    words: [
+      { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." },
+      { key: "viento", unit: "hace viento", meaning: "it is windy", other: [], en: "It ⟦is windy⟧ in autumn." },
+    ],
+  });
+  const got = parseWord(good, ["olvidado", "viento"]);
+  assert.equal(got?.words.length, 2);
+  assert.deepEqual(got?.words[0], { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." });
+  // A word it did not answer simply has no line; an answer left with nothing is no answer.
+  assert.equal(parseWord(good, ["llave"]), null);
+  const wrong = JSON.stringify({ words: [{ key: "viento", unit: "hace", meaning: "it makes", other: [], en: null }] });
+  assert.equal(parseWord(wrong, ["viento"]), null, "a unit that does not carry the word is no answer");
+  // Chatter around the JSON, a repeated word, an unasked word and a meaning equal to another.
+  const messy = `<think>hmm</think>\n` + JSON.stringify({
+    words: [
+      { key: "Olvidado", unit: "se me ha olvidado", meaning: "I forgot", other: ["I forgot", "it slipped"], en: "" },
+      { key: "casa", unit: "casa", meaning: "house", other: [], en: "the ⟦house⟧" },
+    ],
+  });
+  const kept = parseWord(messy, ["olvidado"]);
+  assert.deepEqual(kept?.words.map((w) => w.key), ["Olvidado"]);
+  assert.deepEqual(kept?.words[0].other, ["it slipped"], "the repeated meaning goes, and so does a word not asked about");
+  assert.equal(kept?.words[0].en, null, "an empty English is no English");
+  // Bad JSON and nothing useful are no answers.
+  assert.equal(parseWord("{words:", ["casa"]), null);
+  assert.equal(parseWord("I think it means house", ["casa"]), null);
+  assert.equal(parseWord('{"words": "not a list"}', ["casa"]), null);
+  // The unit check reads the words, not the letters: "casa" is not carried by "casas".
+  assert.equal(unitCarries("las casas blancas", "casa"), false);
+  assert.equal(unitCarries("HACE … viento", "viento"), true);
+});
+
+test("the word prompt says the unit must carry the word and gives examples", () => {
+  const p = wordPrompt("Hace viento en otoño.", "It is windy in autumn.", ["viento"], false);
+  assert.match(p, /must contain the word asked about/);
+  assert.match(p, /hace … viento/);
+  assert.match(p, /<sentence>\nHace viento en otoño\.\n<\/sentence>/);
+  assert.match(p, /<english_original>\nIt is windy in autumn\.\n<\/english_original>/);
+  assert.match(wordPrompt("x.", null, ["x"], true), /only the JSON/);
+  assert.equal(wordPrompt("x.", null, ["x"], false).includes("<english_original>"), false);
 });

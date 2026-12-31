@@ -119,6 +119,41 @@ export function checkPrompt(text: string, strict: boolean): string {
   return parts.join("\n\n");
 }
 
+/** The "word" call: what a word or phrase means in this one sentence, and the words that go with it.
+ * The unit must contain the word asked about, so the prompt says it and gives examples; an answer
+ * whose unit leaves the word out is thrown away by the parser (a wrong hint is worse than none). */
+export function wordPrompt(sentence: string, english: string | null, words: string[], strict: boolean): string {
+  const ask = words
+    .map((w) => `- ${w}`)
+    .join("\n");
+  const parts = [
+    "You explain Spanish words to one learner, in the sentence they appear in. You do not answer the message and you add nothing.",
+    `<sentence>\n${sentence}\n</sentence>`,
+    english ? `<english_original>\n${english}\n</english_original>` : "",
+    `For each word below, working out the whole sentence first (the English original is what the message said before it was put into Spanish, when there is one):`,
+    ask,
+    [
+      `- unit: the words of the sentence that belong together with it and carry its meaning here. It must contain the word asked about, as written in the sentence. A verb with its pronouns and its little words is one unit ("se me ha olvidado", "tengo que darme cuenta"); an expression split by other words is one unit with an ellipsis where the gap is ("hace … viento"); a single word that stands alone is itself.`,
+      `- meaning: what the unit means in this sentence, in English, a few words. Read the sentence, not the word on its own: "hace viento" is "it is windy", not "it makes wind".`,
+      "- other: up to three other meanings the unit can have in a different sentence, never repeating meaning. Fewer or none is fine.",
+      "- en: the whole sentence in English, with the part standing for the unit wrapped in ⟦ and ⟧, but only when you can point at it reliably; without the marks when you cannot.",
+    ].join("\n"),
+    [
+      "Examples of the answer (the units shown are the ones a learner would see):",
+      `sentence "Se me ha olvidado la llave." for "olvidado" -> unit "se me ha olvidado", meaning "I forgot (it slipped my mind)", en "⟦I forgot⟧ the key."`,
+      `sentence "Hace viento en otoño." for "viento" -> unit "hace … viento" or "hace viento", meaning "it is windy", en "It ⟦is windy⟧ in autumn."`,
+      `sentence "Tengo que darme cuenta." for "darme" -> unit "tengo que darme cuenta", meaning "I have to realize", en "I ⟦have to realize⟧ it."`,
+    ].join("\n"),
+    [
+      "Answer only JSON, no other text:",
+      '{"words":[{"key": the word asked about as written above, "unit": ..., "meaning": ..., "other": [...], "en": ...}]}',
+      "One entry for each word asked about; never a word that was not asked about.",
+    ].join("\n"),
+  ];
+  if (strict) parts.push("Answer only the JSON asked for: nothing before it, nothing after it.");
+  return parts.filter(Boolean).join("\n\n");
+}
+
 /** The "span" call: a selection translated on its own. */
 export function spanPrompt(text: string, to: "en" | "es", band: string, strict: boolean): string {
   const target = to === "en" ? "English" : `simple Spanish at level ${band}`;

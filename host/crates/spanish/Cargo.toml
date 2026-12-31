@@ -20,6 +20,9 @@ sha2.workspace = true
 log.workspace = true
 tokio.workspace = true
 flate2 = "1"
+# The word card hears itself: the local voice service on this computer (see render/speech.rs).
+ureq = { version = "3", default-features = false }
+base64 = "0.22"
 ts-rs = { version = "10.1", features = ["serde-json-impl", "no-serde-warnings"] }
 
 [dev-dependencies]

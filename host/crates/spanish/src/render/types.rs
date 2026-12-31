@@ -155,6 +155,33 @@ pub struct EsRenderAnswer {
     pub renderings: Vec<EsRendering>,
 }
 
+/// What one word of a sentence means in it, and the words that go with it: the word card's
+/// in-sentence answer. `en` is the whole sentence in English, with the part standing for the unit
+/// wrapped in ⟦ and ⟧ when the answer can point at it reliably.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsWordUnit {
+    /// The word asked about, as written in the sentence.
+    pub key: String,
+    /// The words of the sentence that carry this one's meaning, as written, with "…" where a gap is.
+    pub unit: String,
+    /// What the unit means in this sentence.
+    pub meaning: String,
+    /// Other meanings the unit can have elsewhere, never repeating `meaning`.
+    pub other: Vec<String>,
+    pub en: Option<String>,
+}
+
+/// The word card's answer for one sentence: ready entries, or why there are none yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsWordMeaning {
+    pub sha: String,
+    pub state: EsRenderState,
+    pub reason: Option<String>,
+    pub units: Vec<EsWordUnit>,
+}
+
 /// A selection translated on its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +197,9 @@ pub struct EsSpanAnswer {
 pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     EsRenderAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
     EsSpanAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
+    // Nothing else references these, so their files are written by name.
+    EsWordMeaning::export_all_to(dir).map_err(|e| e.to_string())?;
+    crate::render::speech::EsSpeechState::export_all_to(dir).map_err(|e| e.to_string())?;
     Ok([
         EsCheck::ident(),
         EsFix::ident(),
@@ -179,6 +209,9 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         EsRendering::ident(),
         EsSpanAnswer::ident(),
         EsWord::ident(),
+        EsWordMeaning::ident(),
+        EsWordUnit::ident(),
+        crate::render::speech::EsSpeechState::ident(),
     ]
     .into_iter()
     .map(|n| format!("{n}.ts"))

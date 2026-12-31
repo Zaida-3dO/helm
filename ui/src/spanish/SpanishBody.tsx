@@ -1,7 +1,8 @@
 // A message body that can be read in Spanish. The transcript hands it the English it would draw
 // anyway; while the layer is off, or the Spanish is not there yet, the English is returned as it is
 // (a pending one gets a small wheel in its corner). Display only: the row, its copy and what the
-// agent receives are never touched.
+// agent receives are never touched. A marked word opens the word card on hover or focus; a click
+// pins it; the selection opens the same card by itself (see select-card.ts).
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
@@ -12,8 +13,8 @@ import type { LinkTarget } from '../markdown/index.ts';
 import { useShell } from '../shell/context.ts';
 import { WheelMark } from '../ui/status/WheelMark.tsx';
 import { decorate } from './decorate.ts';
-import { Gloss, type GlossAt } from './Gloss.tsx';
-import { fixLines, noteFor, showsSpanish, wordLines } from './model.ts';
+import { noteFor, showsSpanish, splitSentences } from './model.ts';
+import { closeCard, openCard } from './WordCard.tsx';
 import { spanishStoreFor, type SpanishStore } from './store.ts';
 import { observeRow } from './views.ts';
 import './spanish.css';
@@ -21,6 +22,8 @@ import './spanish.css';
 /** How long the pointer rests on a word before its card shows, and on his own bubble before the original does. */
 export const WORD_DWELL_MS = 350;
 export const OWN_DWELL_MS = 600;
+/** The pointer may cross to the card without closing it: this long is enough to get there. */
+const GRACE_MS = 250;
 
 export interface SpanishBodyProps {
   row: MessageRow;
@@ -77,16 +80,29 @@ export function SpanishBody(p: SpanishBodyProps) {
 function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLink }: SpanishBodyProps & { store: SpanishStore; r: EsRendering }) {
   const root = useRef<HTMLDivElement>(null);
   const timer = useRef<number | null>(null);
-  const [card, setCard] = useState<GlossAt | null>(null);
+  const grace = useRef<number | null>(null);
+  const [pinned, setPinned] = useState(false);
   const [wrote, setWrote] = useState(false);
   const { words, fixes } = r;
-  const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes), [words, fixes]);
+  const card = useSyncExternalStore(store.subscribe, () => store.cardStateKey());
+  const cardState = store.cardState();
+  void card;
+  const unitKeys = useMemo(() => {
+    if (!cardState || !cardState.sentence) return new Set<string>();
+    const unit = store.unitFor(cardState.sentence, cardState.head);
+    return new Set(unit ? [...unit.matchAll(/[\p{L}\p{M}ñ]+/gu)].map((m) => m[0].toLowerCase()) : []);
+  }, [store, cardState, card]);
+  const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes, unitKeys), [words, fixes, unitKeys]);
 
   // A view that counts: on screen in Spanish.
   useEffect(() => (root.current ? observeRow(root.current, store.views, row.chatId, row.id) : undefined), [store, row.chatId, row.id]);
+  useEffect(() => {
+    store.noteEnglish(row.id, kind === 'own' ? original ?? row.text : row.text);
+  }, [store, row.id, kind, original, row.text]);
   useEffect(
     () => () => {
       if (timer.current !== null) window.clearTimeout(timer.current);
+      if (grace.current !== null) window.clearTimeout(grace.current);
     },
     [],
   );
@@ -95,17 +111,51 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
   };
-  const show = (el: HTMLElement) => {
+  const hold = () => {
+    if (grace.current !== null) window.clearTimeout(grace.current);
+    grace.current = null;
+  };
+  const close = () => {
+    hold();
+    setPinned(false);
+    closeCard();
+  };
+  const scheduleClose = () => {
+    if (pinned) return;
+    hold();
+    grace.current = window.setTimeout(() => {
+      grace.current = null;
+      closeCard();
+    }, GRACE_MS);
+  };
+  const open = (el: HTMLElement) => {
+    hold();
     const box = el.getBoundingClientRect();
-    const rect = { left: box.left, bottom: box.bottom };
     if (el.classList.contains('es-fix')) {
-      setCard({ rect, kind: 'fix', lines: fixLines({ written: el.dataset.written ?? '', fixed: el.dataset.fixed ?? '' }) });
+      store.noteCard(el.dataset.written ?? '', null);
+      openCard(store, {
+        kind: 'fix',
+        head: el.dataset.written ?? '',
+        rect: { left: box.left, bottom: box.bottom },
+        keep: hold,
+      });
       return;
     }
     const w = words.find((x) => x.key === el.dataset.key);
     const lemma = w?.lemma ?? el.dataset.lemma ?? '';
     if (lemma) store.views.hover(row.chatId, row.id, lemma);
-    setCard({ rect, kind: 'word', lines: w ? wordLines(w) : wordLines({ gloss: null }) });
+    const head = w?.surface ?? el.textContent ?? '';
+    const at = splitSentences(r.spanish ?? '').find((s) => s.text.includes(head)) ?? splitSentences(r.spanish ?? '')[0];
+    store.noteCard(head, at?.text ?? null);
+    openCard(store, {
+      kind: 'word',
+      head,
+      rect: { left: box.left, bottom: box.bottom },
+      sentence: at?.text ?? r.spanish ?? null,
+      english: store.englishFor(row.id) ?? null,
+      gloss: w?.gloss ?? el.dataset.gloss ?? null,
+      keep: hold,
+    });
   };
   const markOf = (e: { target: EventTarget | null }): HTMLElement | null => {
     const el = (e.target as Element | null)?.closest?.('.es-w, .es-fix') as HTMLElement | null;
@@ -114,13 +164,29 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
   const over = (e: MouseEvent<HTMLElement>) => {
     const el = markOf(e);
     if (!el) return;
+    // Both timers: leaving the last word set a grace close that would otherwise shut the card
+    // this word is about to open.
     clear();
-    timer.current = window.setTimeout(() => show(el), WORD_DWELL_MS);
+    hold();
+    const cur = store.cardState();
+    if (cur && !pinned) {
+      // Moving between words while the card is open swaps it at once: no flicker. The same word
+      // again — a nudge of the pointer, a re-decoration under it — leaves the card be: reopening
+      // it would unmount and remount the portal for a frame.
+      if (cur.head === (el.textContent ?? '') && !el.classList.contains('es-fix')) return;
+      open(el);
+      return;
+    }
+    timer.current = window.setTimeout(() => open(el), WORD_DWELL_MS);
   };
   const out = (e: MouseEvent<HTMLElement>) => {
     if (!markOf(e)) return;
     clear();
-    setCard(null);
+    scheduleClose();
+  };
+  const click = (e: MouseEvent<HTMLElement>) => {
+    if (!markOf(e)) return;
+    setPinned(true);
   };
 
   const own = kind === 'own' && original !== undefined;
@@ -145,12 +211,13 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         data-mode={r.mode ?? ''}
         onMouseOver={over}
         onMouseOut={out}
+        onClick={click}
         onFocus={(e) => {
           const el = markOf(e);
-          if (el) show(el);
+          if (el) open(el);
         }}
         onBlur={(e) => {
-          if (markOf(e)) setCard(null);
+          if (markOf(e)) close();
         }}
         onMouseEnter={enter}
         onMouseLeave={leave}
@@ -168,7 +235,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
           </div>
         )}
       </div>
-      {card && <Gloss at={card} />}
     </>
   );
 }
+

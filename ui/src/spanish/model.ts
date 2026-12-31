@@ -119,3 +119,111 @@ export function fixLines(f: EsFix): string[] {
 export function wordForKey(words: readonly EsWord[], key: string): EsWord | undefined {
   return words.find((w) => w.key === key);
 }
+
+// ---- The word card ----
+
+/** A sentence of a text, with where it sits in it: the card needs the sentence a selection is in. */
+export interface SentenceSpan {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const ABBREV = new Set(['etc', 'sr', 'sra', 'dr', 'dra', 'ej', 'ejem', 'aprox', 'art', 'núm']);
+
+/** Cut a text into its sentences: a stop mark followed by a space or the end. Not inside code or a
+ * placeholder, not after an abbreviation, and not a list marker ("1." at the start of a line). The
+ * same rules as the host's splitter, so a prepared answer and a hover agree on the sentence. */
+export function splitSentences(text: string): SentenceSpan[] {
+  const out: SentenceSpan[] = [];
+  let start = 0;
+  let lineStart = 0;
+  let inCode = false;
+  let inPh = false;
+  let word = '';
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i] ?? '';
+    if (c === '\n') {
+      lineStart = i + 1;
+      word = '';
+    }
+    if (c === '`') inCode = !inCode;
+    else if (c === '⟦') inPh = true;
+    else if (c === '⟧') inPh = false;
+    else if (/[\p{L}\p{M}]/u.test(c)) {
+      word += c;
+      continue;
+    } else if (/[\s\-—("',]/u.test(c)) word = '';
+    if (!'.!?…'.includes(c) || inCode || inPh) continue;
+    const next = chars[i + 1];
+    if (next !== undefined && !/\s/.test(next)) continue;
+    const between = chars.slice(lineStart, i).join('').trim();
+    if (between && /^[0-9]+$/.test(between)) continue;
+    if (ABBREV.has(word.toLowerCase())) continue;
+    const piece = chars.slice(start, i + 1).join('').trim();
+    if (piece) out.push({ text: piece, start, end: i + 1 });
+    start = i + 1;
+    while (start < chars.length && /\s/.test(chars[start] ?? '')) start += 1;
+    lineStart = start;
+    word = '';
+  }
+  const tail = chars.slice(start).join('').trim();
+  if (tail) out.push({ text: tail, start, end: chars.length });
+  return out;
+}
+
+/** Extend a selection to whole words: a word even partly covered counts. */
+export function snapOffsets(text: string, start: number, end: number): [number, number] {
+  const is = (i: number) => i >= 0 && i < text.length && /[\p{L}\p{M}ñ]/u.test(text[i] ?? '');
+  let s = start;
+  while (s > 0 && is(s - 1)) s -= 1;
+  let e = end;
+  while (e < text.length && is(e)) e += 1;
+  return [s, e];
+}
+
+/** The sentence a selection sits in. */
+export function sentenceAt(spans: SentenceSpan[], start: number, end: number): SentenceSpan | undefined {
+  return spans.find((s) => s.start <= start && end <= s.end);
+}
+
+/** The words of a unit ("hace … viento"), the ellipsis marking where a gap is. */
+export function unitParts(unit: string): string[] {
+  return unit
+    .split(/[^\p{L}\p{M}ñ']+/u)
+    .map((w) => w.trim())
+    .filter(Boolean);
+}
+
+/** The English of a sentence with the part standing for the unit, when the answer pointed at it. */
+export function enParts(en: string): { before: string; marked: string; after: string } | null {
+  const open = en.indexOf('⟦');
+  const close = en.indexOf('⟧', open + 1);
+  if (open < 0 || close < 0) return null;
+  return { before: en.slice(0, open), marked: en.slice(open + 1, close), after: en.slice(close + 1) };
+}
+
+/** The quiet line under the heading: what the form is and what part of speech it is. */
+export function formLine(info: { lemma: string; pos: string; gender: string; formDesc: string } | undefined, surface: string): string {
+  if (!info) return '';
+  const parts: string[] = [];
+  if (info.formDesc && info.lemma.toLowerCase() !== surface.toLowerCase()) parts.push(info.formDesc);
+  if (info.pos) parts.push(info.pos);
+  if (info.pos === 'noun' && info.gender) parts.push(info.gender);
+  return parts.join(' · ');
+}
+
+/** The other possible translations: the model's own, then the dictionary's, never repeating the
+ * meaning in this sentence, at most three. */
+export function otherMeanings(meaning: string, modelOther: string[], senses: string[]): string[] {
+  const out: string[] = [];
+  const same = (s: string) => s.trim().toLowerCase() === meaning.trim().toLowerCase();
+  for (const s of [...modelOther, ...senses]) {
+    const t = s.trim();
+    if (!t || same(t) || out.some((o) => o.toLowerCase() === t.toLowerCase())) continue;
+    out.push(t);
+    if (out.length >= 3) break;
+  }
+  return out;
+}

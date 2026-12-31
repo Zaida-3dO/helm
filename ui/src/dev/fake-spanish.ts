@@ -31,6 +31,27 @@ const WORDS: Record<string, Omit<EsWord, 'surface' | 'key'>> = {
 
 const word = (surface: string): EsWord => ({ surface, key: surface.toLowerCase(), ...WORDS[surface.toLowerCase()]! });
 
+// What the word card finds for a few words: the bundled table's entries, the units and meanings a
+// hover would get, so `npx vite` shows the card without a model. "viento" stays pending, to show
+// the waiting state.
+const INFO: Record<string, { lemma: string; rank: number; pos: string; gender: string; senses: string[]; formDesc: string }> = {
+  ordenador: { lemma: 'ordenador', rank: 90, pos: 'noun', gender: 'masculine', senses: ['computer'], formDesc: '' },
+  casa: { lemma: 'casa', rank: 84, pos: 'noun', gender: 'feminine', senses: ['house', 'home'], formDesc: '' },
+  casas: { lemma: 'casa', rank: 84, pos: 'noun', gender: 'feminine', senses: ['house', 'home'], formDesc: 'plural' },
+  hemos: { lemma: 'haber', rank: 12, pos: 'verb', gender: '', senses: ['to have (auxiliary)'], formDesc: 'we, present' },
+  viento: { lemma: 'viento', rank: 300, pos: 'noun', gender: 'masculine', senses: ['wind'], formDesc: '' },
+  olvidado: { lemma: 'olvidar', rank: 277, pos: 'verb', gender: '', senses: ['to forget'], formDesc: 'past participle' },
+};
+const UNITS: Record<string, string> = { olvidado: 'se me ha olvidado', ordenador: 'el ordenador del coche' };
+const MEANINGS: Record<string, string> = {
+  olvidado: 'I forgot (it slipped my mind)',
+  ordenador: 'the computer',
+  hemos: 'we have',
+  viento: 'it is windy',
+};
+const OTHERS: Record<string, string[]> = { olvidado: ['it slipped my mind', 'was forgotten'], ordenador: ['the computer', 'the laptop'] };
+const ENS: Record<string, string | null> = { olvidado: '⟦I forgot⟧ the computer key.', ordenador: 'The ⟦computer car⟧ is very big.' };
+
 export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const search = typeof location !== 'undefined' ? location.search : '';
   const on = /[?&](seed|spanish)=/.test(search);
@@ -69,7 +90,9 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
 
   const ready = (row: MessageRow): EsRendering => {
     const own = row.role === 'user';
-    const spanish = own ? `Pregunta de ejemplo ${row.id}.` : `Respuesta de ejemplo ${row.id}: el ordenador del coche es muy grande.`;
+    const spanish = own
+      ? `Yo quiero pregunta de ejemplo ${row.id}.`
+      : `Respuesta de ejemplo ${row.id}: se me ha olvidado el ordenador del coche. Hace viento y hemos visto casas grandes.`;
     return {
       messageId: row.id,
       state: 'ready',
@@ -77,8 +100,8 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       askable: false,
       mode: own ? 'own' : 'full',
       spanish,
-      words: own ? [] : [word('Respuesta'), word('ordenador'), word('coche'), word('grande')],
-      fixes: [],
+      words: own ? [] : [word('olvidado'), word('ordenador'), word('coche'), word('viento'), word('hemos'), word('casas'), word('grandes')],
+      fixes: own ? [{ written: 'quiro', fixed: 'quiero' }] : [],
       version: 1,
       band: 'A1',
       check: { known: 0.93, new: 1, attempts: 1, passed: true },
@@ -158,6 +181,34 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       }
       case 'es_span_get':
         return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.' };
+      case 'es_word_info': {
+        const rows = (a.words as string[])
+          .map((w) => {
+            const row = INFO[w.toLowerCase()];
+            return row ? { word: w, ...row } : null;
+          })
+          .filter((r) => r !== null);
+        return { rows };
+      }
+      case 'es_word': {
+        const words = (a.words as string[]) ?? [];
+        // "viento" stays pending, to show the card's waiting state.
+        if (words.some((w) => w.toLowerCase() === 'viento')) return { sha: 'viento', state: 'pending', reason: null, units: [] };
+        return {
+          sha: String(a.sentence),
+          state: 'ready',
+          reason: null,
+          units: words.map((w) => ({
+            key: w,
+            unit: UNITS[w.toLowerCase()] ?? w,
+            meaning: MEANINGS[w.toLowerCase()] ?? `meaning of ${w}`,
+            other: OTHERS[w.toLowerCase()] ?? [],
+            en: ENS[w.toLowerCase()] ?? null,
+          })),
+        };
+      }
+      case 'es_speech_state':
+        return { available: true, voice: 'es_ES-davefx-medium' };
       default:
         return undefined;
     }

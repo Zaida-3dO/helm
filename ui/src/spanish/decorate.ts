@@ -10,6 +10,8 @@ export interface Segment {
   word?: EsWord;
   /** Set when the piece is a word of the reader's own Spanish that was put right. */
   fix?: EsFix;
+  /** Set when the piece is one of the open card's unit words: lightly marked, and it opens nothing. */
+  unit?: true;
 }
 
 /**
@@ -33,8 +35,14 @@ export function fold(word: string): string {
 
 const WORD = /\p{L}[\p{L}\p{M}]*/gu;
 
-/** Cuts `text` into pieces; a word that matches a rendering word or a fix becomes its own piece. */
-export function splitWords(text: string, words: readonly EsWord[], fixes: readonly EsFix[] = []): Segment[] {
+/** Cuts `text` into pieces; a word that matches a rendering word, a fix, or the open card's unit
+ * becomes its own piece. */
+export function splitWords(
+  text: string,
+  words: readonly EsWord[],
+  fixes: readonly EsFix[] = [],
+  units: ReadonlySet<string> = new Set(),
+): Segment[] {
   const byKey = new Map<string, EsWord>();
   for (const w of words) byKey.set(wordKey(w.key || w.surface), w);
   const fixKey = new Map<string, EsFix>();
@@ -48,7 +56,15 @@ export function splitWords(text: string, words: readonly EsWord[], fixes: readon
     const key = wordKey(m[0]);
     const fix = fixKey.get(key);
     const word = byKey.get(key);
-    if (!fix && !word) continue;
+    if (!fix && !word) {
+      if (units.has(key)) {
+        const at = m.index ?? 0;
+        plain(at);
+        out.push({ text: m[0], unit: true });
+        last = at + m[0].length;
+      }
+      continue;
+    }
     const at = m.index ?? 0;
     plain(at);
     out.push({ text: m[0], ...(fix ? { fix } : { word }) });
@@ -63,7 +79,7 @@ const SKIP =
   'code, pre, a, kbd, samp, script, style, button, math, .es-w, .es-fix, .md-code-tools, .md-math, .md-mermaid, .md-diagram, .md-embed';
 
 function unwrap(root: HTMLElement): void {
-  const marks = root.querySelectorAll('.es-w, .es-fix');
+  const marks = root.querySelectorAll('.es-w, .es-fix, .es-unit');
   if (marks.length === 0) return;
   marks.forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? '')));
   root.normalize();
@@ -83,17 +99,25 @@ function textNodes(root: HTMLElement): Text[] {
  * correction (`es-fix`, wavy underline). Runs again on text it already marked: the old marks are
  * taken off first, so new strengths replace old ones. Returns how many words were marked.
  */
-export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: readonly EsFix[] = []): number {
+export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: readonly EsFix[] = [], units: ReadonlySet<string> = new Set()): number {
   unwrap(root);
-  if (words.length === 0 && fixes.length === 0) return 0;
+  if (words.length === 0 && fixes.length === 0 && units.size === 0) return 0;
   let count = 0;
   for (const node of textNodes(root)) {
-    const parts = splitWords(node.data, words, fixes);
-    if (!parts.some((p) => p.word || p.fix)) continue;
+    const parts = splitWords(node.data, words, fixes, units);
+    if (!parts.some((p) => p.word || p.fix || p.unit)) continue;
     const frag = document.createDocumentFragment();
     for (const p of parts) {
-      if (!p.word && !p.fix) {
+      if (!p.word && !p.fix && !p.unit) {
         frag.append(document.createTextNode(p.text));
+        continue;
+      }
+      if (p.unit) {
+        const span = document.createElement('span');
+        span.className = 'es-unit';
+        span.setAttribute('data-testid', 'es-unit');
+        span.textContent = p.text;
+        frag.append(span);
         continue;
       }
       count += 1;

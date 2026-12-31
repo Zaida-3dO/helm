@@ -130,3 +130,108 @@
 .es-span-reason {
   font-size: 12px;
 }
+
+/* The word card: the heading (the unit, not just the word), the meaning that fits this sentence
+   with its place reserved, the other meanings quieter, then the sentence with the unit marked.
+   Shared tokens only. */
+.es-card {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.es-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.es-card-word {
+  font-size: 17px;
+  font-weight: 600;
+}
+.es-card-say {
+  display: inline-flex;
+  gap: 2px;
+  flex: none;
+}
+.es-card-btn {
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.es-card-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.es-card-form {
+  font-size: 11px;
+  margin-top: 2px;
+}
+.es-card-meaning {
+  margin-top: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.es-card-busy {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--secondary);
+}
+.es-card-other {
+  margin: 6px 0 0;
+  padding: 0 0 0 16px;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.es-card-other li {
+  margin-top: 2px;
+}
+.es-card-sentence {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.es-card-en {
+  font-size: 12px;
+  margin-top: 2px;
+}
+.es-card-unit,
+.es-card-unit-en {
+  background: var(--accent-bg);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.es-card-error {
+  font-size: 12px;
+  margin-top: 6px;
+}
+/* The light mark over a snapped selection while the card is open: the browser's own selection is
+   left alone, so copying still copies what was selected. */
+.es-card-mark-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: calc(var(--z-tooltip) - 1);
+}
+.es-card-mark {
+  position: absolute;
+  background: var(--accent-bg);
+  border-radius: 3px;
+}
+/* A word of the open card's unit, marked lightly in the text; it opens nothing by itself. */
+.es-unit {
+  background: var(--accent-bg);
+  border-radius: 3px;
+}

@@ -11,6 +11,7 @@
 //! | [`translator`] | the seam to the translate helper, and how a job finds its local model |
 //! | `service` | the renderer: answers asks from the cache, runs the jobs, scores what the reader wrote |
 //! | [`phone`] | the hooks the relay line calls for the phone, and what it carries back |
+//! | `speech` | the word card's speaker: the voice service on this computer, and nothing else |
 //!
 //! Nothing here changes a chat row, a session log or an agent's context: a rendering lives only in
 //! the tables of [`schema`], and the translator is only ever a local model server.
@@ -23,6 +24,7 @@ pub mod protect;
 pub mod queue;
 pub mod schema;
 mod service;
+mod speech;
 pub mod translator;
 pub mod types;
 
