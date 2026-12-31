@@ -1378,9 +1378,11 @@ impl GateLoop {
             if ch.policy.asked_only {
                 drop_unasked(env, ch, now);
             }
+            let seen = env.sink.seen.at(&ch.profile_id);
             let quiet = Quiet {
                 until: tg_quiet::until(&ch.policy, now),
-                there: tg_quiet::present(env.sink.seen.at(&ch.profile_id), now),
+                seen,
+                there: tg_quiet::present(seen, now),
             };
             if env.line.state() == LineState::Online {
                 fallback(env, ch, now, scale, &quiet);
@@ -1396,6 +1398,8 @@ impl GateLoop {
 struct Quiet {
     /// When they end; `None` outside them.
     until: Option<i64>,
+    /// When they last wrote on Telegram.
+    seen: Option<i64>,
     /// Whether the person is on Telegram now.
     there: bool,
 }
@@ -1492,10 +1496,14 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>, quiet: &Q
         }
     };
     let due = |r: &&Row| {
-        // In the quiet hours whatever they do not hold keeps its usual wait.
-        let since = match r.wanted() || quiet.until.is_some() {
-            true => r.created_at,
-            false => tg_quiet::waiting_since(&ch.policy, r.created_at),
+        // What the quiet hours never hold keeps its usual wait. A question they held may go once
+        // the person is there: its wait starts then, so their chat can word it first.
+        let since = if !tg_quiet::holds(r, false) {
+            r.created_at
+        } else if quiet.until.is_some() {
+            r.created_at.max(quiet.seen.unwrap_or(r.created_at))
+        } else {
+            tg_quiet::waiting_since(&ch.policy, r.created_at)
         };
         !quiet.holds(r) && falls_back(r, since, now, scale)
     };

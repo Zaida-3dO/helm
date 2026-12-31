@@ -3228,6 +3228,13 @@ async fn the_quiet_hours_hold_what_nobody_asked_for_and_the_morning_tells_it_onc
         now - 40_000,
     );
     let question = row(Kind::Ask, "Ship it?", None, now - 40_000);
+    // As Helm makes one: it says a chat needs them, which is no request of theirs.
+    let approval = row(
+        Kind::Approval,
+        "Run it?",
+        Some("a chat of theirs needs their approval"),
+        now - 40_000,
+    );
     // Made just before they began, with its wait running out inside them.
     let late = row(Kind::Message, "Late news.", None, now - 3_720_000);
     look(now);
@@ -3237,7 +3244,7 @@ async fn the_quiet_hours_hold_what_nobody_asked_for_and_the_morning_tells_it_onc
     let first = batches()[0].4.clone();
     assert!(first.contains("It is quiet until"), "{first}");
     assert!(
-        first.contains(&news) && !first.contains(&question),
+        first.contains(&news) && !first.contains(&question) && !first.contains(&approval),
         "news is offered, a question that may not go is not: {first}"
     );
 
@@ -3286,6 +3293,32 @@ async fn the_quiet_hours_hold_what_nobody_asked_for_and_the_morning_tells_it_onc
     look(now + 600_000);
     assert_eq!(on_phone().await, [""; 0]);
     assert_eq!(state(&more), State::Pending);
+
+    // They write in the night: what waits to be answered is offered, not sent as it came.
+    until_deliveries_settled(&e, &tag.chat_id).await;
+    e.db.write(|tx| {
+        tx.execute("UPDATE submissions SET state = 'complete'", [])?;
+        tx.execute("UPDATE chats SET status = 'idle'", [])
+    })
+    .unwrap();
+    // An older one heads this batch: a batch is known by its first row, and the morning's is new.
+    row(Kind::Ask, "Red or blue?", None, now - 41_000);
+    sink.seen.note(&pid, now + 610_000);
+    look(now + 611_000);
+    assert_eq!(on_phone().await, [""; 0]);
+    let offered = batches().last().unwrap().4.clone();
+    assert!(
+        offered.contains(&question) && offered.contains(&approval),
+        "{offered}"
+    );
+    // As if that had not happened, for the morning.
+    e.db.write(|tx| {
+        tx.execute(
+            "UPDATE tg_gate_rows SET delivered_at = NULL WHERE id IN (?1, ?2)",
+            [&question, &approval],
+        )
+    })
+    .unwrap();
 
     // They end: the held item comes back as a digest, whose one send closes what it carries.
     let end = crate::tg_quiet::until(&saved(), now).unwrap();

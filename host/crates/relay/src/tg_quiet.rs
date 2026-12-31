@@ -84,10 +84,12 @@ pub(crate) fn present(seen: Option<i64>, now: i64) -> bool {
     seen.is_some_and(|at| now - at <= PRESENT_MS)
 }
 
-/// Whether the quiet hours keep this row back, given whether the person is there.
+/// Whether the quiet hours keep this row back, given whether the person is there. Every approval
+/// carries a request of Helm's own, which is not the person asking to be asked at night.
 pub(crate) fn holds(row: &Row, present: bool) -> bool {
     match row.kind {
-        Kind::Ask | Kind::Approval => row.asked.is_none() && !present,
+        Kind::Ask => row.asked.is_none() && !present,
+        Kind::Approval => !present,
         _ => !row.wanted(),
     }
 }
