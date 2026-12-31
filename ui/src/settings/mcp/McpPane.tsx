@@ -913,12 +913,16 @@ export function McpPane() {
                     <div className="mcp-server-main">
                       <span className="mcp-server-name">{r.name}</span>
                       <span className="mcp-meta">{r.file}</span>
-                      <span className={`mcp-status mcp-status-${r.state === 'approved' ? 'ready' : 'inactive'}`}>
+                      {/* Nothing here is an error: a server waiting for you is waiting, and one
+                          Helm already provides says so plainly, with nothing to approve. */}
+                      <span className="mcp-status">
                         {r.state === 'approved'
                           ? 'Approved'
                           : r.state === 'reserved'
                             ? 'Named like Helm’s own server, so it never loads.'
-                            : 'Held back: it loads once you approve it.'}
+                            : r.state === 'provided'
+                              ? 'Helm already provides this server, so the folder’s copy never loads.'
+                              : 'Waiting for your approval.'}
                       </span>
                     </div>
                     {r.state === 'held' && (

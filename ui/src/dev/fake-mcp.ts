@@ -66,6 +66,8 @@ export function mcpFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const repo: RepoServer[] = [
     { folder: 'C:/work/repo', file: 'C:/work/repo/.mcp.json', name: 'docs', hash: 'a'.repeat(64), state: 'held' },
     { folder: 'C:/work/repo', file: 'C:/work/repo/.mcp.json', name: 'github', hash: 'b'.repeat(64), state: 'approved' },
+    // One Helm already provides: it reads plainly, with nothing to approve.
+    { folder: 'C:/work/repo', file: 'C:/work/repo/.mcp.json', name: 'agent_standup', hash: 'c'.repeat(64), state: 'provided' },
   ];
   const snap = () => ({ revision: revision(), servers: structuredClone(servers) });
   // The Google accounts dialog: the sign-in client (set or not), a few addresses in memory,

@@ -47,6 +47,9 @@ pub enum RepoServerState {
     Held,
     /// Named like Helm's own server: never approvable.
     Reserved,
+    /// A server Helm already provides: the chat gets Helm's own copy, so the folder's never
+    /// loads, and there is nothing to approve — Settings says so plainly instead of holding it.
+    Provided,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -109,13 +112,17 @@ pub fn all_on(db: &helm_core::db::Database) -> bool {
         != Some(Value::Bool(false))
 }
 
-pub fn is_reserved(name: &str) -> bool {
-    let norm: String = name
-        .to_ascii_lowercase()
+/// A name as Helm's own servers are matched by: lower case, letters and digits only, so
+/// `browser-broker` and `browser_broker` are the same name.
+pub fn normalize(name: &str) -> String {
+    name.to_ascii_lowercase()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    norm == "helm" || name.to_ascii_lowercase().starts_with("app_")
+        .collect()
+}
+
+pub fn is_reserved(name: &str) -> bool {
+    normalize(name) == "helm" || name.to_ascii_lowercase().starts_with("app_")
 }
 
 fn closed(file: &Path, reason: &str) -> Scan {
@@ -516,6 +523,18 @@ impl RepoGate {
     /// Scans `folder`, seeds first-seen files, and returns the launch decision. `native_on` is
     /// the user's "Use my Claude Code MCP servers" switch.
     pub fn for_launch(&self, folder: &Path, native_on: bool) -> LaunchGate {
+        self.for_launch_with(folder, native_on, &BTreeSet::new())
+    }
+
+    /// As [`Self::for_launch`], with the normalised names of the servers Helm already provides.
+    /// A folder server under one of them never loads a second copy, is never seeded as approved
+    /// and reads in Settings as provided rather than held: there is nothing to approve.
+    pub fn for_launch_with(
+        &self,
+        folder: &Path,
+        native_on: bool,
+        provided: &BTreeSet<String>,
+    ) -> LaunchGate {
         if !native_on {
             return LaunchGate {
                 native: false,
@@ -556,7 +575,11 @@ impl RepoGate {
                 }
                 let allowed = x.from_agent_file
                     || ((all || enabled.contains(&x.name)) && !disabled.contains(&x.name));
-                if allowed && !is_reserved(&x.name) && !Self::approved(&f, file, &x.name, &x.hash) {
+                if allowed
+                    && !is_reserved(&x.name)
+                    && !provided.contains(&normalize(&x.name))
+                    && !Self::approved(&f, file, &x.name, &x.hash)
+                {
                     f.approvals.push(Approval {
                         target: TARGET.into(),
                         file: file.clone(),
@@ -578,6 +601,8 @@ impl RepoGate {
                 let file = key_of(&x.file);
                 let state = if is_reserved(&x.name) {
                     RepoServerState::Reserved
+                } else if provided.contains(&normalize(&x.name)) {
+                    RepoServerState::Provided
                 } else if Self::approved(&f, &file, &x.name, &x.hash) {
                     RepoServerState::Approved
                 } else {
@@ -637,11 +662,21 @@ impl RepoGate {
             .collect()
     }
 
-    /// Approves one server as it is now. Refused for a reserved name or a changed entry.
+    /// Approves one server as it is now. Refused for a reserved name, a server Helm already
+    /// provides, or a changed entry.
     pub fn approve(&self, file: &str, name: &str, hash: &str) -> Result<(), GateError> {
         if is_reserved(name) {
             return Err(GateError(format!(
                 "{name} is named like Helm's own server, so it can never be approved."
+            )));
+        }
+        if self
+            .seen()
+            .into_iter()
+            .any(|s| s.file == file && s.name == name && s.state == RepoServerState::Provided)
+        {
+            return Err(GateError(format!(
+                "Helm already provides {name}, so there is nothing to approve: the folder's copy never loads."
             )));
         }
         if !is_local_absolute(file) {
@@ -806,6 +841,45 @@ mcpServers:
             g.approve(&s.file, "s", &"0".repeat(64)).is_err(),
             "a stale hash is refused"
         );
+    }
+
+    #[test]
+    fn a_server_helm_already_provides_reads_as_provided_and_never_loads_twice() {
+        let r = repo();
+        let prof = tempfile::tempdir().unwrap();
+        mcp_json(
+            r.path(),
+            json!({"agent_standup": {"command": "a"}, "other": {"command": "b"}}),
+        );
+        let g = RepoGate::new(prof.path(), None);
+        // Helm provides the board server under either spelling.
+        let provided: BTreeSet<String> = ["Agent Standup"].into_iter().map(normalize).collect();
+        let gate = g.for_launch_with(r.path(), true, &provided);
+        assert_eq!(
+            gate.disabled,
+            ["agent_standup", "other"],
+            "the provided one does not load natively, and the other waits for you"
+        );
+        let seen = g.seen();
+        let provided_row = seen.iter().find(|s| s.name == "agent_standup").unwrap();
+        assert_eq!(provided_row.state, RepoServerState::Provided);
+        assert!(
+            g.approve(&provided_row.file, "agent_standup", &provided_row.hash)
+                .is_err(),
+            "a provided server has nothing to approve"
+        );
+        let held_row = seen.iter().find(|s| s.name == "other").unwrap();
+        assert_eq!(held_row.state, RepoServerState::Held);
+        // With no provided set it is an ordinary held server, held and noticed as such.
+        let g2 = RepoGate::new(prof.path(), None);
+        let gate2 = g2.for_launch(r.path(), true);
+        assert!(gate2.notice.is_some(), "the ordinary one is still held");
+        let row2 = g2
+            .seen()
+            .into_iter()
+            .find(|s| s.name == "agent_standup")
+            .unwrap();
+        assert_eq!(row2.state, RepoServerState::Held);
     }
 
     #[test]
