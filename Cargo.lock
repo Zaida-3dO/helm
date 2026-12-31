@@ -1804,6 +1804,7 @@ dependencies = [
  "helm-dictation",
  "helm-gatekeeper",
  "helm-github",
+ "helm-health",
  "helm-hosttools",
  "helm-imagegen",
  "helm-ipc",
@@ -2058,6 +2059,26 @@ version = "3.1.5"
 dependencies = [
  "helm-worktrees",
  "tempfile",
+]
+
+[[package]]
+name = "helm-health"
+version = "3.1.5"
+dependencies = [
+ "chrono",
+ "helm-chats",
+ "helm-core",
+ "helm-hosttools",
+ "helm-ipc",
+ "helm-localmodels",
+ "helm-mcp",
+ "helm-platform",
+ "helm-profiles",
+ "helm-relay",
+ "helm-schedules",
+ "helm-services",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

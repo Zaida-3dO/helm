@@ -12,6 +12,9 @@ pub mod readiness;
 pub mod rows;
 pub mod schedule_model;
 pub mod services_rows;
+pub mod snapshot;
+
+pub use snapshot::{register_host_tools, register_ops, snapshot};
 
 use serde::Serialize;
 

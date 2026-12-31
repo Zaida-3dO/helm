@@ -47,6 +47,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_desktop::register_ops(reg);
     helm_memindex::register_ops(reg);
     helm_services::register_ops(reg);
+    helm_health::register_ops(reg);
     // Settings -> Hub's launcher switch: window-only, no agent tool reaches it.
     helm_launcher::register_ops(reg);
 }
@@ -411,6 +412,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_desktop::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
     helm_projects::startup::register_host_tools(&mut reg);
+    helm_health::register_host_tools(&mut reg);
     // Last: groups, the core list, merged tools, short descriptions and app_help.
     helm_hosttools::surface::apply(&mut reg);
     reg
@@ -892,6 +894,7 @@ mod host_tool_tests {
             "app_memory_index",
             "app_startup_done",
             "app_project_startup",
+            "app_health",
             "app_help",
             // The merged tools come after every tool; the tools above stay callable by their names.
             "app_chat",
@@ -1131,9 +1134,10 @@ mod surface_tests {
             // core, found on demand under library, its eight members aliases.
             // 500 characters more for app_roll_over, listed so that a chat sees it can do it itself.
             // One more listed by name since the two rating tools no longer sit behind one.
-            // One more for app_palettes: never core, read by the phone app.
-            ("default", LaunchKeys::default(), 12_500, 59),
-            ("everything on", everything_on(), 13_500, 71),
+            // One more for app_palettes: never core, read by the phone app. One more for
+            // app_health: never core, read by the phone app.
+            ("default", LaunchKeys::default(), 12_500, 60),
+            ("everything on", everything_on(), 13_500, 72),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

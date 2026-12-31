@@ -205,6 +205,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("usage", &["app_usage_summary"]),
+    ("health", &["app_health"]),
     ("voice", &["app_voice_show", "app_make_room_for_speech"]),
     (
         "gmail",

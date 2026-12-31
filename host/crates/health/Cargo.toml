@@ -8,8 +8,13 @@ publish.workspace = true
 
 [dependencies]
 helm-chats = { path = "../chats" }
+helm-core = { path = "../core" }
+helm-hosttools = { path = "../hosttools" }
+helm-ipc = { path = "../ipc" }
 helm-localmodels = { path = "../localmodels" }
 helm-mcp = { path = "../mcp" }
+helm-platform = { path = "../platform" }
+helm-profiles = { path = "../profiles" }
 helm-relay = { path = "../relay" }
 helm-schedules = { path = "../schedules" }
 helm-services = { path = "../services" }

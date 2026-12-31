@@ -45,6 +45,7 @@ helm-devices = { path = "../crates/devices" }
 helm-updates = { path = "../crates/updates" }
 helm-waits = { path = "../crates/waits" }
 helm-services = { path = "../crates/services" }
+helm-health = { path = "../crates/health" }
 helm-github = { path = "../crates/github" }
 helm-webtools = { path = "../crates/webtools" }
 helm-imagegen = { path = "../crates/imagegen" }

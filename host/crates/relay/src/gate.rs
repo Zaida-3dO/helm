@@ -87,6 +87,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_gmail_trash", Class::Denied(MCP)),
     ("app_google_sign_in", Class::Denied(MCP)),
     ("app_gpu", Class::Denied(LOCAL)),
+    ("app_health", Class::Allowed),
     ("app_help", Class::Denied(LOCAL)),
     ("app_ide_context", Class::Denied(EDITOR)),
     ("app_import_mcp_servers", Class::Denied(MCP)),
@@ -545,6 +546,7 @@ mod tests {
             [
                 "app_answer_waiting",
                 "app_create_chat",
+                "app_health",
                 "app_list_attention",
                 "app_list_chats",
                 "app_list_projects",

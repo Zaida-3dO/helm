@@ -6,6 +6,7 @@
 //! | Op | Class | Does |
 //! |---|---|---|
 //! | `local_services_status` | blocking | the list, and one look at every service in it |
+//! | `local_services_list` | blocking | the list alone, without a look |
 //! | `local_services_save` | maintenance | replace the list |
 //!
 //! The look is one fixed PowerShell script (`probe.ps1`), run only when the page asks.
@@ -166,17 +167,34 @@ fn profile_dir(ctx: &OpCtx) -> Result<PathBuf, ApiError> {
     Ok(ctx.services.need::<Profile>()?.dir.clone())
 }
 
-fn status(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
-    let (list, mut problem) = load(&profile_dir(ctx)?);
+/// The saved list and one look at every service in it, as `local_services_status` answers it: the
+/// services, their looks, and why a read or the look failed. The Health snapshot reads the same
+/// list itself, so this is the one place that looks.
+pub fn status(dir: &Path) -> (Vec<Service>, Vec<Value>, Option<String>) {
+    let (list, mut problem) = load(dir);
     let looks = if list.is_empty() {
-        json!([])
+        Vec::new()
     } else {
-        probe(&list).unwrap_or_else(|why| {
-            problem = Some(why);
-            json!([])
-        })
+        match probe(&list) {
+            Ok(v) => v.as_array().cloned().unwrap_or_default(),
+            Err(why) => {
+                problem = Some(why);
+                Vec::new()
+            }
+        }
     };
+    (list, looks, problem)
+}
+
+fn status_op(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
+    let (list, looks, problem) = status(&profile_dir(ctx)?);
     Ok(json!({"services": list, "looks": looks, "problem": problem}))
+}
+
+/// The list alone, without a look: the Health page's editor seeds from it.
+fn list_op(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
+    let (list, problem) = load(&profile_dir(ctx)?);
+    Ok(json!({"services": list, "problem": problem}))
 }
 
 #[derive(Deserialize)]
@@ -195,7 +213,8 @@ fn save_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 }
 
 pub fn register_ops(reg: &mut OpRegistry) {
-    reg.blocking("local_services_status", helm_ipc::OpClass::Heavy, status)
+    reg.blocking("local_services_status", helm_ipc::OpClass::Heavy, status_op)
+        .blocking("local_services_list", helm_ipc::OpClass::Blocking, list_op)
         .blocking(
             "local_services_save",
             helm_ipc::OpClass::Maintenance,
