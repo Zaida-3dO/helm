@@ -36,6 +36,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_saved::register_ops(reg);
     helm_library::register_ops(reg);
     helm_logins::register_ops(reg);
+    crate::loginimport::register_ops(reg);
     helm_skills::register_ops(reg);
     helm_claudechats::register_ops(reg);
     helm_backup::register_ops(reg);

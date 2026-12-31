@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod leftovers;
+mod loginimport;
 mod pet;
 mod petworld;
 mod pref_rules;
@@ -528,6 +529,13 @@ fn run_app(
             services.insert(Arc::new(Shell(shell.clone())));
             services.insert(Arc::new(platform.clone()));
             registrations::services(&mut services, &events);
+            // The window that reads a shared login, and what one the app closed during left.
+            loginimport::clear_leftovers(&profile.path(""));
+            services.insert(Arc::new(loginimport::ImportWindow {
+                app: handle.clone(),
+                profile: profile.path(""),
+                debug,
+            }));
             // A chat filed away says which of its board items are still open.
             if let Some(board) = services.get::<helm_standup::BoardLink>() {
                 services.insert(Arc::new(helm_chats::seams::OpenItemsSource(Arc::new(
@@ -583,6 +591,7 @@ fn run_app(
                     dispatcher.ctx().events.clone(),
                 );
             }
+            loginimport::start_carrying(&runtime, &dispatcher.ctx().services);
             app.manage(dispatcher);
             pet::start(&handle, &db, profile.path("webview"), debug);
 

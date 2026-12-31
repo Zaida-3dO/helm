@@ -43,7 +43,8 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              at INTEGER NOT NULL,
              outcome TEXT
          );",
-    )
+    )?;
+    crate::import::init(tx)
 }
 
 const COLUMNS: &str = "id, label, site, origins, username, enabled, paused, last_used, removed_at";

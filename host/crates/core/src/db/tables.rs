@@ -262,6 +262,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // Saved website logins: a chat turns one off or removes it only through app_logins.
     ("saved_logins", Tool),
     ("saved_login_uses", Data),
+    // Logins shared as a link, waiting for the user's card: only Helm's own window answers it.
+    ("login_links", Data),
 ];
 
 /// The class of a table, or None when it is unclassified.

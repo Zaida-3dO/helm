@@ -1,5 +1,7 @@
 // Markdown wrapping for the editor's formatting keys. Pure.
 
+import { PLACEHOLDER } from './loginLink.ts';
+
 /** Wrap `selected` in `marker`. With nothing selected the caret goes between the markers. */
 export function wrapMarker(selected: string, marker: string): { text: string; caretBack: number } {
   if (!selected) return { text: marker + marker, caretBack: marker.length };
@@ -29,7 +31,7 @@ const CHIP = 'background:color-mix(in srgb, var(--accent) 12%, transparent);bord
 const HEADING = ['font-size:1.32em', 'font-size:1.2em', 'font-size:1.1em', 'font-size:1.04em', 'font-size:1em', 'font-size:1em'];
 
 const INLINE =
-  /(`+)([^`\n]+?)\1|\*\*([^*\n]+?)\*\*|~~([^~\n]+?)~~|(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])|(?<![\w_])_([^_\s][^_\n]*?)_(?![\w_])|https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/g;
+  /(`+)([^`\n]+?)\1|\*\*([^*\n]+?)\*\*|~~([^~\n]+?)~~|(?<![\w*])\*([^*\s][^*\n]*?)\*(?![\w*])|(?<![\w_])_([^_\s][^_\n]*?)_(?![\w_])|https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]|\[login link kept by Helm\]/g;
 
 const joinStyle = (base: string, extra: string) => (base ? `${base};${extra}` : extra);
 
@@ -64,6 +66,9 @@ function inlineRuns(text: string, base: string, runs: StyledRun[]) {
       push(runs, whole[0]!, joinStyle(base, MARKER));
       push(runs, (m[5] ?? m[6])!, joinStyle(base, 'font-style:italic'));
       push(runs, whole[0]!, joinStyle(base, MARKER));
+    } else if (whole === PLACEHOLDER) {
+      // Where a share link was taken out: one chip, not a link.
+      push(runs, whole, joinStyle(base, CHIP));
     } else {
       push(runs, whole, joinStyle(base, 'color:var(--accent);text-decoration:underline'));
     }

@@ -1,5 +1,6 @@
-//! The `api` ops of Settings > Passwords. No op returns a password, and all of them answer only a
-//! Helm window: host tools cannot run them ([`helm_ipc::OpRegistry::window_only`]).
+//! The `api` ops of Settings > Passwords and of the cards for a shared login. No op returns a
+//! password or a link, and all but one answer only a Helm window: host tools cannot run them
+//! ([`helm_ipc::OpRegistry::window_only`]).
 //!
 //! | Op | Arguments | Answer |
 //! |---|---|---|
@@ -8,15 +9,32 @@
 //! | `logins_set_enabled` | `{id, enabled}` | `{}` |
 //! | `logins_delete` | `{id}` | `{}` |
 //! | `logins_undo` | `{id}` | `{}` |
+//! | `login_link_keep` | `{chatId, links}` | `{kept}` |
+//! | `login_cards` | | `{cards: [{id, chatId, stage, site, username, replaces}]}` |
+//! | `login_card_save` | `{id, site, username?}` | `{note?}` |
+//! | `login_card_refuse` | `{id}` | `{}` |
+//!
+//! The chat a link was shared in is told only that its login was saved (site and user name) or
+//! was not. `login_link_keep` is the one op the host may run: another PC carries a link here with
+//! it.
 
+use crate::import::Stage;
 use crate::secret::Password;
 use crate::service::Logins;
 use crate::store::Login;
+use helm_chats::remote::RemoteSlot;
+use helm_chats::submit::HostSend;
+use helm_chats::types::SubmissionOrigin;
+use helm_chats::ChatRuntime;
+use helm_core::db::Database;
+use helm_core::share_link::{self, LinkKeeper};
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub const SAVE: &str = "logins_save";
+const KEEP: &str = "login_link_keep";
 
 /// A login as the window and a chat see it.
 pub(crate) fn shown(l: &Login) -> Value {
@@ -80,13 +98,144 @@ fn undo(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     Ok(json!({}))
 }
 
+fn keep(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let logins = logins(ctx)?;
+    let chat = text(&args, "chatId")?;
+    let links = args
+        .get("links")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::bad_args("links is needed."))?;
+    let mut kept = 0;
+    for link in links.iter().filter_map(Value::as_str) {
+        // Only what the matcher takes for a link is kept, in its plain form.
+        for link in share_link::redact(link).map(|(_, l)| l).unwrap_or_default() {
+            if logins.keep(chat, &link).is_none() {
+                return Err(ApiError::internal("The login link could not be kept."));
+            }
+            kept += 1;
+        }
+    }
+    Ok(json!({ "kept": kept }))
+}
+
+fn cards(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
+    let remote = ctx.services.get::<RemoteSlot>().and_then(|s| s.get());
+    let all = logins(ctx)?.cards(helm_core::now_ms())?;
+    // A link on its way to the PC that runs its chat has its card there.
+    let here: Vec<Value> = all
+        .iter()
+        .filter(|(c, _)| remote.as_ref().is_none_or(|r| r.owns(&c.chat_id).is_none()))
+        .map(|(c, replaces)| {
+            json!({
+                "id": c.id,
+                "chatId": c.chat_id,
+                "stage": c.stage.as_str(),
+                "site": c.site,
+                "username": c.username,
+                "replaces": replaces,
+            })
+        })
+        .collect();
+    Ok(json!({ "cards": here }))
+}
+
+/// Tell the chat a login was shared in what became of it, following it across a roll over.
+fn tell(ctx: &OpCtx, chat_id: &str, words: String) {
+    let (Some(rt), Some(db)) = (
+        ctx.services.get::<ChatRuntime>(),
+        ctx.services.get::<Database>(),
+    ) else {
+        return;
+    };
+    if chat_id.is_empty() {
+        return;
+    }
+    let mut chat = chat_id.to_owned();
+    for _ in 0..50 {
+        let next: Option<String> = db
+            .snapshot::<_, rusqlite::Error>(|tx| {
+                tx.query_row(
+                    "SELECT next_session_id FROM chats WHERE id = ?1",
+                    [&chat],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
+            .flatten();
+        match next {
+            Some(n) => chat = n,
+            None => break,
+        }
+    }
+    let sent = helm_chats::submit::host_send(
+        &rt,
+        HostSend {
+            chat_id: &chat,
+            submission_id: &uuid::Uuid::new_v4().to_string(),
+            text: &words,
+            origin: SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    );
+    if let Err(e) = sent {
+        log::warn!(
+            "saved logins: the chat was not told about a shared login: {}",
+            e.message
+        );
+    }
+}
+
+fn card_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let (card, login, note) = logins(ctx)?.accept(
+        text(&args, "id")?,
+        text(&args, "site")?,
+        args.get("username").and_then(Value::as_str).unwrap_or(""),
+        helm_core::now_ms(),
+    )?;
+    tell(
+        ctx,
+        &card.chat_id,
+        format!(
+            "Saved login: the shared login was saved. Site: {}. User name: {}.",
+            login.label, login.username
+        ),
+    );
+    Ok(json!({ "note": note }))
+}
+
+fn card_refuse(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let card = logins(ctx)?.discard(text(&args, "id")?)?;
+    let why = match card.stage {
+        Stage::Gone => "the link was no longer valid",
+        Stage::Empty => "the link held no password",
+        Stage::Waiting | Stage::Ready => "the person declined",
+    };
+    tell(
+        ctx,
+        &card.chat_id,
+        format!("Saved login: the shared login was not saved; {why}."),
+    );
+    Ok(json!({}))
+}
+
 pub fn register_ops(reg: &mut OpRegistry) {
     reg.blocking("logins_list", OpClass::Blocking, list)
         .blocking(SAVE, OpClass::Maintenance, save)
         .blocking("logins_set_enabled", OpClass::Maintenance, set_enabled)
         .blocking("logins_delete", OpClass::Maintenance, delete)
         .blocking("logins_undo", OpClass::Maintenance, undo);
+    reg.blocking(KEEP, OpClass::Blocking, keep)
+        .blocking("login_cards", OpClass::Blocking, cards)
+        .blocking("login_card_save", OpClass::Maintenance, card_save)
+        .blocking("login_card_refuse", OpClass::Maintenance, card_refuse);
     for op in [
+        "login_cards",
+        "login_card_save",
+        "login_card_refuse",
         "logins_list",
         SAVE,
         "logins_set_enabled",

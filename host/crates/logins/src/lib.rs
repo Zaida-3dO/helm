@@ -8,9 +8,11 @@
 //! | [`store`] | the tables, the hourly count and the pause rules |
 //! | [`service`] | saving, listing, removing with a day's undo, and handing out a sign-in |
 //! | [`ticket`] | the sealed one-time ticket the browser helper opens |
+//! | [`import`] | logins shared as a link: held, read, and saved or not from a card |
 //! | [`ops`] | Settings > Passwords |
 //! | [`tools`] | the `app_logins` tool, the two worker-only tools, the turn-on card and Undo |
 
+pub mod import;
 pub mod ops;
 pub mod secret;
 pub mod service;
@@ -19,10 +21,11 @@ pub mod store;
 pub mod ticket;
 pub mod tools;
 
+use helm_chats::ChatRuntime;
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
 use helm_core::profile::Profile;
-use helm_ipc::{EventSink, Services};
+use helm_ipc::{EventSink, ScrubArgs, Services};
 use helm_platform::Platform;
 use service::Logins;
 use std::sync::Arc;
@@ -68,6 +71,11 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
             std::thread::sleep(Duration::from_secs(60 * 60));
         }
     });
+    // Links taken out of messages are kept here, and no window op sees one.
+    if let Some(rt) = services.get::<ChatRuntime>() {
+        rt.set_link_keeper(logins.clone());
+        services.insert(Arc::new(ScrubArgs(Arc::new(helm_chats::links::Scrub))));
+    }
     services.insert(logins);
 }
 

@@ -1,3 +1,4 @@
+use crate::secret::Password;
 use crate::service::{Logins, NOTICE, PER_HOUR, RESULT_WAIT_MS, UNDO_MS};
 use crate::tools::{RESULT_TOOL, TICKET_LINE, TICKET_TOOL, TOOL};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -6,6 +7,7 @@ use base64::Engine as _;
 use helm_consent::AllowKinds;
 use helm_core::credentials::CredentialStore;
 use helm_core::db::{Database, MigrationRegistry};
+use helm_core::share_link::LinkKeeper;
 use helm_hosttools::lines::{Broadcaster, WorkerBroadcast};
 use helm_hosttools::{CallOrigin, HostToolRegistry, SettingsExtensions, ToolCtx, ToolHandler};
 use helm_ipc::{Caller, Dispatcher, EventSink, OpCtx, OpRegistry, RecordingSink, Services};
@@ -548,4 +550,139 @@ async fn a_chats_removal_is_undone_and_a_day_later_is_for_good() {
     assert!(!file.exists());
     assert!(e.window("logins_undo", json!({"id": id})).await.is_err());
     assert!(e.mcp.snapshot().is_ok());
+}
+
+/// Every byte under the profile, as text.
+fn files_text(dir: &std::path::Path) -> String {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| match e.path() {
+            p if p.is_dir() => files_text(&p),
+            p => String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_shared_login_is_held_sealed_and_saved_refused_carried_or_dropped() {
+    let e = env();
+    let link = |n: char| {
+        format!(
+            "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#{}",
+            n.to_string().repeat(128)
+        )
+    };
+    let cards = || async { e.window("login_cards", json!({})).await.unwrap()["cards"].clone() };
+    // Kept for a chat named later, and the same link twice is one.
+    let id = e.logins.keep("", &link('a')).unwrap();
+    assert_eq!(e.logins.keep("c0", &link('a')).unwrap(), id);
+    let waiting = cards().await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&waiting[0]["stage"], &waiting[0]["chatId"]),
+        (&json!("waiting"), &json!("c0"))
+    );
+    assert_eq!(*e.logins.link(&id).unwrap(), link('a'));
+    assert!(
+        !files_text(e.dir.path()).contains(&"a".repeat(48)),
+        "the link is sealed"
+    );
+
+    // Read from the page: the link goes, the card names site and user name and no password.
+    let password = Password::new(PASSWORD.into()).unwrap();
+    e.logins
+        .read_login(
+            &id,
+            "www.shop.example/login",
+            " me@shop.example ",
+            &password,
+        )
+        .unwrap();
+    let ready = cards().await;
+    assert_eq!(
+        ready[0],
+        json!({"id": id, "chatId": "c0", "stage": "ready", "site": "shop.example",
+               "username": "me@shop.example", "replaces": false})
+    );
+    assert!(e.logins.link(&id).is_err(), "a used link is forgotten");
+    assert!(!files_text(e.dir.path()).contains("dummy-S3cret"));
+    // Only a window saves it, and it goes the way the form's does.
+    assert!(e
+        .ops
+        .call_host("login_card_save", json!({"id": id, "site": "shop.example"}))
+        .await
+        .is_err());
+    e.window("login_card_save", json!({"id": id, "site": "shop.example"}))
+        .await
+        .unwrap();
+    assert_eq!(e.row("shop.example")["username"], "me@shop.example");
+    assert!(
+        std::fs::read_to_string(e.dir.path().join("browser-click-sites.txt"))
+            .unwrap()
+            .contains("www.shop.example")
+    );
+    assert_eq!(cards().await, json!([]));
+    assert!(!files_text(e.dir.path()).contains("dummy-S3cret"));
+
+    // The same account shared again says it replaces; refusing forgets all of it.
+    let id = e.logins.keep("c0", &link('b')).unwrap();
+    e.logins
+        .read_login(&id, "shop.example", "ME@shop.example", &password)
+        .unwrap();
+    assert_eq!(cards().await[0]["replaces"], true);
+    e.window("login_card_refuse", json!({"id": id}))
+        .await
+        .unwrap();
+    assert_eq!(cards().await, json!([]));
+    let held = std::fs::read_dir(e.dir.path().join("credentials"))
+        .unwrap()
+        .flatten()
+        .filter(|f| f.file_name().to_string_lossy().starts_with("loginread"))
+        .count();
+    assert_eq!(held, 0);
+
+    // Another PC's chat: carried there, forgotten here only once it has it; other PCs' chats
+    // are all this pass touches.
+    let away = e.logins.keep("far", &link('c')).unwrap();
+    e.logins.keep("c1", &link('d')).unwrap();
+    for arrived in [false, true] {
+        let got = Mutex::new(Vec::new());
+        e.logins
+            .carry(
+                |chat| chat == "far",
+                |chat, link| {
+                    got.lock().unwrap().push((chat, link.to_string()));
+                    async move { arrived }
+                },
+            )
+            .await;
+        assert_eq!(*got.lock().unwrap(), [("far".to_owned(), link('c'))]);
+        assert_eq!(e.logins.card(&away).is_err(), arrived);
+    }
+
+    // The host, for another PC, hands a link over; what is no link is not kept.
+    e.ops
+        .call_host(
+            "login_link_keep",
+            json!({"chatId": "c1", "links": [link('e'), "x"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cards().await.as_array().unwrap().len(), 2);
+
+    // An unused link is deleted after a day.
+    let day = crate::import::HELD_MS;
+    e.logins.purge(helm_core::now_ms() + day - 60_000).unwrap();
+    assert_eq!(cards().await.as_array().unwrap().len(), 2);
+    e.logins.purge(helm_core::now_ms() + day + 1).unwrap();
+    assert_eq!(cards().await, json!([]));
+    assert_eq!(
+        std::fs::read_dir(e.dir.path().join("credentials"))
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().starts_with("loginlink"))
+            .count(),
+        0
+    );
 }

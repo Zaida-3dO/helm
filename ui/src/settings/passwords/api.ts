@@ -14,6 +14,18 @@ export interface SavedLogin {
   lastUsed: number | null;
 }
 
+/** A login shared as a link, held until its card is answered. */
+export interface LoginCard {
+  id: string;
+  chatId: string;
+  /** `waiting` to be read, `ready` to save, `gone` (link no longer valid) or `empty` (no password). */
+  stage: 'waiting' | 'ready' | 'gone' | 'empty';
+  site: string;
+  username: string;
+  /** Saving replaces a password already saved for this site and user name. */
+  replaces: boolean;
+}
+
 export function loginOps(api: Api) {
   return {
     list: () => api<{ logins: SavedLogin[] }>('logins_list', {}),
@@ -22,5 +34,11 @@ export function loginOps(api: Api) {
     setEnabled: (id: string, enabled: boolean) => api<Record<string, never>>('logins_set_enabled', { id, enabled }),
     remove: (id: string) => api<Record<string, never>>('logins_delete', { id }),
     undo: (id: string) => api<Record<string, never>>('logins_undo', { id }),
+    /** Hand caught share links to the host, which seals them. */
+    keepLinks: (chatId: string, links: string[]) => api<{ kept: number }>('login_link_keep', { chatId, links }),
+    cards: () => api<{ cards: LoginCard[] }>('login_cards', {}),
+    openImport: (id: string) => api<Record<string, never>>('login_import_open', { id }),
+    saveCard: (id: string, site: string, username: string) => api<{ note: string | null }>('login_card_save', { id, site, username }),
+    refuseCard: (id: string) => api<Record<string, never>>('login_card_refuse', { id }),
   };
 }

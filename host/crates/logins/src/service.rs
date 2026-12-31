@@ -36,8 +36,8 @@ pub const NOTICE: &str = "login_notice";
 
 pub struct Logins {
     pub(crate) db: Arc<Database>,
-    creds: CredentialStore,
-    events: Arc<dyn EventSink>,
+    pub(crate) creds: CredentialStore,
+    pub(crate) events: Arc<dyn EventSink>,
     mcp: Option<Arc<McpStore>>,
     /// Ticket id to the chat that asked for it: only that chat's worker may report on it.
     pending: Mutex<HashMap<String, String>>,
@@ -257,6 +257,16 @@ impl Logins {
     }
 
     fn purge_held(&self, now: i64) -> Result<(), ApiError> {
+        let shared = self
+            .db
+            .write(|tx| crate::import::expire(tx, now - crate::import::HELD_MS))
+            .map_err(db_error)?;
+        for id in &shared {
+            self.forget_held(id);
+        }
+        if !shared.is_empty() {
+            self.events.emit(AppEvent::new(crate::import::CARDS));
+        }
         let gone = self
             .db
             .write(|tx| {

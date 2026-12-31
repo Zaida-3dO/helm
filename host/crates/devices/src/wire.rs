@@ -785,6 +785,7 @@ pub const CHAT_WRITES: &[&str] = &[
     "chat_set_end_check",
     "item_link_add",
     "item_link_set_main",
+    "login_link_keep",
     "panel_context_set",
     "review_comment_add",
     "review_comment_clear",

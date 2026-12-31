@@ -995,7 +995,7 @@ button.ui-toast-text:hover:not(:disabled) {
   position: absolute;
   z-index: var(--z-toast);
   top: calc(var(--toast-top, var(--topbar-height)) + 10px);
-  top: calc(max(var(--toast-top, var(--topbar-height)), anchor(--ask-card bottom, 0px)) + 10px);
+  top: calc(max(var(--toast-top, var(--topbar-height)), anchor(--ask-card bottom, 0px), anchor(--login-cards bottom, 0px)) + 10px);
   right: 16px;
   right: calc(anchor(--side-panel left, 0px) + 16px);
   width: calc(380 * var(--ui-unit));

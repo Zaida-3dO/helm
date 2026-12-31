@@ -61,7 +61,10 @@ helm-spanish = { path = "../crates/spanish" }
 helm-launcher = { path = "../crates/launcher" }
 helm-library = { path = "../crates/library" }
 helm-logins = { path = "../crates/logins" }
+serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
+zeroize = "1"
 rusqlite.workspace = true
 tokio.workspace = true
 log.workspace = true

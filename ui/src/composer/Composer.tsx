@@ -47,6 +47,8 @@ import type { RuntimeSettings } from '../settings/runtime/model.ts';
 import { ContextMenu, toast } from '../ui/index.ts';
 import { panelOps, type QuickItem } from '../api/panel.ts';
 import { isLongPaste, linkedPaste, pastedFileName } from './paste.ts';
+import { pasteLinks, redactLinks } from './loginLink.ts';
+import { loginOps } from '../settings/passwords/api.ts';
 import { applyMention, MENTION_ROWS, mentionAt, mentionText, type Mention } from './mentions.ts';
 import { useScrollOnSend } from './scrollOnSend.ts';
 import { MicButton } from './MicButton.tsx';
@@ -406,21 +408,36 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     },
     [ops, devOps, chat.id, remote],
   );
+  // A password share link is taken out of the box before the draft, the suggestions or a saved
+  // file see it, and handed to the host to keep.
+  const keepLinks = useCallback(
+    (links: string[]) => {
+      void loginOps(shell.api)
+        .keepLinks(chat.id, links)
+        .catch(() => setError('The login link could not be kept. Paste it again.'));
+    },
+    [shell.api, chat.id],
+  );
   const onPasteData = useCallback(
     (data: DataTransfer): string | true | null => {
       // Images go through the attachment pipeline below.
       if ([...data.files].some((f) => f.type.startsWith('image/'))) return null;
-      const text = data.getData('text/plain');
-      if (!text) return null;
+      const plain = data.getData('text/plain');
+      if (!plain) return null;
+      const caught = pasteLinks(plain, data.getData('text/html'));
+      if (caught) keepLinks(caught.links);
+      const text = caught?.text ?? plain;
       if (isLongPaste(text) && roomLeft(attachedRef.current.length, refsRef.current.length) > 0) {
         setError(null);
         void attachPasted(text);
         return true;
       }
+      // The editor's own paste would put the link back.
+      if (caught) return text;
       const html = data.getData('text/html');
       return html ? linkedPaste(text, html) : null;
     },
-    [attachPasted, remote],
+    [attachPasted, remote, keepLinks],
   );
   const full = roomLeft(attached.length, refs.length) === 0;
   // Stage what the host holds unstaged for this chat: images and files staged before this window
@@ -917,7 +934,15 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   );
 
   const onChange = useCallback(
-    (text: string) => {
+    (typed: string) => {
+      // However a link got into the box (typed, dropped, recalled, dictated), it leaves it here.
+      let text = typed;
+      const caught = redactLinks(typed);
+      if (caught) {
+        text = caught.text;
+        keepLinks(caught.links);
+        editor.current?.setText(text);
+      }
       // The first keystroke in a local chat starts loading its model now (host-side rules keep
       // this to once between turns, at most once every five minutes); a later send joins it. A
       // chat that runs on another PC warms the model there — the loading note shows from its
@@ -933,7 +958,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       setMention(caret == null ? null : mentionAt(text, caret));
       setSlash(caret == null ? null : slashAt(text, caret));
     },
-    [saver, chat.id, chat.model, ops, remote, gpuHold.hold],
+    [saver, chat.id, chat.model, ops, remote, gpuHold.hold, keepLinks],
   );
 
   const actx: AccessoryContext = { chat, thread, busy, draftEmpty: empty, picture };

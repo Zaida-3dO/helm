@@ -1837,13 +1837,16 @@ dependencies = [
  "helm-workers",
  "log",
  "rusqlite",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-notification",
  "tokio",
+ "uuid",
  "webview2-com",
+ "zeroize",
 ]
 
 [[package]]
@@ -2219,6 +2222,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "getrandom 0.3.4",
+ "helm-chats",
  "helm-consent",
  "helm-core",
  "helm-hosttools",

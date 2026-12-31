@@ -150,6 +150,10 @@ const EVENTS_STAY: &[(&str, &str)] = &[
     ("project", "another PC's projects come with its chat list"),
     ("login_notice", "the saved logins are this PC's"),
     ("logins", "the saved logins are this PC's"),
+    (
+        "login_cards",
+        "a shared login's card is on the PC that holds it, which is the one that runs the chat",
+    ),
     ("quitting", "this app is closing"),
     ("relay_speaker", "this PC's speaker"),
     (
@@ -184,6 +188,10 @@ const EVENTS_STAY: &[(&str, &str)] = &[
 
 /// Tables about a chat that its roll-over successor starts without.
 const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
+    (
+        "login_links",
+        "the answer to its card follows the chat's next sessions when it is told",
+    ),
     (
         "afk_digests",
         "what happened in that session while the user was away",
@@ -329,6 +337,10 @@ const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
 
 /// Tables about a chat that stay behind when the chat moves to another PC.
 const TABLES_NOT_MOVED: &[(&str, &str)] = &[
+    (
+        "login_links",
+        "a held login stays on the PC that holds it, for a day at most",
+    ),
     (
         "afk_digests",
         "what happened while the user was away from this PC",
@@ -578,6 +590,8 @@ fn what_the_window_asks_about_a_chat_reaches_the_pc_that_runs_it() {
     let route = between(&remote, "async fn route(", "_ => Err(");
     let mut routed: BTreeSet<String> = all(r#""([a-z_]+)""#, route).into_iter().collect();
     routed.extend(["message_output_save", "model_catalogue", "saved_save"].map(String::from));
+    // Kept on this PC first; the app's own loop then carries the link to the chat's PC.
+    routed.insert("login_link_keep".to_owned());
     let mut problems = Vec::new();
     decided(
         "op",

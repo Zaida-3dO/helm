@@ -10,6 +10,7 @@ publish.workspace = true
 helm-core.workspace = true
 helm-ipc.workspace = true
 helm-platform.workspace = true
+helm-chats = { path = "../chats" }
 helm-hosttools = { path = "../hosttools" }
 helm-consent = { path = "../consent" }
 helm-mcp = { path = "../mcp" }

@@ -36,6 +36,7 @@ import './settings/github/index.tsx';
 import './settings/websearch/index.tsx';
 import './settings/passwords/index.tsx';
 import { LoginNotices } from './settings/passwords/LoginNotices.tsx';
+import { LoginCards } from './settings/passwords/LoginCards.tsx';
 import './settings/skills/index.tsx';
 import './settings/data/index.tsx';
 import './settings/localmodels/index.tsx';
@@ -345,6 +346,8 @@ function Frame({ flushers }: { flushers: Flushers }) {
         <HealthPlace />
         <ArchivedPlace />
         <SavedDueNotice /> {/* the one notice for saved items that came due */}
+        {/* Ahead of the toasts, which go below it: CSS can only anchor to what comes first. */}
+        <LoginCards /> {/* a login shared as a link: open it, save it or not */}
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
