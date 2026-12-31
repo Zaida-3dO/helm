@@ -25,8 +25,9 @@ export interface PetPref {
 export const PET_DEFAULT: PetPref = { enabled: false, kind: 'puffin', size: 'm', bubble: true, second: null, roams: false, position: null };
 export const PET_KINDS: readonly BuiltinPet[] = ['puffin', 'crab', 'lantern', 'retriever'];
 export const PET_SIZES: readonly PetSize[] = ['s', 'm', 'l'];
-/** The creature's height and width in px for each size. */
-export const PET_PX: Record<PetSize, number> = { s: 96, m: 128, l: 160 };
+/** The creature's height and width in px for each size. Even the largest is a small pet: it sits at
+ *  the corner of a working screen, and the roaming sprite is the same size. */
+export const PET_PX: Record<PetSize, number> = { s: 64, m: 80, l: 96 };
 
 const CUSTOM = 'custom:';
 /** A custom pet's folder name: letters, digits, `-`, `_` and inner spaces, so never a path. */

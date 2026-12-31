@@ -167,8 +167,6 @@ impl Desktop {
 pub enum State {
     Idle,
     Walk,
-    /// A chat is working: the pet stays put.
-    Think,
     /// In the air: dropped, thrown, walked off an edge or bouncing.
     Fall,
     /// Just landed: a short squash.
@@ -181,14 +179,13 @@ impl State {
         match self {
             State::Idle => "idle",
             State::Walk => "walk",
-            State::Think => "think",
             State::Fall => "fall",
             State::Land => "land",
             State::Held => "held",
         }
     }
     fn grounded(self) -> bool {
-        matches!(self, State::Idle | State::Walk | State::Think | State::Land)
+        matches!(self, State::Idle | State::Walk | State::Land)
     }
 }
 
@@ -508,7 +505,8 @@ impl Pet {
         b.size = size;
     }
 
-    /// Wandering, once per tick: only on the ground, and only when the mood allows.
+    /// Wandering, once per tick: on the ground, awake, and with the cursor away. A chat working or
+    /// waiting does not hold it still any more; only sleeping, quiet and a hand near do.
     fn behave(&mut self, dt: f64, cursor: (f64, f64), s: f64) {
         let b = &mut self.body;
         if !b.state.grounded() {
@@ -524,26 +522,16 @@ impl Pet {
         }
         let (cx, cy) = b.centre();
         let near = (cursor.0 - cx).hypot(cursor.1 - cy) < CURSOR_NEAR * s;
-        match (self.mood, b.state) {
-            (Mood::Working, State::Idle | State::Walk) => {
-                b.state = State::Think;
-                b.vx = 0.0;
-            }
-            (m, State::Think) if m != Mood::Working => b.state = State::Idle,
-            _ => {}
-        }
-        if self.mood == Mood::Waiting {
-            b.facing = Facing::of(cursor.0 - cx);
-        }
+        let resting = self.mood == Mood::Sleeping;
         if b.state == State::Walk {
             b.timer -= dt;
-            if b.timer <= 0.0 || near || self.mood != Mood::Idle || self.still {
+            if b.timer <= 0.0 || near || resting || self.still {
                 b.state = State::Idle;
                 b.vx = 0.0;
             }
             return;
         }
-        if b.state != State::Idle || self.mood != Mood::Idle || self.still || near {
+        if b.state != State::Idle || resting || self.still || near {
             return;
         }
         self.outing_in -= dt;
@@ -1059,6 +1047,38 @@ mod tests {
                     pet.set_mood(Mood::Idle, true);
                     for _ in 0..600 {
                         pet.tick(&one, 0.25, (-1e6, -1e6));
+                        if pet.body.state != State::Idle {
+                            return Err(format!("{:?}", pet.body));
+                        }
+                    }
+                    Ok(())
+                }),
+            ),
+            (
+                "a working or waiting chat does not hold it still",
+                Box::new(|| {
+                    for mood in [Mood::Working, Mood::Waiting] {
+                        let mut pet = pet_at(900.0, floor, 0.0, 0.0, State::Idle);
+                        pet.set_mood(mood, false);
+                        let mut walked = false;
+                        for _ in 0..(20 * 60) {
+                            pet.tick(&one, STEP, (-1e6, -1e6));
+                            walked |= pet.body.state == State::Walk;
+                        }
+                        if !walked {
+                            return Err(format!("{mood:?} never went for a walk"));
+                        }
+                    }
+                    Ok(())
+                }),
+            ),
+            (
+                "sleeping, it stays put however long it waits",
+                Box::new(|| {
+                    let mut pet = pet_at(900.0, floor, 0.0, 0.0, State::Idle);
+                    pet.set_mood(Mood::Sleeping, false);
+                    for _ in 0..(60 * 60) {
+                        pet.tick(&one, STEP, (-1e6, -1e6));
                         if pet.body.state != State::Idle {
                             return Err(format!("{:?}", pet.body));
                         }
