@@ -236,7 +236,9 @@ export async function waitBoardSync(page: Page, timeoutMs = 30_000): Promise<voi
 /**
  * The sidebar hides projects with no chats, and a freshly synced board project holds none: put one
  * chat under each board project so its group draws. A project takes a chat only once it has a
- * folder, so each is given the same scratch one. Returns the board projects' ids, in list order.
+ * folder, so each is given the same scratch one for the move and then cleared again (a folder shows
+ * as a second header line, which the measurements do not expect). Returns the board projects' ids,
+ * in list order.
  */
 export async function seedBoardChats(page: Page): Promise<string[]> {
   const folder = scratchDir("helm-e2e-board-");
@@ -244,9 +246,10 @@ export async function seedBoardChats(page: Page): Promise<string[]> {
   const nodes = (await api(page, "project_list", {})) as { id: string; revision: number; board: unknown }[];
   const ids: string[] = [];
   for (const n of nodes.filter((x) => x.board)) {
-    await api(page, "project_update", { projectId: n.id, revision: n.revision, primaryFolderProjectId: first.projectId });
+    const set = (await api(page, "project_update", { projectId: n.id, revision: n.revision, primaryFolderProjectId: first.projectId })) as { revision: number };
     const made = ids.length === 0 ? first : ((await api(page, "chat_create", { cwd: folder })) as { id: string });
     await api(page, "chat_organize", { chatId: made.id, groupProjectId: n.id });
+    await api(page, "project_update", { projectId: n.id, revision: set.revision, primaryFolderProjectId: null });
     ids.push(n.id);
   }
   await page.waitForFunction((n) => document.querySelectorAll('[data-testid="sidebar-group"][data-kind="board"]').length >= n, ids.length, { timeout: 20_000 });
