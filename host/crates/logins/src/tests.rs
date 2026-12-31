@@ -398,8 +398,8 @@ async fn every_refusal_says_why_and_a_bad_run_pauses() {
     e.save("shop.example", "ME@shop.example").await;
     assert_eq!(e.row("shop.example")["paused"], Value::Null);
 
-    // Two in a row that are not a sign-in pause it; a refusal before typing counts for neither.
-    e.sign_in("shop.example", "code_needed");
+    // Two unclear ones in a row pause it; a refusal before typing neither counts nor clears.
+    e.sign_in("shop.example", "unclear");
     e.sign_in("shop.example", "refused");
     assert_eq!(e.row("shop.example")["paused"], Value::Null);
     let used = e.ticket("c0", "shop.example").unwrap();
@@ -477,18 +477,21 @@ async fn two_uses_that_did_not_sign_in_refuse_the_next_request() {
     assert!(third.err().unwrap().contains("two sign-ins"));
     assert_eq!(e.row("silent.example")["paused"], "failed");
 
-    // Every other way of not signing in counts the same.
-    for (n, (first, second)) in [("human_check", "human_check"), ("code_needed", "unclear")]
-        .into_iter()
-        .enumerate()
-    {
-        let label = format!("s{n}.example");
-        e.save(&label, "me@shop.example").await;
-        e.sign_in(&label, first);
-        assert_eq!(e.row(&label)["paused"], Value::Null, "{first}");
-        e.sign_in(&label, second);
-        assert!(e.ticket("c0", &label).unwrap_err().contains("two sign-ins"));
+    // A site that always asks for a code or a human check never pauses its login, and neither
+    // result clears an unclear one before it.
+    e.save("code.example", "me@code.example").await;
+    for outcome in [
+        "code_needed",
+        "code_needed",
+        "human_check",
+        "unclear",
+        "human_check",
+    ] {
+        e.sign_in("code.example", outcome);
+        assert_eq!(e.row("code.example")["paused"], Value::Null, "{outcome}");
     }
+    e.sign_in("code.example", "unclear");
+    assert_eq!(e.row("code.example")["paused"], "failed");
 
     // A password that cannot be read hands nothing out and is not counted as a use.
     let saved = e.save("lost.example", "me@lost.example").await;

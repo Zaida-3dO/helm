@@ -208,8 +208,10 @@ pub fn silent(tx: &Transaction<'_>, before: i64) -> rusqlite::Result<Vec<String>
     rows
 }
 
-/// Record how a use ended and apply the pause rules: a wrong password pauses at once, and so do
-/// two results in a row that are not a sign-in. `refused` (nothing was typed) counts for neither.
+/// Record how a use ended and apply the pause rules, which exist so that repeated failures never
+/// lock the account: a wrong password pauses at once, and so do two unclear results in a row.
+/// `refused` (nothing was typed), a code and a human check say nothing against the password, so
+/// they neither count nor clear the count.
 /// Answers the login as it is now, or `None` when no such use still waits.
 pub fn settle(
     tx: &Transaction<'_>,
@@ -236,7 +238,7 @@ pub fn settle(
             "UPDATE saved_logins SET failures = 0, last_used = ?2 WHERE id = ?1",
             params![id, now],
         )?,
-        "refused" => 0,
+        "refused" | "code_needed" | "human_check" => 0,
         "wrong_password" => tx.execute(
             "UPDATE saved_logins SET failures = failures + 1, paused = ?2 WHERE id = ?1",
             [id.as_str(), WRONG_PASSWORD],
