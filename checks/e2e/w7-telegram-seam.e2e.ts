@@ -306,7 +306,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     }
   });
 
-  test("T8: with screening on, an away alert goes to the Telegram chat first and falls back unfiltered", async () => {
+  test("T8: with screening on, an away alert goes to the Telegram chat first and falls back to sending it as it came", async () => {
     const page = app!.page;
     await page.keyboard.press("Escape");
     const saved = await telegramSettings();
@@ -328,14 +328,12 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
         return ((tPage.messages ?? []) as Json[]).find((r) => r.role === "user" && String(r.text ?? "").startsWith("[Helm · Telegram gate]")) ?? undefined;
       }, 150_000);
       assert.match(String(batch.text), /While you're away/);
-      const direct = phone().slice(mark).filter((t) => t.includes("While you're away:") && !t.startsWith("(unfiltered)"));
-      assert.equal(direct.length, 0, `nothing went to the phone ahead of its chat: ${JSON.stringify(direct)}`);
-      assert.equal(phone().slice(mark).some((t) => t.startsWith("(unfiltered)")), false, "the hand-over was seen before any fallback send");
+      const sent = () => phone().slice(mark).filter((t) => t.includes("While you're away:"));
+      assert.equal(sent().length, 0, `nothing went to the phone ahead of its chat: ${JSON.stringify(sent())}`);
       // The fake claude answers the batch without deciding anything, so when the row's wait runs
       // out the phone gets the alert as it came.
-      const raw = await until("the unfiltered fallback on the phone", () => phone().slice(mark).find((t) => t.startsWith("(unfiltered) ")), 90_000);
-      assert.match(raw, /While you're away:/);
-      assert.equal(phone().slice(mark).filter((t) => t.startsWith("(unfiltered)")).length, 1, "the fallback sends it once");
+      await until("the fallback on the phone", () => sent()[0], 90_000);
+      assert.equal(sent().length, 1, "the fallback sends it once");
     } finally {
       await api(page, "afk_set", { on: false });
       await saveTelegram(saved);

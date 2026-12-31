@@ -77,7 +77,7 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// What a row is on the phone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SentKind {
-    /// An ordinary message: a send, a question, an unfiltered fallback.
+    /// An ordinary message: a send, a question, a direct fallback.
     Message,
     /// The one pinned message listing what needs a look.
     Standing,

@@ -1216,7 +1216,7 @@ fn queue_alert(db: &Database, ch: &Channel, text: &str, now: i64) -> bool {
 }
 
 /// The buttons of a fresh ask or Allow card. For a person whose queue switch is on they wait in
-/// their ledger as one approval row — handed to their Telegram chat at once, and sent unfiltered
+/// their ledger as one approval row — handed to their Telegram chat at once, and sent as it is
 /// after a minute if nobody decided — instead of going up the line; off, they go up as today.
 /// `false` when nothing went out: the caller puts the question back so the next look asks afresh.
 fn ask_out(
@@ -1604,7 +1604,7 @@ pub fn watch_away(
                 }
                 Some(_) => {}
             }
-            // What waits behind each person's Telegram chat: hand it over, and send unfiltered
+            // What waits behind each person's Telegram chat: hand it over, and send as it is
             // what nobody decided in time. Whether or not anyone is away — a queue does not wait
             // for that — and whether or not the line is up: only the phone sends need it. One
             // step at a time: a slow one means this look has nothing to add.

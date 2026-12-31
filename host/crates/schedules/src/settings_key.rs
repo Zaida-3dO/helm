@@ -118,6 +118,34 @@ fn summarize(tx: &rusqlite::Transaction<'_>, before: &Value, after: &Value) -> O
     Some(out)
 }
 
+/// The Approve card's lines for a staged change: each schedule by its name, then exactly what
+/// Helm would run.
+fn card(tx: &rusqlite::Transaction<'_>, wanted: &Value) -> Vec<String> {
+    let all = store::list(tx, true).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (id, programs) in wanted.as_object().into_iter().flatten() {
+        let name = all
+            .iter()
+            .find(|s| &s.id == id)
+            .map_or("a schedule", |s| s.definition.title.as_str());
+        for (field, what) in [("script", "program"), ("endScript", "end check")] {
+            match programs.get(field) {
+                Some(Value::String(run)) => lines.push(format!(
+                    "Set the {what} of \u{201c}{name}\u{201d} to: {run}"
+                )),
+                Some(Value::Null) => {
+                    lines.push(format!("Remove the {what} of \u{201c}{name}\u{201d}"))
+                }
+                _ => {}
+            }
+        }
+        if programs.is_null() {
+            lines.push(format!("Remove the programs of \u{201c}{name}\u{201d}"));
+        }
+    }
+    lines
+}
+
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry.
 pub fn settings_extension() -> Arc<dyn SettingsExtension> {
     let about = json!({
@@ -136,6 +164,7 @@ pub fn settings_extension() -> Arc<dyn SettingsExtension> {
     )
     .staged(STAGED)
     .summarizing(summarize)
+    .card(|tx, _, v| card(tx, v))
     .extension()
 }
 
@@ -168,6 +197,16 @@ mod tests {
             })
             .unwrap(),
             None
+        );
+        let asked = json!({"s1": {"script": "b", "endScript": null}, "s2": null});
+        assert_eq!(
+            db.snapshot(|tx| -> Result<Vec<String>, store::SErr> { Ok(card(tx, &asked)) })
+                .unwrap(),
+            [
+                "Set the program of \u{201c}a schedule\u{201d} to: b",
+                "Remove the end check of \u{201c}a schedule\u{201d}",
+                "Remove the programs of \u{201c}a schedule\u{201d}",
+            ]
         );
         let removed = json!({});
         let got = db

@@ -33,7 +33,7 @@
 //!
 //! Handing the queue over is [`GateLoop::step`], run from the away watcher a few times a minute:
 //! it lists what waits in one message to the person's Telegram chat ([`batch_text`]), sends
-//! anything nobody decided in time to the phone as it came ([`UNFILTERED`]), takes a finished
+//! anything nobody decided in time to the phone as it came, takes a finished
 //! batch's cost off the chat's own token limit, and clears rows that long ago went quiet. It never
 //! interrupts an exchange the person is having on their phone, and a chat that starts fresh is
 //! handed everything still open. Every batch also lists what is already on the phone: the recent
@@ -1306,8 +1306,6 @@ fn repeat_note(earlier: &tg_sent::SentMessage) -> String {
 
 // ---- handing the queue over ----------------------------------------------------------------
 
-/// What goes in front of a row the phone gets without the chat having filtered it.
-const UNFILTERED: &str = "(unfiltered)";
 /// A batch lists at most this many rows, so one turn can decide all of it; the rest follow on the
 /// next look. It stays under [`MAX_DECISIONS`] so every row of a batch can be decided in one call.
 const MAX_BATCH_ROWS: usize = 40;
@@ -1367,9 +1365,9 @@ pub(crate) struct GateLoop {
 
 impl GateLoop {
     /// One look over every person whose phone is kept behind their Telegram chat (blocking): take
-    /// a finished batch's cost off its chat's limit, send unfiltered what nobody decided in time,
+    /// a finished batch's cost off its chat's limit, send as it is what nobody decided in time,
     /// hand over what waits, gather held items into a digest when one is due, and clear rows that
-    /// went quiet long ago. A line that is down only stops the unfiltered sends; the queue itself
+    /// went quiet long ago. A line that is down only stops the direct sends; the queue itself
     /// keeps working.
     pub(crate) fn step(&mut self, env: &StepEnv, now: i64) {
         let scale = test_fallback_scale(
@@ -1451,7 +1449,7 @@ fn close_batch(gate: &mut GateLoop, env: &StepEnv, ch: &Channel) {
 
 /// For a person who gets only what was asked for: close every waiting row nobody asked for, such
 /// as what was queued before their switch went on, so neither their Telegram chat nor the
-/// unfiltered fallback puts it on the phone.
+/// direct fallback puts it on the phone.
 fn drop_unasked(env: &StepEnv, ch: &Channel, now: i64) {
     let rows = env
         .db
@@ -1473,7 +1471,7 @@ fn drop_unasked(env: &StepEnv, ch: &Channel, now: i64) {
     }
 }
 
-/// Whether this row is due for the unfiltered fallback. Anything still waiting gets its turn; a
+/// Whether this row is due for the direct fallback. Anything still waiting gets its turn; a
 /// question or approval kept back by the hourly limit is included as well, because a held question
 /// must never be lost — only a message or alert the chat chose to hold waits for the digest. The
 /// wait counts from `since` ([`tg_ledger::fallback_due`]).
@@ -1531,14 +1529,15 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>, quiet: &Q
 /// Several messages or alerts whose wait ran out, as one message with a line for each.
 fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
     let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
-    let mut text = UNFILTERED.to_owned();
+    let mut text = String::new();
     let mut going: Vec<&Row> = Vec::new();
     for row in rows {
         let open = env.db.snapshot(|tx| tg_ledger::state_of(tx, &row.id));
         if !matches!(open, Ok(Some(State::Pending | State::Held))) {
             continue;
         }
-        let line = format!("\n\u{2022} {}", row.text.trim());
+        let gap = if text.is_empty() { "" } else { "\n" };
+        let line = format!("{gap}\u{2022} {}", row.text.trim());
         // What does not fit goes with the next look.
         if !going.is_empty() && text.chars().count() + line.chars().count() > MAX_JOINED {
             break;
@@ -1557,7 +1556,7 @@ fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
         return;
     }
     if !env.line.telegram_notify(&ch.person, &text) {
-        log::warn!("relay: undecided Telegram messages could not be sent unfiltered");
+        log::warn!("relay: undecided Telegram messages could not be sent as it came");
         return;
     }
     let wrote = env.db.write(|tx| {
@@ -1570,7 +1569,7 @@ fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
         tg_sent::record_joined(tx, &ch.profile_id, None, kind, &text, &parts, false, now)
     });
     if let Err(e) = wrote {
-        log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
+        log::warn!("relay: an direct Telegram send could not be marked: {e}");
     }
     notify::record_sent(Some(&env.rt), ch, "Helm", &text, None, None);
 }
@@ -1597,7 +1596,7 @@ fn fallback_each(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
         }
         // The row's own words, with no chat title in front: a title is a chat's name, which
         // means nothing on the phone.
-        let text = format!("{UNFILTERED} {}", row.text.trim());
+        let text = row.text.trim().to_owned();
         if matches!(row.kind, Kind::Ask | Kind::Approval) {
             let Some(ask_id) = row.ask_id.as_deref() else {
                 // A question with no buttons to send: say what it asked instead of losing it.
@@ -1630,7 +1629,7 @@ fn fallback_each(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
                 .line
                 .telegram_ask(&ch.person, ask_id, &text, &row.options)
             {
-                log::warn!("relay: a queued Telegram question could not be sent unfiltered");
+                log::warn!("relay: a queued Telegram question could not be sent as it came");
                 continue;
             }
             mark_fallback(env, ch, row, &text, &format!("asked: {}", row.text), now);
@@ -1658,7 +1657,7 @@ fn fallback_message(env: &StepEnv, ch: &Channel, row: &Row, text: &str, now: i64
         return;
     }
     if !env.line.telegram_notify(&ch.person, text) {
-        log::warn!("relay: an undecided Telegram message could not be sent unfiltered");
+        log::warn!("relay: an undecided Telegram message could not be sent as it came");
         return;
     }
     mark_fallback(env, ch, row, text, &row.text, now);
@@ -1680,7 +1679,7 @@ fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str,
             now,
         )
     }) {
-        log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
+        log::warn!("relay: an direct Telegram send could not be marked: {e}");
     }
     let from = if row.from_title.trim().is_empty() {
         "Helm"
@@ -1868,7 +1867,7 @@ fn due_day(env: &StepEnv, ch: &Channel, now: i64) -> Option<String> {
 /// own, every held row tied to it so that one `send` on that row carries them all ([`mark_sent`]),
 /// and the batch message. A day name stamps the scheduled run so the same day never digests
 /// twice; a return-to-the-keys run stamps nothing. If the hand-over fails its row still waits:
-/// five minutes later it sends the held list unfiltered, so nothing is lost. `overnight` takes
+/// five minutes later it sends the held list as it is, so nothing is lost. `overnight` takes
 /// only what the quiet hours held; without it a run takes everything.
 fn submit_digest(
     gate: &mut GateLoop,
@@ -2047,7 +2046,7 @@ fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
         );
         return;
     }
-    let mut text = format!("{UNFILTERED} Held for you today:");
+    let mut text = "Held for you today:".to_owned();
     for r in &open {
         let from = if r.from_title.trim().is_empty() {
             "a Helm chat"
@@ -2057,7 +2056,7 @@ fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
         text.push_str(&format!("\n• {from}: {}", r.flat_text()));
     }
     if !env.line.telegram_notify(&ch.person, &text) {
-        log::warn!("relay: a queued Telegram digest could not be sent unfiltered");
+        log::warn!("relay: a queued Telegram digest could not be sent as it came");
         return;
     }
     let wrote = env
@@ -3049,7 +3048,7 @@ mod tests {
                 false,
             ),
             (
-                "a row already sent unfiltered",
+                "a row already sent as it came",
                 Kind::Ask,
                 State::Fallback,
                 900_000,
