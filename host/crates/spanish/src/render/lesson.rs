@@ -45,42 +45,10 @@ pub const SECTION_MAX_WORDS_MORE: usize = 85;
 /// The longest a part's text may be.
 pub const MAX_PART_CHARS: usize = 80;
 
-/// The parts of the guide, in the order the matching tries them.
+/// The parts of the guide and what picks each, in the order the matching tries them: the ones a
+/// single telling word picks come first, so an article or a verb ending cannot crowd them out.
 const TOPICS: [(&str, &[&str]); 12] = [
     ("se", &["se"]),
-    (
-        "ser and estar",
-        &[
-            "ser",
-            "soy",
-            "eres",
-            "es",
-            "somos",
-            "son",
-            "fui",
-            "fue",
-            "fuimos",
-            "fueron",
-            "estoy",
-            "estás",
-            "esta",
-            "está",
-            "estamos",
-            "estáis",
-            "están",
-            "estuve",
-            "estuvo",
-            "estaba",
-            "estabas",
-            "estado",
-            "esté",
-            "estés",
-            "estén",
-            "estaría",
-            "estuviera",
-        ],
-    ),
-    ("por and para", &["por", "para", "porque"]),
     (
         "gustar-type verbs",
         &[
@@ -88,30 +56,18 @@ const TOPICS: [(&str, &[&str]); 12] = [
             "encantar", "molesta", "molestan", "importa", "importan", "duele", "duelen", "doler",
         ],
     ),
+    ("hace with time and weather", &["hace", "hacen"]),
     (
-        "the personal \"a\"",
+        "tener phrases",
         &[
-            "a el", "a ella", "a usted", "al", "a los", "a las", "personal",
-        ],
-    ),
-    (
-        "object pronouns and their order",
-        &[
-            "me", "te", "lo", "la", "los", "las", "le", "les", "nos", "os", "se",
-        ],
-    ),
-    (
-        "past tenses",
-        &[
-            "ó", "ía", "íamos", "ían", "aba", "abas", "ábamos", "aban", "ara", "aras", "iera",
-            "ieron", "eron",
+            "tengo", "tienes", "tiene", "tenemos", "tienen", "tenía", "tenían", "tener", "tenga",
+            "tuviera", "tuviese", "hubo que", "hay que", "tuve",
         ],
     ),
     (
         "subjunctive triggers",
         &[
             "ojalá",
-            "ojala",
             "antes de que",
             "para que",
             "a menos que",
@@ -127,35 +83,74 @@ const TOPICS: [(&str, &[&str]); 12] = [
             "cuando",
         ],
     ),
-    (
-        "agreement",
-        &[
-            "los", "las", "unos", "unas", "mucho", "muchos", "muchas", "muy", "todo", "todos",
-            "toda", "todas", "buenos", "buena", "malos", "mala", "grandes", "grande",
-        ],
-    ),
-    (
-        "tener phrases",
-        &[
-            "tengo", "tienes", "tiene", "tenemos", "tienen", "tenía", "tenían", "tener", "tenga",
-            "tuviera", "tuviese", "hubo que", "hay que", "tuve",
-        ],
-    ),
-    ("hace with time and weather", &["hace", "hacen"]),
+    ("por and para", &["por", "para", "porque"]),
     (
         "false friends",
         &[
             "éxito",
-            "exito",
             "librería",
-            "libreria",
             "actual",
             "actualmente",
             "sensato",
+            "sensible",
             "simpático",
-            "simpatico",
             "embargo",
             "rato",
+        ],
+    ),
+    (
+        "ser and estar",
+        &[
+            "ser",
+            "soy",
+            "eres",
+            "es",
+            "somos",
+            "son",
+            "fui",
+            "fue",
+            "fuimos",
+            "fueron",
+            "estoy",
+            "estás",
+            "está",
+            "estamos",
+            "estáis",
+            "están",
+            "estuve",
+            "estuvo",
+            "estaba",
+            "estabas",
+            "estado",
+            "esté",
+            "estés",
+            "estén",
+            "estaría",
+            "estuviera",
+            "listo",
+            "lista",
+        ],
+    ),
+    (
+        "past tenses",
+        &[
+            "ó", "ía", "íamos", "ían", "aba", "abas", "ábamos", "aban", "ara", "aras", "iera",
+            "ieron", "eron",
+        ],
+    ),
+    (
+        "object pronouns and their order",
+        &["me", "te", "lo", "le", "les", "nos", "os"],
+    ),
+    (
+        "the personal \"a\"",
+        &["a él", "a ella", "a usted", "a mi", "a tu", "a su"],
+    ),
+    (
+        "agreement",
+        &[
+            "unos", "unas", "mucho", "muchos", "muchas", "todo", "todos", "toda", "todas",
+            "buenos", "buenas", "grandes",
         ],
     ),
 ];
@@ -185,14 +180,13 @@ pub fn guide_topics(selection: &str, sentence: Option<&str>) -> Vec<&'static str
     for (topic, triggers) in TOPICS {
         let endings = topic == "past tenses";
         let hit = triggers.iter().any(|t| {
-            if t.contains(' ') {
-                joined.contains(&format!(" {t} "))
-            } else if endings {
+            if endings {
                 // An ending, with the accent as written: any word that ends with it (habló,
                 // comían, hablábamos…).
                 raw.iter().any(|w| w.ends_with(*t))
             } else {
-                folded.iter().any(|w| w.as_str() == *t)
+                // Both sides folded, so a trigger written with its accent still matches.
+                joined.contains(&format!(" {} ", fold(t)))
             }
         });
         if hit {
@@ -203,6 +197,16 @@ pub fn guide_topics(selection: &str, sentence: Option<&str>) -> Vec<&'static str
         }
     }
     out
+}
+
+/// The guide entries for one part: picked by the part's own words, and by its sentence only when
+/// the part alone matches nothing, so a neighbour's words do not crowd out its own.
+pub fn guide_for(part: &str, sentence: Option<&str>) -> String {
+    let mut topics = guide_topics(part, None);
+    if topics.is_empty() {
+        topics = guide_topics(part, sentence);
+    }
+    guide_entries(&topics)
 }
 
 /// The guide's entries for these topics, as the text the model reads: the topic's heading and its
@@ -590,8 +594,12 @@ fn example_carries(example: &str, selection: &str) -> bool {
             want.push(lemma);
         }
     }
+    // A part made only of small words ("se", "me") is carried by those words themselves.
     if want.is_empty() {
-        return false;
+        let have: HashSet<String> = tokenize(example).iter().map(|t| fold(t.text)).collect();
+        return tokenize(selection)
+            .iter()
+            .all(|t| have.contains(&fold(t.text)));
     }
     let have: HashSet<String> = tokenize(example)
         .iter()
@@ -602,7 +610,14 @@ fn example_carries(example: &str, selection: &str) -> bool {
                 .unwrap_or_else(|| fold(t.text))
         })
         .collect();
-    want.iter().all(|w| have.contains(w))
+    // A whole sentence is explained by its pattern: an example that swaps a noun or two still
+    // shows it, so half of a long phrase's words are enough.
+    let found = want.iter().filter(|w| have.contains(*w)).count();
+    if want.len() > 3 {
+        found * 2 >= want.len()
+    } else {
+        found == want.len()
+    }
 }
 
 /// The parts of speech a word may be and still not be required in an example.
@@ -638,7 +653,10 @@ pub fn dictionary_lines(part: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for t in tokenize(part).into_iter().take(12) {
         if let Some(info) = table.lookup(t.text) {
-            let mut line = format!("{} — {}: {}", t.text, info.lemma, info.pos);
+            let mut line = format!("{} — {}", t.text, info.lemma);
+            if !info.pos.is_empty() {
+                line.push_str(&format!(": {}", info.pos));
+            }
             if !info.gender.is_empty() {
                 line.push_str(&format!(", {}", info.gender));
             }

@@ -128,11 +128,15 @@ export const TIMEOUTS: Record<TranslateJob["task"], number> = {
   check: 25_000,
   span: 20_000,
   word: 20_000,
-  // A lesson section thinks (the quick parts call does not): measured at 25 s on "se me ha
-  // olvidado", with room for a busy server.
-  lesson_parts: 20_000,
-  lesson_section: 60_000,
+  // A lesson section thinks (the quick parts call does not): 25 to 40 s on an idle server, with
+  // room for one that is also answering a chat. The dialog is open and shows each section as it
+  // arrives, so a slow one is better than none.
+  lesson_parts: 45_000,
+  lesson_section: 150_000,
 };
+
+/** How much a lesson section may think. Enough to get the grammar right, not enough to wander. */
+export const LESSON_THINKING_TOKENS = 3_000;
 
 /** Longest text the helper will send on. */
 export const MAX_TEXT_CHARS = 60_000;
@@ -352,9 +356,9 @@ export async function translate(job: TranslateJob): Promise<Answer> {
       try {
         // A lesson section thinks: without it the model said "se" stands in for "le", which is
         // wrong. The quick parts call does not.
-        const raw = await askClaude(asked as unknown as TitleJob, prompt(strict), {
-          think: task === "lesson_section",
-        });
+        const think = task === "lesson_section";
+        const sent = think ? { ...asked, localThinkingTokens: LESSON_THINKING_TOKENS } : asked;
+        const raw = await askClaude(sent as unknown as TitleJob, prompt(strict), { think });
         const parsed =
           task === "render"
             ? parseRender(raw)

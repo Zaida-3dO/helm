@@ -54,6 +54,9 @@ export interface TitleJob {
   localBaseUrl?: string;
   localContextTokens?: number;
   localMaxOutputTokens?: number;
+  /** How much a local job that was asked to think may think, in tokens. Absent is the local
+   * default, which is sized for a chat and far too long for a quick job someone waits on. */
+  localThinkingTokens?: number;
   /** Suggestion mode (Rename chat): ask for this many options (at most 3) in the person's naming
    * style instead of one plain title. The three title lists below are titles only. */
   suggest?: number;
@@ -197,6 +200,7 @@ export function jobLaunch(job: TitleJob): { model: string; local?: LocalLaunch }
   const local: LocalLaunch = { baseUrl, model };
   if (typeof job.localContextTokens === "number" && job.localContextTokens > 0) local.contextTokens = Math.floor(job.localContextTokens);
   if (typeof job.localMaxOutputTokens === "number" && job.localMaxOutputTokens > 0) local.maxOutputTokens = Math.floor(job.localMaxOutputTokens);
+  if (typeof job.localThinkingTokens === "number" && job.localThinkingTokens >= 0) local.thinkingTokens = Math.floor(job.localThinkingTokens);
   return { model, local };
 }
 

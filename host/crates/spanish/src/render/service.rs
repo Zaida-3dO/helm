@@ -2205,8 +2205,6 @@ impl Renderer {
 
             // 2. The sections: one call each with thinking, the first one first, shown as each
             //    arrives. A section that fails is left out; the lesson stands on the rest.
-            let topics = lesson::guide_topics(&job.selection, job.sentence.as_deref());
-            let grammar = lesson::guide_entries(&topics);
             let limit = if parts.len() == 1 {
                 lesson::SECTION_MAX_WORDS_ONE
             } else {
@@ -2220,6 +2218,7 @@ impl Renderer {
                 if done_heads.contains(&part.text) {
                     continue;
                 }
+                let grammar = lesson::guide_for(&part.text, job.sentence.as_deref());
                 match self.make_section(&job, &snap, &route, part, limit, &grammar, extra.as_ref())
                 {
                     Ok(section) => {
@@ -2326,7 +2325,7 @@ impl Renderer {
                     break;
                 }
             };
-            let check = lesson::parse_section(&answer, &job.selection, limit);
+            let check = lesson::parse_section(&answer, &part.text, limit);
             if check.dropped.is_empty() && !check.too_long {
                 return Ok(EsLessonSection {
                     heading: part.text.clone(),

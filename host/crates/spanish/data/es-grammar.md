@@ -1,6 +1,6 @@
 # A short grammar guide for lessons
 
-version: 1
+version: 2
 
 A few lines on each topic, picked by simple matching against what the reader selected. The model
 is told the matching entries, so it does not have to guess. Nothing here is a rule to memorise:
@@ -24,7 +24,8 @@ it is what a lesson says when it explains.
   "está en casa", "la puerta está abierta").
 - The same adjective changes meaning: "es listo" (clever by nature), "está listo" (ready now);
   "es rico" (rich), "está rico" (tastes good).
-- "estar + participle" is a result or a passive: "está roto" (it is broken), "fue escrito por…".
+- "estar + participle" is the state something is left in ("está roto" = it is broken). The passive
+  action takes "ser": "fue escrito por ella" (it was written by her).
 
 ## por and para
 
@@ -41,21 +42,20 @@ it is what a lesson says when it explains.
   The thing liked is the subject, so the verb agrees with it: "me gusta el café", "me gustan las
   casas"; with an infinitive it stays singular ("me gusta bailar").
 - The same family: encantar, molestar, importar, doler ("me duele la cabeza"), faltar.
-- "gustar de" + infinitive is liking something as a habit: "me gusta de bailar".
+- Never "yo gusto los perros" for "I like dogs": the person liking takes "me, te, le, nos, les".
 
 ## the personal "a"
 
 - Before a direct object that is a specific person (or a pet), add "a": "veo a María", "busco a
   mi hermano". Things take no "a": "veo la casa".
 - "a" + person can repeat or clarify the indirect object: "le doy el libro a María".
-- After "ir a" (going to) the "a" is a preposition of destination, not the personal "a":
-  "voy a comer".
+- The "a" in "ir a + infinitive" ("voy a comer" = I am going to eat) is not the personal "a".
 
 ## object pronouns and their order
 
 - With two pronouns the indirect goes first, and "le/les" becomes "se" before "lo/la/los/las":
   "me lo da", "se lo doy" (I give it to him/her/you).
-- Reflexive pronouns go before the conjugated verb or attach to the infinitive or gerund:
+- Pronouns go before the conjugated verb, or attach to the end of an infinitive or gerund:
   "me lavo", "voy a lavarme", "estoy lavándome".
 - "lo" can be him, her, it or you (formal); "la" her or you (formal); the context or an
   "a + person" says which.
@@ -66,7 +66,7 @@ it is what a lesson says when it explains.
   "comí, comiste, comió…").
 - Imperfect: background, habits, things in progress ("hablaba, comía, vivía": "cuando era niño…").
 - Perfect ("he hablado"): past connected to now, "have/has" + participle.
-- "fui a + infinitive" / "iba a + infinitive": what happened (was going to happen) next.
+- "iba a + infinitive" = was going to; "fui a + infinitive" = I went to (do something).
 
 ## subjunctive triggers
 
@@ -85,8 +85,8 @@ it is what a lesson says when it explains.
 - "mucho", "todo", "cada" agree too: "muchas casas", "todos los días".
 - A participle with "haber" never agrees ("han llegado"); with "estar" or "ser" it does
   ("están casadas", "son conocidas").
-- A few adjectives shorten before a singular noun: "grande" → "gran" ("una gran casa"), "bueno" →
-  "buen" ("buenos días"), "malo" → "mal" ("un mal día").
+- A few adjectives shorten before a singular noun: "grande" → "gran" ("una gran casa"), and before
+  a masculine one "bueno" → "buen" ("un buen día"), "malo" → "mal" ("un mal día").
 
 ## tener phrases
 
@@ -108,7 +108,7 @@ it is what a lesson says when it explains.
 - "éxito" = success, not exit (that is "salida").
 - "librería" = bookshop, not library (that is "biblioteca").
 - "actual" / "actualmente" = current / currently, not "actual" in the sense of real or genuine.
-- "sensato" = sensible; "simpático" = nice, likable (not necessarily "sympathetic" in the deep
-  sense).
+- "sensible" = sensitive (English "sensible" is "sensato"); "simpático" = nice, likeable, not
+  "sympathetic" ("comprensivo").
 - "sin embargo" = however; "embargo" alone is a seizure, rarely meant in conversation.
 - "rato" = a short while ("un ratito"), not a rat.

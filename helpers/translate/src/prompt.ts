@@ -208,6 +208,7 @@ export function lessonPartsPrompt(
       "- At most 6 parts, the ones worth explaining, in the order they appear in the selection.",
       "- Every part is written exactly as it appears in the selection, accents kept.",
       "- A single word, or a unit that stands alone, is one part.",
+      "- A verb with its pronouns and little words is ONE part, never split: \"se me ha olvidado\", \"me gustan\", \"tengo que darme cuenta\", \"hace viento\". A selection that is one such unit has exactly one part.",
     ].join("\n"),
     [
       "Answer only JSON, no other text:",

@@ -1724,7 +1724,7 @@ fn the_parts_are_the_selection_split_into_what_is_worth_explaining() {
 
 #[test]
 fn the_grammar_guide_is_picked_by_simple_matching() {
-    assert_eq!(super::lesson::guide_version(), "1");
+    assert_eq!(super::lesson::guide_version(), "2");
     let topics = super::lesson::guide_topics("se me ha olvidado", None);
     assert!(topics.contains(&"se"), "{topics:?}");
     assert!(super::lesson::guide_entries(&topics).contains("## se"));

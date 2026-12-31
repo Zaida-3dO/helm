@@ -98,15 +98,14 @@ function sectionTexts(blocks: EsLessonBlock[]): string[] {
 function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   const [answer, setAnswer] = useState<EsLessonAnswer | null>(null);
   const [view, setView] = useState(0);
-  const [translation, setTranslation] = useState<string | null>(at.translation ?? null);
   const [speech, setSpeech] = useState<EsSpeechState | null>(null);
-  const [speakError, setSpeakError] = useState<string | null>(null);
+  const [speakError, setSpeakError] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [downOpen, setDownOpen] = useState(false);
   const [reasons, setReasons] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [run, setRun] = useState(0);
-  const [readError, setReadError] = useState<string | null>(null);
+  const [readError, setReadError] = useState(false);
   const sound = useRef<HTMLAudioElement | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
@@ -144,12 +143,12 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         if (!live) return;
         if (a) {
           setAnswer(a);
-          setReadError(null);
+          setReadError(false);
           misses = 0;
         } else {
           misses += 1;
           if (misses >= 3) {
-            setReadError('The lesson could not be read.');
+            setReadError(true);
             return;
           }
         }
@@ -272,9 +271,9 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
         a.onpause = () => setPlaying(false);
         a.onended = () => setPlaying(false);
         sound.current = a;
-        void a.play().catch(() => setSpeakError('The voice service answer could not be played.'));
+        void a.play().catch(() => setSpeakError(true));
       })
-      .catch((e: unknown) => setSpeakError(String((e as Error)?.message ?? e)));
+      .catch(() => setSpeakError(true));
   };
 
   const step = (delta: number) => {
@@ -305,7 +304,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
   const state = answer?.state ?? 'pending';
   const pending = state === 'pending';
-  const failed = state === 'failed' || state === 'waiting' || readError !== null;
+  const failed = state === 'failed' || state === 'waiting' || readError;
   const moreComing = pending && parts.length > 0 && sections.length < parts.length;
 
   return (
@@ -393,10 +392,12 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
           if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
         }}
       >
-        <div className="es-lesson-translate" data-testid="es-lesson-translate">
-          {translation ?? (pending ? <span className="muted">Asking the local model…</span> : null)}
-        </div>
-        {speakError && <div className="es-lesson-error muted">{speakError}</div>}
+        {at.translation && (
+          <div className="es-lesson-translate" data-testid="es-lesson-translate">
+            {at.translation}
+          </div>
+        )}
+        {speakError && <div className="es-lesson-error muted">It could not be read aloud.</div>}
 
         {parts.length > 1 && (
           <div className="es-lesson-chips" data-testid="es-lesson-chips">
@@ -416,7 +417,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
         {failed && (
           <div className="es-lesson-failed" data-testid="es-lesson-failed">
-            <p>{readError ?? answer?.reason ?? 'The lesson could not be made.'}</p>
+            <p>{state === 'waiting' ? 'The lesson cannot be made right now. Try again in a while.' : 'The lesson could not be made.'}</p>
             <button
               type="button"
               className="ui-btn ui-btn-secondary"
