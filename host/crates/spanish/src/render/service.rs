@@ -2223,14 +2223,12 @@ impl Renderer {
                     v["english"] = json!(e);
                 }
                 merge_route(&mut v, &route);
-                let answer = self
-                    .translator
+                // With no answer in time, or none that fits, the selection is explained whole.
+                self.translator
                     .run(&v)
-                    .map_err(|e| (EsRenderState::Failed, e))?;
-                lesson::parse_parts(&answer, &job.selection).ok_or((
-                    EsRenderState::Failed,
-                    "The model could not split this into parts.".to_owned(),
-                ))?
+                    .ok()
+                    .and_then(|answer| lesson::parse_parts(&answer, &job.selection))
+                    .unwrap_or_else(|| vec![lesson::whole(&job.selection)])
             };
             let _ = self
                 .db

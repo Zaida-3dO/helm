@@ -765,6 +765,9 @@ impl Translator for Script {
             // The lesson's parts: the selection split in two when it has enough words, and the
             // whole selection when it does not.
             "lesson_parts" => {
+                if text.contains("NOPARTS") {
+                    return Err("timed out".into());
+                }
                 let words: Vec<&str> = text.split_whitespace().collect();
                 let parts: Vec<Value> = if words.len() >= 3 {
                     let half = words.len().div_ceil(2);
@@ -1985,6 +1988,15 @@ fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
     };
     assert_eq!(sections(&w).len(), 1);
 
+    // Parts that never come leave the selection as one part, not a failed lesson.
+    let sel = "NOPARTS por favor y gracias";
+    w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    assert!(w.wait());
+    let whole = w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    assert_eq!(whole.state, EsRenderState::Ready, "{:?}", whole.reason);
+    assert_eq!(whole.parts.len(), 1);
+    assert_eq!(sections(&w).len(), 2);
+
     // Examples that never use the phrase: asked once more with the reasons, then the block goes
     // and the meaning stays.
     let noex = w.r.lesson(&w.pid, "NOEX favor", None, None, false).unwrap();
@@ -2001,9 +2013,9 @@ fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
         .iter()
         .any(|b| matches!(b, super::types::EsLessonBlock::Meaning { .. })));
     let asked = sections(&w);
-    assert_eq!(asked.len(), 3, "one try, and one retry");
-    assert!(asked[1].get("feedback").is_none());
-    assert!(asked[2].get("feedback").is_some());
+    assert_eq!(asked.len(), 4, "one try, and one retry");
+    assert!(asked[2].get("feedback").is_none());
+    assert!(asked[3].get("feedback").is_some());
 }
 
 #[test]

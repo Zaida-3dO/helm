@@ -52,8 +52,21 @@ const SLIPPED_WORDS: [&str; 8] = [
 
 /// The parts of the guide and what picks each, in the order the matching tries them: the ones a
 /// single telling word picks come first, so an article or a verb ending cannot crowd them out.
-const TOPICS: [(&str, &[&str]); 12] = [
-    ("se", &["se"]),
+const TOPICS: [(&str, &[&str]); 13] = [
+    (
+        "se",
+        &[
+            "se",
+            "me he olvidado",
+            "me olvido",
+            "olvidarme",
+            "darme cuenta",
+            "darse cuenta",
+            "darte cuenta",
+            "doy cuenta",
+            "da cuenta",
+        ],
+    ),
     (
         "gustar-type verbs",
         &[
@@ -62,6 +75,10 @@ const TOPICS: [(&str, &[&str]); 12] = [
         ],
     ),
     ("hace with time and weather", &["hace", "hacen"]),
+    (
+        "how long with llevar",
+        &["llevo", "llevas", "lleva", "llevamos", "llevan", "llevaba"],
+    ),
     (
         "tener phrases",
         &[
@@ -329,6 +346,14 @@ pub fn parse_parts(answer: &Value, selection: &str) -> Option<Vec<EsLessonPart>>
         None
     } else {
         Some(out)
+    }
+}
+
+/// The selection as the one part of its own lesson.
+pub fn whole(selection: &str) -> EsLessonPart {
+    EsLessonPart {
+        text: selection.trim().to_owned(),
+        kind: EsLessonPartKind::Unit,
     }
 }
 

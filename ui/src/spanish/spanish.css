@@ -535,9 +535,9 @@
 }
 .es-lesson-crow {
   display: flex;
-  justify-content: space-around;
+  justify-content: center;
   align-items: stretch;
-  gap: 6px;
+  gap: clamp(6px, 4%, 24px);
 }
 .es-lesson-cpart {
   min-width: 0;

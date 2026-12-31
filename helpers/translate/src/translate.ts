@@ -138,7 +138,7 @@ export const TIMEOUTS: Record<TranslateJob["task"], number> = {
 };
 
 /** How much a lesson section may think. Enough to get the grammar right, not enough to wander. */
-export const LESSON_THINKING_TOKENS = 800;
+export const LESSON_THINKING_TOKENS = 1_200;
 
 /** Longest text the helper will send on. */
 export const MAX_TEXT_CHARS = 60_000;

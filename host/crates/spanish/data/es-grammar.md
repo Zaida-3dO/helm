@@ -17,8 +17,10 @@ it is what a lesson says when it explains.
 - Pronominal verbs carry the pronoun as part of their meaning: "darse cuenta (de)" = to realize,
   "llamarse" = to be called, "acordarse (de)" = to remember, "levantarse" = to get up.
 - "Me he olvidado de la llave" (olvidarse de) is just as correct as "se me ha olvidado la llave":
-  there the person is the subject. A lesson may say the two are built differently, never that
-  either one is a mistake.
+  there "yo" (I) is the subject, "me" only belongs to the verb, and the thing takes "de". A lesson
+  may say the two are built differently, never that either one is a mistake.
+- In "me doy cuenta" (I realize) and "tengo que darme cuenta" the person is the subject and "me"
+  belongs to the verb "darse"; the thing realized, when it is said, follows "de".
 - "se" can also be impersonal ("se habla aquí" = people speak here) or passive ("se venden casas").
 
 ## ser and estar
@@ -40,6 +42,7 @@ it is what a lesson says when it explains.
   exchange ("pagué diez euros por él"), in some expressions ("por favor", "por la mañana").
 - How long something lasts takes "durante" or no word at all ("estuvimos dos días", "durante dos
   días"), not "por".
+- "ir por" or "ir a por" means to go and get something: "voy a por pan".
 - "para": destination and purpose ("estudio para aprender"), recipient ("es para ti"), deadline
   ("lo necesito para el lunes"), opinion ("para mí es fácil").
 - "porque" answers why; "por qué" asks why; "por que" apart is rare and formal.
@@ -100,6 +103,12 @@ it is what a lesson says when it explains.
   ("están casadas", "son conocidas").
 - A few adjectives shorten before a singular noun: "grande" → "gran" ("una gran casa"), and before
   a masculine one "bueno" → "buen" ("un buen día"), "malo" → "mal" ("un mal día").
+
+## how long with llevar
+
+- "llevar" + a length of time + the "-ando / -iendo" form says how long something has been going
+  on: "llevo dos horas esperando" = I have been waiting for two hours.
+- The verb is in the present because it is still going on, and there is no word for "for".
 
 ## tener phrases
 
