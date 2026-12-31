@@ -306,7 +306,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   const state = answer?.state ?? 'pending';
   const pending = state === 'pending';
   const failed = state === 'failed' || state === 'waiting' || readError;
-  const moreComing = pending && parts.length > 0 && sections.length < parts.length;
+  const moreComing = pending && sections.length > 0 && sections.length < parts.length;
   // What the selection says: the card's translation, else what the lesson's one part says.
   const translation = at.translation || (parts.length === 1 ? sections[0]?.en : null);
 

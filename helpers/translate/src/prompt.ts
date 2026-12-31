@@ -215,7 +215,7 @@ export function lessonPartsPrompt(
       "- A small joining word every beginner knows (\"y\", \"o\", \"pero\", \"porque\") is never a part on its own.",
       "- Every part is written exactly as it appears in the selection, accents kept.",
       "- A single word, or a unit that stands alone, is one part.",
-      "- A verb with its pronouns and little words is ONE part, never split: \"se me ha olvidado\", \"me gustan\", \"tengo que darme cuenta\", \"hace viento\". A selection that is one such unit has exactly one part.",
+      "- A verb with its pronouns and little words is ONE part, never split: \"se me ha olvidado\", \"me gustan\", \"tengo que darme cuenta\", \"hace viento\", \"me he olvidado de la llave\" (the verb keeps what its \"de\" or \"a\" asks for). A selection that is one such unit has exactly one part.",
     ].join("\n"),
     [
       "Answer only JSON, no other text:",

@@ -43,6 +43,8 @@ pub const SECTION_MAX_WORDS_MORE: usize = 110;
 pub const MAX_PART_CHARS: usize = 80;
 /// A selection of up to this many words is one part.
 const LONE_PART_WORDS: usize = 4;
+/// Joining words every beginner knows: not worth a section of their own.
+const JOINING_WORDS: [&str; 7] = ["y", "e", "o", "u", "ni", "pero", "porque"];
 /// From this many words on, an example need carry only half of a part's content words.
 const LONG_PHRASE_WORDS: usize = 3;
 /// Small Spanish words that never belong in an English sentence unless it quotes them.
@@ -323,6 +325,9 @@ pub fn parse_parts(answer: &Value, selection: &str) -> Option<Vec<EsLessonPart>>
             continue;
         }
         if !sel_folded.contains(&fold_of(text)) {
+            continue;
+        }
+        if JOINING_WORDS.contains(&fold_of(text).as_str()) {
             continue;
         }
         let kind = match p.get("kind").and_then(Value::as_str).unwrap_or("phrase") {

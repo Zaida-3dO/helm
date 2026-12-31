@@ -1879,6 +1879,13 @@ fn the_parts_are_the_selection_split_into_what_is_worth_explaining() {
         super::lesson::parse_parts(&capped, sel).unwrap().len(),
         super::lesson::MAX_PARTS
     );
+    // A joining word is not a part of its own.
+    let joined = json!({"parts": [
+        {"text": "me gustan", "kind": "unit"},
+        {"text": "pero", "kind": "word"}
+    ]});
+    let got = super::lesson::parse_parts(&joined, "me gustan pero no").unwrap();
+    assert_eq!(got.len(), 1);
     // Nothing left is no answer. (A single word is its own part whatever the model answered,
     // so these are several words.)
     assert!(super::lesson::parse_parts(&json!({"parts": []}), "me gustan").is_none());
