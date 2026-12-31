@@ -40,7 +40,8 @@ const CHAT_COLUMNS: &str = concat!(
     ", c.fast_mode",
     ", c.sidebar_state",
     ", sm.summary, sm.summary_at",
-    ", c.rollover_tokens, c.end_check"
+    ", c.rollover_tokens, c.end_check",
+    ", (SELECT json_group_array(g.tag) FROM chat_tags g WHERE g.chat_id = c.id)"
 );
 
 /// Nest a chat under a parent, or under none. `here` says whether the parent runs on this PC.
@@ -127,6 +128,10 @@ fn chat_from_row(r: &Row<'_>, revision: i64) -> rusqlite::Result<ChatRecord> {
         summary_at: r.get(35)?,
         rollover_tokens: r.get(36)?,
         end_check: r.get(37)?,
+        tags: r
+            .get::<_, Option<String>>(38)?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default(),
     })
 }
 

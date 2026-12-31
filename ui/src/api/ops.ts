@@ -185,6 +185,7 @@ export function chatOps(api: Api) {
       api<ChatRecord>('chat_fork', { chatId, forkId: globalThis.crypto.randomUUID(), ...opts }),
     /** User-only: mute keeps a chat out of the badge, needs-you, toasts and the tray. */
     mute: (chatId: string, muted: boolean) => api<ChatRecord>('chat_mute', { chatId, muted }),
+    setTags: (chatId: string, tags: string[]) => api<ChatRecord>('chat_set_tags', { chatId, tags }),
     /** Out of the attention groups until something new happens in the chat. */
     markAddressed: (chatId: string) => api<null>('attention_address', { chatId }),
     /** Out of the attention groups until `until` (Unix ms) or new activity; null unsnoozes. */

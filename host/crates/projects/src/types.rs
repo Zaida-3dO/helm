@@ -208,6 +208,10 @@ pub struct SidebarRow {
     pub state: Option<helm_chats::types::ChatState>,
     /// The chat holds an unsent draft: drawn as a small pencil before the age.
     pub has_draft: bool,
+    /// The chat's tags; left out when it has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub tags: Vec<String>,
     /// The profile the chat belongs to; left out when the chat has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -80,6 +80,7 @@ pub fn fake_record(id: &str, title: &str, revision: i64) -> ChatRecord {
         summary_at: None,
         rollover_tokens: None,
         end_check: None,
+        tags: Vec::new(),
     }
 }
 

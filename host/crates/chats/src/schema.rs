@@ -74,6 +74,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-card-answers", card_answers)
         .initializer("chats-start-sizes", crate::startsize::init)
         .initializer("chats-moved-rows", crate::moving::init)
+        .initializer("chats-tags", crate::tags::init)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)

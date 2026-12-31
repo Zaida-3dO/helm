@@ -170,6 +170,10 @@ export class SidebarActions {
     await this.d.data.refetch([row.chatId]);
   }
 
+  async setTags(row: SidebarRow, tags: string[]): Promise<void> {
+    await this.run(() => this.d.ops.setTags(row.chatId, tags));
+  }
+
   async mute(row: SidebarRow, muted: boolean): Promise<void> {
     await this.run(() => this.d.ops.mute(row.chatId, muted));
     await this.d.data.refetch([row.chatId]);

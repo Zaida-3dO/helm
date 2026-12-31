@@ -56,6 +56,10 @@ state?: ChatState,
  */
 hasDraft: boolean, 
 /**
+ * The chat's tags; left out when it has none.
+ */
+tags?: Array<string>, 
+/**
  * The profile the chat belongs to; left out when the chat has none.
  */
 profileId?: string, 

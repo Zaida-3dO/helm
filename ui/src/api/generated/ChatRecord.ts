@@ -116,4 +116,8 @@ rolloverTokens?: number,
  * every turn and sends the turn back once, with its output, when it fails. Left out when the
  * job declares none.
  */
-endCheck?: string, };
+endCheck?: string, 
+/**
+ * The chat's tags ([`crate::tags`]).
+ */
+tags?: Array<string>, };

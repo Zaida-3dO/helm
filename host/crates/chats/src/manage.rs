@@ -53,6 +53,7 @@ pub fn register(reg: &mut OpRegistry) {
         .blocking("attachment_put", OpClass::Maintenance, attachment_put)
         .blocking("side_chat_resolve", OpClass::Maintenance, side_chat_resolve)
         .blocking("chat_mute", OpClass::Maintenance, chat_mute)
+        .blocking("chat_set_tags", OpClass::Maintenance, chat_set_tags)
         .blocking("triage_retry", OpClass::Maintenance, triage_retry)
         .blocking("attention_address", OpClass::Maintenance, attention_address)
         .blocking("attention_snooze", OpClass::Maintenance, attention_snooze)
@@ -463,6 +464,32 @@ fn chat_mute(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 return Ok(false);
             }
             crate::mute::set_muted(tx, &a.chat_id, a.muted, helm_core::now_ms())?;
+            Ok::<_, rusqlite::Error>(true)
+        })
+        .map_err(sql)?;
+    if !found {
+        return Err(not_found());
+    }
+    to_value(&changed(ctx, &a.chat_id)?)
+}
+
+/// `chat_set_tags`: replace a chat's tags.
+fn chat_set_tags(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct A {
+        chat_id: String,
+        tags: Vec<String>,
+    }
+    let a: A = parse_args(args)?;
+    let tags = crate::tags::normalize(&a.tags).map_err(ApiError::bad_args)?;
+    let db = ctx.services.need::<Database>()?;
+    let found = db
+        .write(|tx| {
+            if !exists(tx, &a.chat_id)? {
+                return Ok(false);
+            }
+            crate::tags::set(tx, &a.chat_id, &tags)?;
             Ok::<_, rusqlite::Error>(true)
         })
         .map_err(sql)?;

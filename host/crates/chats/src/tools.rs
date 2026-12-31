@@ -191,6 +191,10 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
     };
     m["projectId"] = json!(board.as_ref().map(|b| b.id.as_str()));
     m["projectName"] = json!(board.as_ref().map(|b| b.name.as_str()));
+    let tags = crate::tags::of(tx, id)?;
+    if !tags.is_empty() {
+        m["tags"] = json!(tags);
+    }
     let profile = chat_profile(tx, id);
     m["profileId"] = json!(profile.as_ref().map(|p| p.0.as_str()));
     m["profileName"] = json!(profile.as_ref().map(|p| p.1.as_str()));
@@ -371,7 +375,7 @@ fn mirror_metas(
             .ok()
             .flatten()
         });
-        let meta = json!({
+        let mut meta = json!({
             "link": chat_link(&id, None),
             "chatId": id,
             "title": rec["title"],
@@ -395,6 +399,9 @@ fn mirror_metas(
             "deviceId": uid,
             "deviceName": device_name,
         });
+        if rec["tags"].as_array().is_some_and(|t| !t.is_empty()) {
+            meta["tags"] = rec["tags"].clone();
+        }
         out.push(MirrorMeta {
             meta,
             person,
@@ -419,6 +426,15 @@ fn mirror_shown_to(tx: &Transaction<'_>, m: &MirrorMeta, profile_id: &str) -> bo
         .flatten();
     person.is_some_and(|p| m.person.as_deref() == Some(p.as_str()) || m.shared.contains(&p))
 }
+
+/// Whether the chat is tagged to be kept: tidying up neither lists nor archives it.
+fn is_kept(meta: &Value) -> bool {
+    meta["tags"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|t| t == crate::tags::LONG_LIVED))
+}
+
+const KEPT_REFUSAL: &str = "That chat is tagged long-lived, so tidying up leaves it alone. Only when the user asked for this very chat to be archived: take the tag off first (app_chat update, tags without long-lived), then archive it.";
 
 fn meta(ctx: &ToolCtx, id: &str) -> Result<Value, ToolError> {
     let boards = Boards::of(&ctx.services);
@@ -510,6 +526,11 @@ fn list_chats(ctx: &ToolCtx, a: Value) -> ToolResult {
         return Err(refuse("query is at most 512 bytes and 12 words."));
     }
     let archived = a.get("archived").and_then(Value::as_bool).unwrap_or(false);
+    // A list asked for to tidy up names no chat that is to be kept.
+    let for_cleanup = a
+        .get("forCleanup")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let include_current = a
         .get("includeCurrent")
         .and_then(Value::as_bool)
@@ -583,6 +604,9 @@ fn list_chats(ctx: &ToolCtx, a: Value) -> ToolResult {
                     },
                     Cand::Mirror(m) => (m.meta.clone(), None, Some(m)),
                 };
+                if for_cleanup && is_kept(&m) {
+                    continue;
+                }
                 // The board it is shown on; a folder project's id lists the chats running there.
                 if let Some(p) = project.as_deref() {
                     if m["projectId"].as_str() != Some(p)
@@ -2495,6 +2519,15 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                 .to_owned(),
         )),
     };
+    // The chat's tags, replaced by the list given.
+    let tags = match a.get("tags") {
+        None => None,
+        Some(v) => {
+            let list: Vec<String> = serde_json::from_value(v.clone())
+                .map_err(|_| refuse("tags is a list of short words; [] removes them all."))?;
+            Some(crate::tags::normalize(&list).map_err(refuse)?)
+        }
+    };
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
         // Where it is filed, its name and who has it can change while it stays put away.
@@ -2508,6 +2541,7 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                     "chatId",
                     "reason",
                     "projectId",
+                    "tags",
                     "title",
                     "muted",
                     "profileId",
@@ -2525,6 +2559,7 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     // Mute, roll-over size, profile and sharing have no Undo of their own: the user is shown a
     // notice with Undo.
     let fields_before = if muted.is_some()
+        || tags.is_some()
         || rollover.is_some()
         || end_check.is_some()
         || ["profileId", "shareWith", "unshareFrom"]
@@ -2623,6 +2658,10 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     }
     if let Some(muted) = muted {
         ctx.op("chat_mute", json!({"chatId": id, "muted": muted}))
+            .await?;
+    }
+    if let Some(tags) = &tags {
+        ctx.op("chat_set_tags", json!({"chatId": id, "tags": tags}))
             .await?;
     }
     if let Some(tokens) = rollover {
@@ -2739,6 +2778,16 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
             ))
         }
     };
+    if archived {
+        let found = match mirrored(&ctx, &id)? {
+            Some(m) => Some(m),
+            None => meta(&ctx, &id).ok(),
+        };
+        // A roll over puts this session away itself; its successor keeps the tags.
+        if found.as_ref().is_some_and(is_kept) && !crate::rollover::rolling_over(&id) {
+            return Err(refuse(KEPT_REFUSAL));
+        }
+    }
     // A chat on another PC is put away, or brought back, there.
     if let Some(remote) = remote_for(&ctx, &id) {
         let acting = caller_hub_person(&ctx).await?;
@@ -2983,6 +3032,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "profile": {"type": "string", "description": "Retired spelling of person."},
                     "device": {"type": "string", "description": "One device (name or id), or \"any\" for every paired PC; unset: this PC."},
                     "archived": {"type": "boolean"},
+                    "forCleanup": {"type": "boolean", "description": "Pass true when looking for chats to archive or tidy: chats tagged long-lived are left out."},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                     "offset": {"type": "integer", "minimum": 0, "maximum": 100000},
                     "includeCurrent": {"type": "boolean"},
@@ -2992,7 +3042,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
             ),
         )
         .guidelines(
-            "Each chat has its id, title, the board it is shown on (projectId, projectName; null while it is on none), the folder it runs in (folderProjectId, folderPath), its status, whether it is archived, the profile it belongs to (profileId, profileName) and the device it runs on (deviceName). projectId lists one board's chats (a folder project's id lists the chats running in that folder).
+            "Each chat has its id, title, the board it is shown on (projectId, projectName; null while it is on none), the folder it runs in (folderProjectId, folderPath), its status, whether it is archived, its tags (a long-lived one is never archived in a tidy-up: pass forCleanup when looking for chats to archive), the profile it belongs to (profileId, profileName) and the device it runs on (deviceName). projectId lists one board's chats (a folder project's id lists the chats running in that folder).
 By default the list covers your own profile's chats, including chats shared with it, on this PC. List other people's chats only when the user asks for them: person names one person (their profile's name or id, or their hub person id) or is \"any\" for every profile, and device names one device (its name or id) or is \"any\" for every paired PC; both \"any\" covers every person on every device. A chat another PC runs is found by its title only.",
         ),
         list_chats,
@@ -3117,12 +3167,13 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. endCheck is the command the job's own check runs at the end of every turn (null clears it). device moves the chat to another paired PC, with its history, side chats and earlier sessions; it must be idle, the call carries nothing else, and the user is shown a notice with Move back. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin, unpin or tag a chat (tags; long-lived keeps it from being tidied away), change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. endCheck is the command the job's own check runs at the end of every turn (null clears it). device moves the chat to another paired PC, with its history, side chats and earlier sessions; it must be idle, the call carries nothing else, and the user is shown a notice with Move back. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
                     "title": {"type": "string", "minLength": 1, "maxLength": 512},
                     "pinned": {"type": "boolean"},
+                    "tags": {"type": "array", "items": {"type": "string", "maxLength": 32}, "maxItems": 8, "description": "Replaces the chat's tags; [] removes them. long-lived keeps a chat: tidying up never lists or archives it."},
                     "projectId": {"type": "string"},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
@@ -3807,6 +3858,24 @@ mod tests {
         )
         .await;
         assert_eq!(r["result"]["chats"].as_array().unwrap().len(), 2);
+        // A chat tagged long-lived is listed as such, left out of a tidy-up's list and not
+        // archived by another chat until the tag is off.
+        let tag = |tags: Value| json!({"chatId": b, "tags": tags});
+        let r = call(&h, &t, &a, "app_update_chat", tag(json!(["Long lived"]))).await;
+        assert_eq!(r["result"]["tags"], json!(["long-lived"]), "{r}");
+        for (args, listed) in [(json!({}), 1), (json!({"forCleanup": true}), 0)] {
+            let r = call(&h, &t, &a, "app_list_chats", args).await;
+            assert_eq!(
+                r["result"]["chats"].as_array().unwrap().len(),
+                listed,
+                "{r}"
+            );
+        }
+        let archive = json!({"chatId": b});
+        let r = call(&h, &t, &a, "app_set_chat_archived", archive.clone()).await;
+        assert!(r["error"].as_str().unwrap().contains("long-lived"), "{r}");
+        let r = call(&h, &t, &a, "app_update_chat", tag(json!([]))).await;
+        assert_eq!(r["result"].get("tags"), None, "{r}");
         let r = call(&h, &t, &a, "app_read_chat", json!({"chatId": b})).await;
         assert_eq!(r["result"]["chat"]["chatId"], b);
         // Every chat names its link, and so does each message, for the agent to hand back.

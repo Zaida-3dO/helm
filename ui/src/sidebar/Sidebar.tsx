@@ -33,7 +33,7 @@ import { panelStore } from '../panel/registry.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
-import { chatMenuItems, projectMenuItems } from './menus.ts';
+import { chatMenuItems, projectMenuItems, tagLabel, tagsPrompt } from './menus.ts';
 import { buildList, chatAncestors, chatIndent, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxRows, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
 import { patchExpanded } from './state.ts';
 import { setVisibleOrder } from './rowOrder.ts';
@@ -55,6 +55,7 @@ import {
   IconMute,
   IconPause,
   IconPin,
+  IconTag,
   IconPlus,
   IconQuit,
   IconRename,
@@ -567,6 +568,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           markUnread: () => void act.markUnread(row),
           pin: (p) => void act.pin(row, p),
           mute: (m) => void act.mute(row, m),
+          setTags: (t) => void act.setTags(row, t),
+          editTags: () => setPrompt(tagsPrompt(row.tags ?? [], (t) => act.setTags(row, t))),
           archive: () => archiveRow(row),
           restore: () => void act.restore(row),
           remove: () => setConfirm(deleteChatConfirm(row, () => act.remove(row))),
@@ -1422,6 +1425,12 @@ function ChatRow({
         <IconMute size={11} />
       </span>
     );
+  if (r.tags?.length)
+    titleMarks.tags = (
+      <span className="sb-muted" data-testid="row-tags" role="img" aria-label={`Tags: ${r.tags.map(tagLabel).join(', ')}`} title={`Tags: ${r.tags.map(tagLabel).join(', ')}`}>
+        <IconTag size={11} />
+      </span>
+    );
   if (folded)
     titleMarks.children = (
       <span className="sb-agg" data-testid="chat-agg" title={`${item.children} started chats under ${r.title}`}>
@@ -1481,7 +1490,7 @@ function ChatRow({
       </Marks>
     );
   rightMarks.age = <span className="sb-age">{age(r.updatedAt, now)}</span>;
-  const tOrder = titleCluster({ muted: r.muted, shared: sharedBy !== null, children: item.children, expanded: item.expanded });
+  const tOrder = titleCluster({ muted: r.muted, tagged: !!r.tags?.length, shared: sharedBy !== null, children: item.children, expanded: item.expanded });
   const order = rightCluster({ chip: chip !== null, queue: queued !== null, marks: flagged || status !== null });
   const wrap = useRef<HTMLDivElement>(null);
   return (

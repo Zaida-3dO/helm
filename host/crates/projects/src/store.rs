@@ -1249,6 +1249,7 @@ fn row_from(r: &Row<'_>, revision: i64) -> rusqlite::Result<RawRow> {
             pinned,
             unread: false,
             muted: false,
+            tags: Vec::new(),
             stalled: false,
             local: false,
             local_ahead: None,
@@ -1465,6 +1466,7 @@ fn finish(
             if let Some(c) = helm_chats::archive::chat_record(tx, &r.row.chat_id, r.row.revision)? {
                 r.row.unread = c.unread.mark_token.is_some() || c.unread.completion_id.is_some();
                 r.row.muted = c.muted;
+                r.row.tags = c.tags;
                 // The row's own open item: expanded for every PC that views the chat.
                 // Folded stays left out rather than written as false.
                 r.row.expanded = c

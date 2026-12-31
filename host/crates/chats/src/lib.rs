@@ -124,6 +124,7 @@ pub mod startsize;
 pub mod store;
 pub mod submit;
 pub mod summary;
+pub mod tags;
 pub mod thumbs;
 pub mod tidy;
 mod timeline;

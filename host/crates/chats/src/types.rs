@@ -233,6 +233,10 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub end_check: Option<String>,
+    /// The chat's tags ([`crate::tags`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub tags: Vec<String>,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a
