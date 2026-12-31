@@ -102,8 +102,17 @@ pub fn relative_future(at: i64, now: i64) -> String {
 /// The local date and time, e.g. "Fri, Jan 15, 08:00 AM" — the page's own words for it, in the
 /// machine's clock.
 pub fn date_time_text(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|d| d.format("%a, %b %-d, %I:%M %p").to_string())
+    clock_text(&chrono::Local, ms, "%a, %b %-d, %I:%M %p")
+}
+
+/// An instant in the given clock, in the given form; nothing for one no clock can show.
+pub(crate) fn clock_text<Z: chrono::TimeZone>(zone: &Z, ms: i64, form: &str) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    zone.timestamp_millis_opt(ms)
+        .single()
+        .map(|d| d.format(form).to_string())
         .unwrap_or_default()
 }
 
@@ -286,6 +295,11 @@ mod tests {
             relative_future(NOW + 3 * 86_400_000 + 4 * 3_600_000, NOW),
             "in 3d 4h"
         );
-        assert_eq!(date_time_text(NOW), "Fri, Jan 15, 08:00 AM");
+        // The machine's clock, not UTC: an hour ahead reads an hour later.
+        let ahead = chrono::FixedOffset::east_opt(3600).unwrap();
+        let form = "%a, %b %-d, %I:%M %p";
+        assert_eq!(clock_text(&chrono::Utc, NOW, form), "Fri, Jan 15, 08:00 AM");
+        assert_eq!(clock_text(&ahead, NOW, form), "Fri, Jan 15, 09:00 AM");
+        assert_eq!(date_time_text(NOW), clock_text(&chrono::Local, NOW, form));
     }
 }

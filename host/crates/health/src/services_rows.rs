@@ -2,6 +2,7 @@
 //! about one service, as its state, its tone and its lines. The same words the Health place drew
 //! before the rows moved to the host.
 
+use crate::schedule_model::clock_text;
 use crate::Tone;
 use helm_services::Service;
 
@@ -51,9 +52,7 @@ fn size(bytes: u64) -> String {
 
 /// One instant as the page said it: "Jan 15, 08:00 AM", in the machine's clock.
 fn when(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|d| d.format("%b %-d, %I:%M %p").to_string())
-        .unwrap_or_default()
+    clock_text(&chrono::Local, ms, "%b %-d, %I:%M %p")
 }
 
 fn capitalise(s: &str) -> String {

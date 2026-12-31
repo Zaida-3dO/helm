@@ -336,8 +336,16 @@ pub fn tool_rows(
             scrub,
         )];
     };
-    let no_statuses: Vec<ServerStatus> = Vec::new();
-    let statuses: &[ServerStatus] = statuses.value().unwrap_or(&no_statuses);
+    // Without what the last checks said, a server that failed would read "Ready".
+    let Some(statuses) = statuses.value() else {
+        return vec![could_not_look(
+            "tools",
+            Icon::Bolt,
+            "Tool servers",
+            statuses.why(),
+            scrub,
+        )];
+    };
     let no_presets: Vec<McpPreset> = Vec::new();
     let presets: &[McpPreset] = presets.value().unwrap_or(&no_presets);
     let by_id: BTreeMap<&str, &ServerStatus> =
@@ -1002,6 +1010,15 @@ mod tests {
             .meta,
             "Could not look"
         );
+        // Nor is a server called ready when what the last checks said could not be read.
+        let blind = tool_rows(
+            ok(vec![mcp_server(|_| {})]),
+            fail(),
+            ok(vec![]),
+            Scrub::Keep,
+        );
+        assert_eq!(blind.len(), 1);
+        assert_eq!(row(&blind, "tools").meta, "Could not look");
     }
 
     #[test]

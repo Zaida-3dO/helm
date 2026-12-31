@@ -4,7 +4,7 @@
 // (host/crates/health), where the honesty rules are tested, and drawn as they come: a snapshot,
 // with the header's Re-check looking again.
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Place, usePlaceOpen } from '../panel/Place.tsx';
 import { useShell } from '../shell/context.ts';
 import { healthOps, type HealthRow, type HealthSnapshot } from '../api/health.ts';
@@ -30,6 +30,8 @@ const GLYPH: Record<HealthRow['icon'], ReactNode> = {
   alert: <IconAlert size={15} />,
 };
 
+const EVERY_MS = 15_000;
+
 const timeText = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** The place: mounted only while it is the open place, so every open looks again. */
@@ -43,7 +45,11 @@ function OpenHealth() {
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const looking = useRef(false);
+
   const load = useCallback(() => {
+    if (looking.current) return;
+    looking.current = true;
     setBusy(true);
     void (async () => {
       try {
@@ -52,13 +58,19 @@ function OpenHealth() {
       } catch (e) {
         setFailed(String((e as Error)?.message ?? e));
       } finally {
+        looking.current = false;
         setBusy(false);
       }
     })();
   }, [shell.api]);
 
+  // It looks again by itself only while it is on screen.
   useEffect(() => {
     void load();
+    const timer = setInterval(() => {
+      if (!document.hidden) void load();
+    }, EVERY_MS);
+    return () => clearInterval(timer);
   }, [load]);
 
   // To the Approve card; with none waiting, to the schedules, where saving the program approves it.
@@ -91,14 +103,14 @@ function OpenHealth() {
     >
       <div className="health" data-testid="health-place">
         <div className="health-when" data-testid="health-checked">
-          {snapshot
+          {failed
+            ? `The look could not finish: ${failed}${snapshot ? ` This is from ${timeText(snapshot.checkedAt)}.` : ''}`
+            : snapshot
             ? `Looked at ${timeText(snapshot.checkedAt)}`
-            : failed
-            ? `The look could not finish: ${failed}`
             : 'Looking…'}
         </div>
         {!snapshot ? (
-          <LoadingItems rows={4} />
+          !failed && <LoadingItems rows={4} />
         ) : (
           snapshot.groups.map((g) => (
             <div key={g.id} data-testid={`health-group-${g.id}`}>
