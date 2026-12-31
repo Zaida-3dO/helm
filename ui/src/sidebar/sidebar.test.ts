@@ -250,9 +250,11 @@ test('the sidebar data drops a closed project rows, brings them back on reopen a
     summary: 'About the plan. It waits on review.', summaryAt: 9,
     // Moved to another profile and shared back: the row says so, or the list and the menu's tick keep the old one.
     profileId: 'o', sharedWith: ['h'],
+    tags: ['long-lived'],
   } as unknown as ChatRecord);
   assert.equal(data.row('y')?.summary, 'About the plan. It waits on review.');
   assert.equal(data.row('y')?.summaryAt, 9);
+  assert.deepEqual(data.row('y')?.tags, ['long-lived']);
   assert.deepEqual([data.row('y')?.profileId, data.row('y')?.sharedWith], ['o', ['h']]);
 });
 
