@@ -3298,6 +3298,17 @@ impl LocalModels for LocalService {
         }
     }
 
+    fn checked_catalogue(&self) -> Vec<LocalModelInfo> {
+        let st = self.settings();
+        std::thread::scope(|sc| {
+            for server in st.servers.iter().filter(|x| x.enabled) {
+                let st = &st;
+                sc.spawn(move || self.refresh_one(st, server));
+            }
+        });
+        self.catalogue(false)
+    }
+
     fn off_servers(&self) -> Vec<helm_chats::types::OffServer> {
         self.off()
     }

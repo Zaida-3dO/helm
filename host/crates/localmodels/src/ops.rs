@@ -91,15 +91,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
         // Each enabled server is asked at once, so one that does not answer holds up none of the
         // others; what they said replaces the last-seen list (loaded, windows), as a refresh does.
         let s = svc(ctx)?;
-        let st = s.settings();
-        std::thread::scope(|sc| {
-            for server in st.servers.iter().filter(|x| x.enabled) {
-                let (s, st) = (&s, &st);
-                sc.spawn(move || s.refresh_one(st, server));
-            }
-        });
         to_value(&RefreshResult {
-            models: LocalModels::catalogue(&*s, false),
+            models: LocalModels::checked_catalogue(&*s),
             notes: s.server_notes(),
         })
     })

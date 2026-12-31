@@ -30,7 +30,7 @@
         "form-action": "'none'",
         "frame-src": "http://helmfile.localhost helmfile: http://helmpage.localhost helmpage:",
         "object-src": "'none'",
-        "media-src": "http://helmfile.localhost helmfile:"
+        "media-src": "http://helmfile.localhost helmfile: data:"
       },
       "dangerousDisableAssetCspModification": [
         "style-src"

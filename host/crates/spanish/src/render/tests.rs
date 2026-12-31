@@ -2248,3 +2248,83 @@ fn the_lesson_model_is_a_setting_of_its_own() {
         .lesson_model
         .is_none());
 }
+
+/// Two servers share the graphics card. `stale` is the list as last seen, `now` what they answer.
+struct TwoServers {
+    stale: Vec<helm_chats::types::LocalModelInfo>,
+    now: Vec<helm_chats::types::LocalModelInfo>,
+    asked: AtomicBool,
+}
+
+impl helm_chats::local::LocalModels for TwoServers {
+    fn knows(&self, _: &str) -> bool {
+        true
+    }
+    fn server(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<helm_chats::local::LocalServer, String> {
+        Err("off".into())
+    }
+    fn prepare(
+        &self,
+        _: &helm_chats::local::LocalTurn,
+        _: &dyn Fn(&str),
+    ) -> Result<String, String> {
+        Err("off".into())
+    }
+    fn finished(&self, _: &str, _: &str, _: &str) {}
+    fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
+        self.stale.clone()
+    }
+    fn checked_catalogue(&self) -> Vec<helm_chats::types::LocalModelInfo> {
+        self.asked.store(true, Ordering::SeqCst);
+        self.now.clone()
+    }
+}
+
+#[test]
+fn a_job_goes_to_the_model_on_the_card_and_never_calls_up_another() {
+    let row = |id: &str, kind: &str, loaded: Option<bool>| -> helm_chats::types::LocalModelInfo {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "model": id, "server": "s", "kind": kind,
+            "contextTokens": null, "comfortTokens": null, "stepUp": null, "sizeBytes": null,
+            "loaded": loaded, "reachable": true, "startable": false, "hidden": false,
+            "bestFor": "",
+        }))
+        .unwrap()
+    };
+    let list = |big: Option<bool>, small: Option<bool>| {
+        vec![
+            row("local/strata/big", "strata", big),
+            row("local/llama/small", "llamacpp", small),
+        ]
+    };
+    let pick = |stale, now, preferred: Option<&str>| {
+        let lm = TwoServers {
+            stale,
+            now,
+            asked: AtomicBool::new(false),
+        };
+        let id = super::translator::choose_model(&lm, preferred).map(|m| m.id);
+        (id.unwrap_or_default(), lm.asked.load(Ordering::SeqCst))
+    };
+    let small_on = || list(Some(false), Some(true));
+    // An old list does not say which is loaded: the servers are asked, and the loaded one is it.
+    assert_eq!(
+        pick(list(None, None), small_on(), None),
+        ("local/llama/small".to_owned(), true)
+    );
+    // A list that says it is believed, and nobody is asked again.
+    assert_eq!(
+        pick(small_on(), vec![], None),
+        ("local/llama/small".to_owned(), false)
+    );
+    // The reader's own choice stands, loaded or not.
+    assert_eq!(
+        pick(list(None, None), small_on(), Some("local/strata/big")),
+        ("local/strata/big".to_owned(), true)
+    );
+}

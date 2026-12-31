@@ -78,6 +78,14 @@ export const MAX_PROFILE_TITLES = 20;
 const MAX_CONTEXT_TITLE_CHARS = 120;
 export const FIRST_REQUEST_CHARS = 4_000;
 export const MODEL = "haiku";
+/** What a local job's request says to keep it from thinking. A llama.cpp server passes over
+ * `thinking` and reads only its chat template's own switches: `enable_thinking` where the template
+ * has one, and `reasoning_effort` where it cannot be off at all (Glimmer: "low" is a line of
+ * thinking, its default a page). A server or template without a switch ignores it. */
+export const NO_THINKING_BODY = {
+  thinking: { type: "disabled" },
+  chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" },
+};
 /** How long a finished or timed-out claude may take to exit by itself before it is killed. */
 export const EXIT_GRACE_MS = 2_000;
 
@@ -267,7 +275,7 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
     // In gateway mode Claude Code leaves `thinking` out of the body when the budget is zero, and
     // a local server then reads "absent" as "think": the job writes thousands of reasoning tokens.
     // Say it off in the body too, so the two agree.
-    if (!opts.think && launch.local) env.CLAUDE_CODE_EXTRA_BODY = JSON.stringify({ thinking: { type: "disabled" } });
+    if (!opts.think && launch.local) env.CLAUDE_CODE_EXTRA_BODY = JSON.stringify(NO_THINKING_BODY);
     const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let out = "";
     let done = false;

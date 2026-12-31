@@ -12,15 +12,15 @@ import { Markdown } from '../markdown/index.ts';
 import type { LinkTarget } from '../markdown/index.ts';
 import { useShell } from '../shell/context.ts';
 import { WheelMark } from '../ui/status/WheelMark.tsx';
-import { decorate } from './decorate.ts';
+import { decorate, unitRanges } from './decorate.ts';
 import { lettersOf, noteFor, showsSpanish, splitSentences } from './model.ts';
 import { sentenceIn } from './select-card.ts';
-import { closeCard, openCard } from './WordCard.tsx';
+import { closeCard, markUnits, openCard } from './WordCard.tsx';
 import { spanishStoreFor, type SpanishStore } from './store.ts';
 import { observeRow } from './views.ts';
 import './spanish.css';
 
-/** No unit marked: the shared empty set, so the decorate callback does not change. */
+/** No unit marked. */
 const NO_UNITS: ReadonlySet<string> = new Set();
 
 /** How long the pointer rests on a word before its card shows, and on his own bubble before the original does. */
@@ -90,15 +90,15 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
   const { words, fixes } = r;
   const card = useSyncExternalStore(store.subscribe, () => store.cardStateKey());
   const cardState = store.cardState();
-  // The decorate callback must stay put while no unit is marked: every run of it splits the text
-  // nodes, and that would clear a selection the card was opened from — and with it the toolbar
-  // and the copy. The shared empty set is what keeps it put for a selection card.
   const unitKeys = useMemo(() => {
     if (!cardState?.sentence) return NO_UNITS;
     const unit = store.unitFor(cardState.sentence, cardState.head);
     return new Set(unit ? [...unit.matchAll(/[\p{L}\p{M}ñ]+/gu)].map((m) => m[0].toLowerCase()) : []);
   }, [store, cardState?.sentence, cardState?.head, card]);
-  const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes, unitKeys), [words, fixes, unitKeys]);
+  // Every run of the decorate callback splits the text nodes, which drops a selection being made.
+  // So it depends on the words alone, and a card that opens or closes only paints over them.
+  const mark = useMemo(() => (el: HTMLElement) => void decorate(el, words, fixes), [words, fixes]);
+  useEffect(() => (root.current ? markUnits(unitRanges(root.current, unitKeys)) : undefined), [unitKeys, mark, r.spanish]);
 
   // A view that counts: on screen in Spanish.
   useEffect(() => (root.current ? observeRow(root.current, store.views, row.chatId, row.id) : undefined), [store, row.chatId, row.id]);
@@ -188,6 +188,8 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
       open(el);
       return;
     }
+    // The pin went with the card it was on.
+    if (!cur) setPinned(false);
     timer.current = window.setTimeout(() => open(el), WORD_DWELL_MS);
   };
   const out = (e: MouseEvent<HTMLElement>) => {
@@ -196,7 +198,11 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     scheduleClose();
   };
   const click = (e: MouseEvent<HTMLElement>) => {
-    if (!markOf(e)) return;
+    const el = markOf(e);
+    // The click that ends a drag or a triple click belongs to the selection's card.
+    if (!el || selecting()) return;
+    clear();
+    open(el);
     setPinned(true);
   };
 
@@ -227,8 +233,9 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         onMouseDown={clear}
         onClick={click}
         onFocus={(e) => {
+          // From the keyboard only. A press focuses the word too, and may be the start of a drag.
           const el = markOf(e);
-          if (el) open(el);
+          if (el?.matches(':focus-visible')) open(el);
         }}
         onBlur={(e) => {
           if (markOf(e)) close();

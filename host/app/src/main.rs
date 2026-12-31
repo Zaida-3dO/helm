@@ -1129,6 +1129,11 @@ mod tests {
         assert_eq!(sec["csp"]["style-src"], "'self' 'unsafe-inline'");
         assert_eq!(sec["csp"]["script-src"], "'self'");
         assert_eq!(sec["csp"]["default-src"], "'none'");
+        // The Spanish speaker plays its audio from a data: address; without this it is silent.
+        assert_eq!(
+            sec["csp"]["media-src"],
+            "http://helmfile.localhost helmfile: data:"
+        );
         assert_eq!(
             sec["dangerousDisableAssetCspModification"],
             serde_json::json!(["style-src"])

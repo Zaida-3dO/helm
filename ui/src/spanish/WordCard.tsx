@@ -63,6 +63,7 @@ let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 const MARK = 'es-card';
+const UNIT = 'es-unit';
 
 export function closeCard(): void {
   // A card is often closed from inside a render of the transcript, where React cannot unmount a
@@ -78,8 +79,7 @@ export function closeCard(): void {
 
 export function openCard(store: SpanishStore, at: CardPayload): void {
   closeCard();
-  // Only a hovered word marks its unit in the text: marking it re-draws the text nodes, which
-  // would take the browser's own selection with them, and copying would copy nothing.
+  // Only a hovered word marks its unit in the text: a selection has a mark of its own.
   store.noteCard(at.head, at.kind === 'word' ? at.sentence ?? null : null);
   host = document.createElement('div');
   host.id = 'es-card-host';
@@ -94,6 +94,19 @@ export function markRange(range: Range | null): void {
   if (typeof Highlight === 'undefined' || !CSS.highlights) return;
   if (range) CSS.highlights.set(MARK, new Highlight(range));
   else CSS.highlights.delete(MARK);
+}
+
+/** The light mark over the open card's unit words, for as long as the returned function is not
+ * called. Painted like the selection's: a mark that changed the nodes would drop what the reader
+ * is selecting at that moment. */
+export function markUnits(ranges: readonly Range[]): () => void {
+  if (ranges.length === 0 || typeof Highlight === 'undefined' || !CSS.highlights) return () => undefined;
+  const all = CSS.highlights.get(UNIT) ?? new Highlight();
+  CSS.highlights.set(UNIT, all);
+  for (const r of ranges) all.add(r);
+  return () => {
+    for (const r of ranges) all.delete(r);
+  };
 }
 
 interface Place {

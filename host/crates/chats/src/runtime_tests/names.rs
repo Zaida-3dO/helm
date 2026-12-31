@@ -160,7 +160,9 @@ async fn the_naming_keeps_trying_until_a_real_title_lands() {
     // The attempt is written before the helper is asked, so wait for the job itself.
     h.until("long run 2 asked", |h| {
         let jobs = h.spawner.title_jobs.lock().unwrap();
-        jobs.last().is_some_and(|j| j["latest"].is_string())
+        jobs.last().is_some_and(|j| {
+            j["firstRequest"] == "the oldest real request" && j["latest"].is_string()
+        })
     })
     .await;
     let long_job = h

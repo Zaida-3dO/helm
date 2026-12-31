@@ -9,7 +9,9 @@
 //! translate helper through the chat runtime's spawner. [`FixtureTranslator`] answers from a
 //! file and is only built into debug builds, for checks that must not need a model.
 
-use helm_chats::{summary::pick_summary_model, ChatRuntime};
+use helm_chats::{
+    local::LocalModels, summary::pick_summary_model, types::LocalModelInfo, ChatRuntime,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -50,6 +52,26 @@ pub fn free_slots(metrics: &Value) -> Option<usize> {
     Some(if held { 0 } else { idle })
 }
 
+/// The local model a job goes to: the reader's own choice while it can be used, else the one that is
+/// loaded. What is loaded is known for two minutes after a server was asked. Past that every model
+/// looks alike, and a job sent to one that is not loaded takes the card from the one that is, or
+/// waits on it until it times out: so then the servers are asked first.
+pub(super) fn choose_model(
+    lm: &dyn LocalModels,
+    preferred: Option<&str>,
+) -> Option<LocalModelInfo> {
+    let pick = |catalogue: &[LocalModelInfo]| {
+        let usable = |m: &&LocalModelInfo| m.loaded == Some(true) || m.reachable || m.startable;
+        preferred
+            .and_then(|id| catalogue.iter().find(|m| m.id == id).filter(usable))
+            .or_else(|| pick_summary_model(catalogue))
+            .cloned()
+    };
+    pick(&lm.catalogue(false))
+        .filter(|m| m.loaded == Some(true))
+        .or_else(|| pick(&lm.checked_catalogue()))
+}
+
 /// Runs the translate helper against a local model server.
 pub struct HelperTranslator {
     rt: ChatRuntime,
@@ -64,14 +86,7 @@ impl HelperTranslator {
 impl Translator for HelperTranslator {
     fn route(&self, preferred: Option<&str>) -> Result<Value, String> {
         let lm = self.rt.local_models().ok_or(NO_LOCAL_MODEL)?;
-        let catalogue = lm.catalogue(false);
-        let usable = |m: &&helm_chats::types::LocalModelInfo| {
-            m.loaded == Some(true) || m.reachable || m.startable
-        };
-        let chosen = preferred
-            .and_then(|id| catalogue.iter().find(|m| m.id == id).filter(usable))
-            .or_else(|| pick_summary_model(&catalogue))
-            .ok_or(NO_LOCAL_MODEL)?;
+        let chosen = choose_model(&*lm, preferred).ok_or(NO_LOCAL_MODEL)?;
         let (server_id, model) = helm_chats::local::split(&chosen.id)
             .ok_or("The local model list gave a name Helm cannot read.")?;
         // A refusal here (the graphics-card hold, a server that is off) is a sentence for the reader.

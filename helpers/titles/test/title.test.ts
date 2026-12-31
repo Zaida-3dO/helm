@@ -259,7 +259,7 @@ process.stdin.on("end", () => {
   assert.equal(seen.env.MAX_THINKING_TOKENS, "0", "a local job does not take the chat effort's thinking budget");
   assert.equal(
     seen.env.CLAUDE_CODE_EXTRA_BODY,
-    JSON.stringify({ thinking: { type: "disabled" } }),
+    JSON.stringify({ thinking: { type: "disabled" }, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "low" } }),
     "a local job says thinking off in the body too, or the server reads the missing budget as think",
   );
   assert.equal(seen.env.HELM_LOCAL_MODEL_KEY, null, "the hand-over name never reaches the child");

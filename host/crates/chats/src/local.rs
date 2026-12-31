@@ -312,6 +312,13 @@ pub trait LocalModels: Send + Sync {
     /// The models on the servers as last seen. With `refresh`, asks the servers first.
     fn catalogue(&self, refresh: bool) -> Vec<LocalModelInfo>;
 
+    /// The models with what is loaded known now: each server that is up is asked, all at once,
+    /// and none is started to answer. For picking the model a background job goes to, so it never
+    /// takes the card from the model that is on it.
+    fn checked_catalogue(&self) -> Vec<LocalModelInfo> {
+        self.catalogue(false)
+    }
+
     /// Whether `model` can look at pictures, from what its server last said (a refresh, a Test
     /// or the check before a turn): `Some(false)` when it cannot, `Some(true)` when it can,
     /// `None` when nobody can tell, and a picture then goes to it as it would to any model. A

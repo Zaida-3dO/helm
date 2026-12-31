@@ -79,7 +79,7 @@ const SKIP =
   'code, pre, a, kbd, samp, script, style, button, math, .es-w, .es-fix, .md-code-tools, .md-math, .md-mermaid, .md-diagram, .md-embed';
 
 function unwrap(root: HTMLElement): void {
-  const marks = root.querySelectorAll('.es-w, .es-fix, .es-unit');
+  const marks = root.querySelectorAll('.es-w, .es-fix');
   if (marks.length === 0) return;
   marks.forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? '')));
   root.normalize();
@@ -99,25 +99,17 @@ function textNodes(root: HTMLElement): Text[] {
  * correction (`es-fix`, wavy underline). Runs again on text it already marked: the old marks are
  * taken off first, so new strengths replace old ones. Returns how many words were marked.
  */
-export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: readonly EsFix[] = [], units: ReadonlySet<string> = new Set()): number {
+export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: readonly EsFix[] = []): number {
   unwrap(root);
-  if (words.length === 0 && fixes.length === 0 && units.size === 0) return 0;
+  if (words.length === 0 && fixes.length === 0) return 0;
   let count = 0;
   for (const node of textNodes(root)) {
-    const parts = splitWords(node.data, words, fixes, units);
-    if (!parts.some((p) => p.word || p.fix || p.unit)) continue;
+    const parts = splitWords(node.data, words, fixes);
+    if (!parts.some((p) => p.word || p.fix)) continue;
     const frag = document.createDocumentFragment();
     for (const p of parts) {
-      if (!p.word && !p.fix && !p.unit) {
+      if (!p.word && !p.fix) {
         frag.append(document.createTextNode(p.text));
-        continue;
-      }
-      if (p.unit) {
-        const span = document.createElement('span');
-        span.className = 'es-unit';
-        span.setAttribute('data-testid', 'es-unit');
-        span.textContent = p.text;
-        frag.append(span);
         continue;
       }
       count += 1;
@@ -141,4 +133,23 @@ export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: rea
     node.replaceWith(frag);
   }
   return count;
+}
+
+/** Where the open card's unit words stand in `root`, the words already marked left out. */
+export function unitRanges(root: HTMLElement, units: ReadonlySet<string>): Range[] {
+  if (units.size === 0) return [];
+  const out: Range[] = [];
+  for (const node of textNodes(root)) {
+    let at = 0;
+    for (const p of splitWords(node.data, [], [], units)) {
+      if (p.unit) {
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + p.text.length);
+        out.push(range);
+      }
+      at += p.text.length;
+    }
+  }
+  return out;
 }

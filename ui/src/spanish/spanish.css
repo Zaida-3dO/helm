@@ -318,9 +318,8 @@
   background-color: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 /* A word of the open card's unit, marked lightly in the text; it opens nothing by itself. */
-.es-unit {
-  background: var(--accent-bg);
-  border-radius: 3px;
+::highlight(es-unit) {
+  background-color: var(--accent-bg);
 }
 
 /* ---- The lesson ("Learn more") ---- */
