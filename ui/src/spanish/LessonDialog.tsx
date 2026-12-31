@@ -108,6 +108,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   const [readError, setReadError] = useState(false);
   const sound = useRef<HTMLAudioElement | null>(null);
   const body = useRef<HTMLDivElement>(null);
+  const blocks = useRef<HTMLDivElement>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   // The store's version: the dictionary entries the lesson's words are looked up with arrive
   // through it, and the marks are drawn once they do.
@@ -217,10 +218,11 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
     return out;
   }, [tokens, store]);
 
-  // Decorate the drawn sections: the words the table knows get their marks, and hover and focus
-  // open the card for them.
+  // Mark the words of the drawn section that the table knows; hover and focus open their card.
+  // Marking rewrites text nodes, so it is kept to the blocks, which never change once drawn (the
+  // wrapper is replaced with the section): text the dialog updates itself must stay its own.
   useEffect(() => {
-    if (body.current && lessonWords.length > 0) decorate(body.current, lessonWords, []);
+    if (blocks.current && lessonWords.length > 0) decorate(blocks.current, lessonWords, []);
   }, [lessonWords, shown, answer]);
 
   // A new section: the vote row of the last one goes away.
@@ -310,6 +312,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
       title={at.selection}
       onClose={closeLesson}
       wide
+      padded
       testId="es-lesson"
       onKeyDown={(e) => {
         if (e.key === 'ArrowLeft') step(-1);
@@ -464,9 +467,11 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
                 </button>
               </div>
             )}
-            {(sections[shown]?.blocks ?? []).map((b, i) => (
-              <BlockView key={i} b={b} speak={speak} />
-            ))}
+            <div key={`${answer?.id}-${shown}`} ref={blocks}>
+              {(sections[shown]?.blocks ?? []).map((b, i) => (
+                <BlockView key={i} b={b} speak={speak} />
+              ))}
+            </div>
           </div>
         )}
 
