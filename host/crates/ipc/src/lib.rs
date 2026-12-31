@@ -20,6 +20,7 @@ pub use authority::{is_trusted_origin, Caller, MAIN_WINDOW};
 pub use dispatch::Dispatcher;
 pub use events::{AppEvent, EventSink, NullSink, RecordingSink, EVENT_CHANNEL};
 pub use registry::{
-    ApiError, BoxFuture, OpClass, OpCtx, OpIntercept, OpInterceptor, OpRegistry, OpResult,
+    ApiError, ArgScrubber, BoxFuture, OpClass, OpCtx, OpIntercept, OpInterceptor, OpRegistry,
+    OpResult, ScrubArgs,
 };
 pub use services::Services;

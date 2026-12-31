@@ -1741,10 +1741,15 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     {
         return Ok(Placed::Already);
     }
+    // A login link is taken out before anything reads the message; its chat is named below.
+    let mut msg = msg.clone();
+    let held = c.rt.catch_links("", &mut msg.text);
+    let msg = &msg;
     let port = telegram_port(c);
     let who = profile_name(&c.db, &c.profile_id);
     let (chat, created) =
         telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)?;
+    c.rt.assign_links(&held, &chat);
     // An ongoing Telegram chat that opened from the Telegram list follows it: a new message
     // re-picks, and the chat moves when the pick names another usable model, from its next turn.
     // A model the person saved for Telegram chats is theirs and is kept. A picture in progress
@@ -2717,6 +2722,9 @@ impl TelegramSink for ChatSink {
         Box::pin(async move {
             let _turn = self.serial.lock().await;
             let c = self.ctx(alert.person.as_deref())?;
+            // Another program's words can hold a login link too.
+            let mut alert = alert;
+            c.rt.catch_links("", &mut alert.text);
             let line = self
                 .exec
                 .wiring()

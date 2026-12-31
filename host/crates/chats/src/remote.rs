@@ -13,6 +13,7 @@
 //! | `shown_gallery_get`, `shown_image_get`, `shown_image_thumb`, `option_board_state`, `option_board_answer`, `attachment_get`, `local_image_get` (with the `chatId`) | the device that runs the chat; full-size pictures and a reply's picture inside the chat's project folder come across in chunks |
 //! | `message_output_save` | the output comes across in chunks and is saved on this PC, where the person chose |
 //! | `draft_save` | the mirror alone: a draft never leaves this PC |
+//! | `login_link_keep` | this PC, which then carries the link to the device that runs the chat |
 //! | `autocomplete_suggest` | quietly, with an empty answer |
 //! | `model_catalogue` with a `deviceUid` | the models that device last said it offers |
 //! | any other op that names a mirror chat | refused: "This chat runs on {device}. Do that there." |
@@ -162,9 +163,10 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ApiError> {
 
 impl OpInterceptor for Routes {
     fn intercept(&self, ctx: &OpCtx, op: &str, args: &Value) -> Option<BoxFuture> {
-        // The device ops read this PC's copy of other devices' chats themselves, and Save for
-        // later keeps its item here, on the PC the person is at.
-        if op.starts_with("devices_") || op == "saved_save" {
+        // The device ops read this PC's copy of other devices' chats themselves. Save for later
+        // keeps its item here, on the PC the person is at, and a login link is first kept here
+        // too, then carried to the PC that runs the chat.
+        if op.starts_with("devices_") || op == "saved_save" || op == "login_link_keep" {
             return None;
         }
         let remote = ctx.services.get::<RemoteSlot>()?.get()?;

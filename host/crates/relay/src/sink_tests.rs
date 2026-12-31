@@ -1939,6 +1939,48 @@ fn the_pcs_own_health_check_tells_a_path_blip_from_a_real_outage() {
     );
 }
 
+/// The login links kept, and the chats they were named for.
+#[derive(Default)]
+struct Links(Mutex<Vec<(String, String)>>);
+
+impl helm_core::share_link::LinkKeeper for Links {
+    fn keep(&self, _chat: &str, link: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((link.to_owned(), String::new()));
+        Some(link.to_owned())
+    }
+    fn assign(&self, id: &str, chat: &str) {
+        for held in self.0.lock().unwrap().iter_mut().filter(|h| h.0 == id) {
+            held.1 = chat.to_owned();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_link_from_the_phone_is_kept_for_its_chat_and_never_stored() {
+    let e = env();
+    let links = Arc::new(Links::default());
+    e.ctx.rt.set_link_keeper(links.clone());
+    let link = format!(
+        "https://share.dashlane.com/00000000-1111-2222-3333-444444444444#{}",
+        "0123456789abcdef".repeat(8)
+    );
+    let p = place_async(&e.ctx, msg("hub-1", &format!("my login {link}")))
+        .await
+        .unwrap();
+    let chat = chat_of(&p);
+    assert_eq!(*links.0.lock().unwrap(), [(link, chat.clone())]);
+    let s = subs(&e.db, &chat);
+    assert!(
+        s[0].4.ends_with("my login [login link kept by Helm]"),
+        "{}",
+        s[0].4
+    );
+    wait_quiet(&e.db, &telegram::submission_id("hub-1")).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_starts_the_telegram_chat_with_origin_telegram_and_is_stored_once() {
     let e = env();

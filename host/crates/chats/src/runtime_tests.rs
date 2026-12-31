@@ -18,6 +18,7 @@ mod forks;
 mod holds;
 mod images;
 mod leaving;
+mod links;
 mod local;
 mod models;
 mod names;
@@ -386,6 +387,7 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
     s.insert(db.clone());
     s.insert(clock);
     s.insert(Arc::new(rt.clone()));
+    s.insert(Arc::new(helm_ipc::ScrubArgs(Arc::new(crate::links::Scrub))));
     extra(&mut s);
     let mut ops = OpRegistry::new();
     crate::register_ops(&mut ops);

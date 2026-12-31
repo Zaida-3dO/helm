@@ -40,6 +40,7 @@
 //! | [`manage`] | archive, restore, delete, unread marks and completion acks |
 //! | [`seams`] | traits other crates implement (panel context, project gate, AFK, question gate) |
 //! | [`remote`] | chats that run on another device: the ops that name one are answered from the mirror kept for it |
+//! | [`links`] | password share links, taken out of everything on its way into a chat |
 //! | [`local`] | chats on local model servers: the model id, the thinking budget and the server seam |
 //! | [`pictures`] | picture chats: each message made into pictures on the host, with no worker, and the image generation seam |
 //! | [`search_source`] | the searchable message text the search crate indexes |
@@ -86,6 +87,7 @@ pub mod fork;
 pub mod hostcalls;
 #[cfg(test)]
 mod latency_tests;
+pub mod links;
 pub mod local;
 pub mod manage;
 pub mod message_images;

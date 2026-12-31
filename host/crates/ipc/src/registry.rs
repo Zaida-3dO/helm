@@ -72,6 +72,16 @@ pub trait OpInterceptor: Send + Sync {
 
 /// The service that holds the app's interceptor.
 pub struct OpIntercept(pub Arc<dyn OpInterceptor>);
+
+/// What the dispatcher does to every op's arguments before anything reads them, the interceptor
+/// included: a crate that must keep something out of every handler installs one as the
+/// [`ScrubArgs`] service. It must be quick when there is nothing to take out.
+pub trait ArgScrubber: Send + Sync {
+    fn scrub(&self, ctx: &OpCtx, op: &str, args: &mut Value);
+}
+
+/// The service that holds the app's scrubber.
+pub struct ScrubArgs(pub Arc<dyn ArgScrubber>);
 pub(crate) type BlockingFn = Arc<dyn Fn(&OpCtx, Value) -> OpResult + Send + Sync>;
 pub(crate) type AsyncFn = Arc<dyn Fn(OpCtx, Value) -> BoxFuture + Send + Sync>;
 

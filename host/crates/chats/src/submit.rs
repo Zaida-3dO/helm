@@ -100,6 +100,12 @@ pub(crate) struct NewSubmission<'a> {
     pub now: i64,
 }
 
+/// The hidden line that goes with a message a login link was taken out of.
+fn link_line(text: &str) -> Option<String> {
+    use helm_core::share_link::{CHAT_LINE, PLACEHOLDER};
+    text.contains(PLACEHOLDER).then(|| CHAT_LINE.to_owned())
+}
+
 /// The one internal send path: every submission is written here.
 pub(crate) fn insert_submission(
     tx: &Transaction<'_>,
@@ -117,6 +123,12 @@ pub(crate) fn insert_submission(
         now,
         ..
     } = *s;
+    // Every send takes links out before it gets here; one that did not is refused, not stored.
+    if helm_core::share_link::contains(text) {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            "a login link must be taken out of a message before it is saved".into(),
+        ));
+    }
     tx.execute(
         "INSERT INTO submissions(id, chat_id, text, mode, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![id, chat_id, text, store::mode_str(mode), store::state_str(state), now],
@@ -204,9 +216,11 @@ pub(crate) fn emit_pending(rt: &ChatRuntime, chat_id: &str) {
 /// called only for a composer send that carries a `context` payload.
 pub fn chat_send(
     rt: &ChatRuntime,
-    a: ChatSendArgs,
+    mut a: ChatSendArgs,
     context: Option<&crate::seams::SendContext>,
 ) -> Result<ChatSendResult, ApiError> {
+    // Before the title, the naming model or anything else reads the words.
+    rt.catch_links(&a.chat_id, &mut a.text);
     let origin = a.origin.unwrap_or_default();
     let attachments: Vec<String> = a.attachments.clone().unwrap_or_default();
     if a.text.trim().is_empty() && attachments.is_empty() {
@@ -374,6 +388,7 @@ pub fn chat_send(
                 rule_note.as_ref().map(|n| n.context.clone()),
                 block.map(|b| b.text),
                 crate::attachments::refs_section(&refs),
+                link_line(&a.text),
             ]
             .into_iter()
             .flatten()
@@ -951,6 +966,7 @@ pub const IMAGE_REFUSED: &str = "image_refused";
 
 /// One file sent with a host send (a document or recording from the phone): saved where the chat's
 /// agent can read it, and attached by reference like a file the user attaches in the composer.
+#[derive(Clone, Copy)]
 pub struct HostFile<'a> {
     pub name: &'a str,
     pub bytes: &'a [u8],
@@ -1207,6 +1223,21 @@ pub struct Exchange<'a> {
 /// `Ok(true)` when the rows were written now, `Ok(false)` when they already were. The chat
 /// must exist and not be archived.
 pub fn append_exchange(rt: &ChatRuntime, x: Exchange<'_>) -> Result<bool, ApiError> {
+    // Before anything else reads any of the words said.
+    let mut text = x.text.to_owned();
+    let mut reply = x.reply.to_owned();
+    let mut notice = x.notice.map(str::to_owned);
+    rt.catch_links(x.chat_id, &mut text);
+    rt.catch_links(x.chat_id, &mut reply);
+    if let Some(n) = &mut notice {
+        rt.catch_links(x.chat_id, n);
+    }
+    let x = Exchange {
+        text: &text,
+        reply: &reply,
+        notice: notice.as_deref(),
+        ..x
+    };
     if x.text.trim().is_empty() {
         return Err(ApiError::bad_args("The message is empty."));
     }
@@ -1312,6 +1343,20 @@ fn host_send_inner(
     context: Option<(&serde_json::Value, &crate::seams::SendContext)>,
     from: Option<&SentBy>,
 ) -> Result<HostSent, ApiError> {
+    // Before anything else reads the words or the files.
+    let mut text = s.text.to_owned();
+    rt.catch_links(s.chat_id, &mut text);
+    let cleaned: Vec<(usize, Vec<u8>)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((i, rt.catch_file_links(s.chat_id, f.bytes)?)))
+        .collect();
+    let mut files = files.to_vec();
+    for (i, bytes) in &cleaned {
+        files[*i].bytes = bytes;
+    }
+    let files = files.as_slice();
+    let s = HostSend { text: &text, ..s };
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
         return Err(ApiError::bad_args("The message is empty."));
@@ -1491,6 +1536,7 @@ fn host_send_inner(
             rule_note.as_ref().map(|n| n.context.clone()),
             block,
             crate::attachments::refs_section(&refs),
+            link_line(s.text),
         ]
             .into_iter()
             .flatten()

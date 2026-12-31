@@ -998,6 +998,8 @@ pub(crate) struct Shared {
     pub next_model: std::sync::OnceLock<Arc<dyn crate::seams::NextModel>>,
     /// The local model servers ([`crate::local::LocalModels`]), installed once.
     pub local: std::sync::OnceLock<crate::local::SharedLocal>,
+    /// Keeps the password share links taken out of messages ([`crate::links`]).
+    pub links: std::sync::OnceLock<Arc<dyn helm_core::share_link::LinkKeeper>>,
     /// Per local server: what it last said about requests waiting on it ([`QueueSeen`]).
     pub local_queue: Mutex<HashMap<String, QueueSeen>>,
     /// Every worker exit, logged, grouped into incidents, and its crashes remembered for the
@@ -1061,6 +1063,7 @@ impl ChatRuntime {
                 limit_clock: std::sync::OnceLock::new(),
                 next_model: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
+                links: std::sync::OnceLock::new(),
                 local_queue: Mutex::new(HashMap::new()),
                 exits: crate::exits::ExitLog::new(&cfg_profile),
                 launched_keys: Mutex::new(HashMap::new()),

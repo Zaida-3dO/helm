@@ -1,7 +1,9 @@
 //! Dispatch for the one `api(op, args)` command.
 
 use crate::authority::{is_trusted_origin, Caller, MAIN_WINDOW};
-use crate::registry::{ApiError, Handler, OpClass, OpCtx, OpIntercept, OpRegistry, OpResult};
+use crate::registry::{
+    ApiError, Handler, OpClass, OpCtx, OpIntercept, OpRegistry, OpResult, ScrubArgs,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -81,11 +83,14 @@ impl Dispatcher {
         self.run(op, args).await
     }
 
-    async fn run(&self, op: &str, args: Value) -> OpResult {
+    async fn run(&self, op: &str, mut args: Value) -> OpResult {
         let Some(entry) = self.registry.ops.get(op).cloned() else {
             return Err(ApiError::refused());
         };
         let ctx = self.ctx.clone();
+        if let Some(s) = ctx.services.get::<ScrubArgs>() {
+            s.0.scrub(&ctx, op, &mut args);
+        }
         if let Some(i) = ctx.services.get::<OpIntercept>() {
             if let Some(answer) = i.0.intercept(&ctx, op, &args) {
                 return answer.await;
