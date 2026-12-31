@@ -70,7 +70,8 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 - Pull requests: read, comment, react and review, with split diffs.
 - Notes from your Obsidian vaults, with links that open the right note.
 - **Pages:** HTML pages your agents build run in a sealed-off frame, with their network off unless
-  you allow it, and can be pinned to come back to.
+  you allow it, and can be pinned to come back to. An HTML file opened in the side panel runs the
+  same way, from this PC or a paired one.
 - A terminal dock under the transcript.
 
 ### Agents that coordinate

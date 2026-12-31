@@ -23,8 +23,8 @@ use crate::wire::{
     BoardCancelArgs, BoardReadArgs, Caller, ChatCallArgs, ChatIdArgs, CheckpointArgs,
     ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson,
     EditOpenArgs, FastModeArgs, ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, GatherSetArgs,
-    Hello, MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageIdArgs,
-    PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs,
+    Hello, MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, Op, OrganizeArgs, PageArgs, PageOrigin,
+    PageRefArgs, PagesReadArgs, PanelStageArgs, PeerDevice, PictureCountSetArgs, PictureRefArgs,
     ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs,
     RollOverArgs, RolloverSizeArgs, SendArgs, SendMode, SetModelArgs, SetPermissionArgs, ShareArgs,
     SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs,
@@ -313,8 +313,8 @@ pub trait ChatPort: Send + Sync {
     fn attachment(&self, a: AttachmentGetArgs) -> BoxFut<'_, PortResult<Value>>;
     /// The pages pinned here that this person may open: `{pages}`, as the Pages list shows them.
     fn pages_list(&self, who: PageScope) -> BoxFut<'_, PortResult<Value>>;
-    /// What a pinned page needs to run on another PC: `{name, title, size, files: [{path, size}], pin}`.
-    fn pages_files(&self, who: PageScope, a: PageIdArgs) -> BoxFut<'_, PortResult<Value>>;
+    /// What a page needs to run on another PC: `{name, title, size, files: [{path, size}], pin}`.
+    fn pages_files(&self, who: PageScope, a: PageRefArgs) -> BoxFut<'_, PortResult<Value>>;
     /// One chunk of the page's document or of one file beside it: `{data, size, eof}`.
     fn pages_read(&self, who: PageScope, a: PagesReadArgs) -> BoxFut<'_, PortResult<Value>>;
     /// One side-panel read from the chat's project folder here — a file, a folder listing, a

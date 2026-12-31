@@ -133,6 +133,7 @@
       revision = typeof m.revision === 'number' ? m.revision : 0;
       applyTheme(m.theme);
       document.documentElement.removeAttribute('data-helm-loading');
+      comeBack(m.place);
       resolveReady();
     } else if (m.type === 'theme') {
       applyTheme(m.theme);
@@ -149,6 +150,31 @@
       else entry.resolve(m.result);
     }
   });
+
+  // A reload after the file changes keeps the reading place: the app is told where the window is
+  // scrolled to and hands it back to the next copy of the page.
+  var waiting = false;
+  window.addEventListener(
+    'scroll',
+    function () {
+      if (waiting) return;
+      waiting = true;
+      setTimeout(function () {
+        waiting = false;
+        post('scroll', { x: window.scrollX, y: window.scrollY });
+      }, 150);
+    },
+    { passive: true },
+  );
+  function comeBack(place) {
+    if (!place) return;
+    var go = function () {
+      window.scrollTo(place.x, place.y);
+    };
+    // A page that builds itself with script is only tall enough once it has loaded.
+    if (document.readyState === 'complete') go();
+    else window.addEventListener('load', function () { setTimeout(go, 0); });
+  }
 
   // A page that never gets its init (the app is busy) still shows after a moment.
   setTimeout(function () {

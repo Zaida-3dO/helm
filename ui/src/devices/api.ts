@@ -204,6 +204,8 @@ export function deviceOps(api: Api) {
     forwardHostedStop: (forwardId: string) => api<unknown>('devices_forward_hosted_stop', { forwardId }),
     /** Copy a file of a chat that runs on another PC to this PC; null when the person cancelled the dialog. */
     fileSave: (chatId: string, path: string) => api<{ path: string | null }>('devices_file_save', { chatId, path }).then((r) => r?.path ?? null),
+    /** Opens a copy of another PC's file in this PC's default app. */
+    fileOpen: (chatId: string, path: string) => api<null>('devices_file_open', { chatId, path }),
     /** The MCP tool servers set up on another PC, for Settings → MCP's "Copy from another PC":
      *  every secret value, saved secret id and credential-file path is already blanked there.
      *  An offline PC answers in words. */

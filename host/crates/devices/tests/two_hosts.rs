@@ -2301,6 +2301,24 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         .await
         .unwrap_err();
     assert_eq!(gone.code, "not_found");
+    // An HTML file of a chat there runs here the same way, but off the network, with no pin and
+    // with the copy of the page's own files.
+    let file = api
+        .call_host(
+            "devices_page_open",
+            json!({"chatId": "c1", "path": "/work/run.html"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (file["network"].clone(), file["pins"].clone()),
+        (json!(false), json!([]))
+    );
+    let session = file["session"].as_str().unwrap();
+    assert_eq!(
+        pages.respond("GET", &format!("/{session}/a.png")).body,
+        [1, 2, 3]
+    );
     // With the other PC's switch off the list says so in words and the page does not open.
     port.set_run(false);
     let off = api.call_host("devices_pages", json!({})).await.unwrap();
@@ -2478,6 +2496,18 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         .await
         .unwrap_err();
     assert_eq!(e.message, "That path is outside the chat's project folder.");
+    // Opening a copy here holds to the same folder, and to the checks a file of this PC passes:
+    // a script is brought across and then not opened.
+    for (path, says) in [
+        ("/elsewhere/keys.txt", "outside the chat's project folder"),
+        ("/work/tool.bat", "does not open files of this type"),
+    ] {
+        let e = api
+            .call_host("devices_file_open", json!({"chatId": "c1", "path": path}))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(says), "{path}: {}", e.message);
+    }
     assert_eq!(port.st().stopped_no_resend, ["c1".to_owned()]);
 
     // A chat that is not a copy is left to its own handler.
@@ -3152,6 +3182,37 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
         .await
         .unwrap();
     assert_eq!(got["text"], "for you");
+    // A page to run from afar passes the same gate as reading it, and brings only the files it
+    // names, never one that holds credentials.
+    std::fs::write(
+        away.join("board.html"),
+        "<script src=app.js></script><link href=.config/theme.css>",
+    )
+    .unwrap();
+    std::fs::write(away.join("app.js"), "1").unwrap();
+    std::fs::create_dir_all(away.join(".config")).unwrap();
+    std::fs::write(away.join(".config/theme.css"), "a{}").unwrap();
+    let board = away.join("board.html").to_string_lossy().into_owned();
+    let file = |chat: &str| helm_devices::wire::PageRefArgs {
+        page_id: None,
+        chat_id: Some(chat.to_owned()),
+        file: Some(board.clone()),
+    };
+    let scope = || helm_devices::serve::PageScope {
+        person_id: "person-a".to_owned(),
+    };
+    let e = port
+        .pages_files(scope(), file("panel-1"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "refused");
+    db.write(|tx| helm_core::shown_files::record(tx, "panel-1", &board))
+        .unwrap();
+    let got = port.pages_files(scope(), file("panel-1")).await.unwrap();
+    assert_eq!(
+        (got["pin"].clone(), got["files"].clone()),
+        (json!(null), json!([{ "path": "app.js", "size": 1 }]))
+    );
     let e = view(
         "file_read",
         json!({ "chatId": "panel-1", "path": out.clone() }),
@@ -3370,8 +3431,10 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
             "{person}"
         );
     }
-    let page = |id: &str| helm_devices::wire::PageIdArgs {
-        page_id: id.to_owned(),
+    let page = |id: &str| helm_devices::wire::PageRefArgs {
+        page_id: Some(id.to_owned()),
+        chat_id: None,
+        file: None,
     };
     let files = port
         .pages_files(who("person-a"), page("pg-a"))
@@ -3392,7 +3455,9 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
         port.pages_read(
             who("person-a"),
             helm_devices::wire::PagesReadArgs {
-                page_id: id.to_owned(),
+                page_id: Some(id.to_owned()),
+                chat_id: None,
+                file: None,
                 path: path.map(str::to_owned),
                 offset,
             },

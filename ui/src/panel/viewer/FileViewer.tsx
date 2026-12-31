@@ -1,8 +1,8 @@
 // The file viewer body, shared by `file` tabs, the Inspector's Files
 // slot and the modal viewer. It reads only while it is shown (a restored tab reads nothing until it
 // is selected), keeps its own back/forward history, follows the file on disk while it is on screen
-// (a cheap check of the modified time, then a re-read that keeps the reading position), and never
-// executes what it previews.
+// (a cheap check of the modified time, then a re-read that keeps the reading position). Only an
+// HTML file runs: its preview is the sealed page frame (`pages/PageFrame.tsx`).
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FileView, PanelOps } from '../../api/panel.ts';
@@ -15,12 +15,13 @@ import type { LinkTarget } from '../../markdown/index.ts';
 import { BackIcon, BrowseFolderIcon, ChevronIcon, CopyIcon, EyeIcon, EyeOffIcon, FileTextIcon, FolderOpenIcon, FolderTreeIcon, ForwardIcon, ReloadIcon, UpIcon, WrapIcon } from '../icons.tsx';
 import { gateTarget, handleLink } from '../links.ts';
 import { openInPanel } from '../registry.ts';
+import { PageFrame } from '../../pages/PageFrame.tsx';
 import { CodeView } from './CodeView.tsx';
 import { dirname, displayPath, joinPath, pathKey, splitSegments } from './paths.ts';
 import { changedSince, LIVE_POLL_MS, noteShown, sameContent, UPDATED_DOT_MS, updatedLabel } from './live.ts';
 import { sizeLabel } from './preview.ts';
 import type { ViewMode } from './tabdata.ts';
-import { ArchivePreview, canPreview, FontPreview, HtmlPreview, ImagePreview, JsonPreview, MediaPreview, PdfPreview, TablePreview } from './previews.tsx';
+import { ArchivePreview, canPreview, FontPreview, ImagePreview, JsonPreview, MediaPreview, PdfPreview, TablePreview } from './previews.tsx';
 
 export interface Location {
   path: string;
@@ -79,9 +80,9 @@ function useObjectUrl(view: FileView | null): string | null {
 
 /**
  * Whether the chat runs on another PC. Its files are read there, so "Show in File Explorer" would
- * act on the wrong PC; such a viewer offers "Save to this PC" instead.
+ * act on the wrong PC; such a viewer offers "Save to this PC" instead. Null until it is known.
  */
-export function useRunsElsewhere(chatId: string | null): boolean {
+export function useRunsElsewhere(chatId: string | null): boolean | null {
   const shell = useShell();
   const kept = useSyncExternalStore(shell.store.subscribe, () => (chatId ? shell.store.view(chatId).chat : null));
   const [read, setRead] = useState<{ chatId: string; hostDeviceId: string } | null>(null);
@@ -90,14 +91,15 @@ export function useRunsElsewhere(chatId: string | null): boolean {
     let live = true;
     shell.ops.get(chatId).then(
       (r) => live && setRead({ chatId, hostDeviceId: r.chat.hostDeviceId ?? '' }),
-      () => undefined,
+      () => live && setRead({ chatId, hostDeviceId: '' }),
     );
     return () => {
       live = false;
     };
   }, [chatId, kept, shell]);
   const chat = kept ?? (read && read.chatId === chatId ? read : null);
-  return useRemoteChat(shell.api, shell.bus, chat) !== null;
+  const remote = useRemoteChat(shell.api, shell.bus, chat) !== null;
+  return chatId && !chat ? null : remote;
 }
 
 /** "Save to this PC": copies a file of a chat that runs on another PC here, through a save dialog. */
@@ -165,8 +167,11 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
   // The modified time of what is on screen: a later one on disk means the file changed.
   const baseline = useRef<number | undefined>(undefined);
   const [copied, setCopied] = useState(false);
+  // Bumped to run an HTML file's page again from the start.
+  const [run, setRun] = useState(0);
   const [showHidden, setShowHidden] = useState(false);
   const elsewhere = useRunsElsewhere(chatId);
+  const shell = useShell();
 
   shownView.current = view;
   hasError.current = error !== null;
@@ -375,6 +380,11 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
             {showHidden ? <EyeIcon /> : <EyeOffIcon />}
           </button>
         )}
+        {view?.kind === 'html' && effectiveMode === 'preview' && (
+          <button type="button" className="fv-icon-btn" data-testid="page-run-again" aria-label="Run the page again" title="Run the page again" onClick={() => setRun((n) => n + 1)}>
+            <ReloadIcon />
+          </button>
+        )}
         {showWrap && (
           <button type="button" className="fv-icon-btn" aria-pressed={wrap} aria-label="Word wrap" title="Word wrap" onClick={() => setWrap((w) => !w)}>
             <WrapIcon />
@@ -538,8 +548,14 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
   } else if (view.kind === 'archive') {
     body = <ArchivePreview ops={ops} path={loc.path} chatId={chatId} />;
   } else if (view.kind === 'html' && effectiveMode === 'preview') {
-    // No scripts, no forms, no navigation; a live refresh keeps the reading place.
-    body = <HtmlPreview text={view.text ?? ''} fileKey={loc.path} />;
+    // The file as it was last read: a new location shows the old view for a moment.
+    const page = loadedFor?.path ?? loc.path;
+    body =
+      elsewhere === null ? (
+        <div className="fv-message">Loading…</div>
+      ) : (
+        <PageFrame key={`${page}:${run}`} api={shell.api} path={page} chatId={chatId} chatElsewhere={elsewhere} visible={visible} viewer={{ remote: elsewhere, stamp: view.modified }} />
+      );
   } else if (richKind === 'json' && effectiveMode === 'preview') {
     body = <JsonPreview text={view.text ?? ''} />;
   } else if (richKind === 'table' && effectiveMode === 'preview') {
@@ -554,7 +570,12 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
     body = (
       <div className="fv-message">
         An embedded preview isn&rsquo;t available for this file.
-        <Button onClick={() => void ops.openDefault(loc.path).catch(() => undefined)}>
+        <Button
+          onClick={() => {
+            const opened = elsewhere && chatId ? deviceOps(shell.api).fileOpen(chatId, loc.path) : ops.openDefault(loc.path);
+            opened.catch((e: unknown) => toast.show({ kind: 'error', text: e instanceof Error ? e.message : String(e) }));
+          }}
+        >
           Open in default app
         </Button>
       </div>
@@ -580,7 +601,7 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
     <div className="fv-root" data-testid="file-viewer" data-path={loc.path}>
       {toolbar}
       {nav}
-      {view?.truncated && view.kind !== 'dir' ? (
+      {view?.truncated && view.kind !== 'dir' && !(view.kind === 'html' && effectiveMode === 'preview') ? (
         <div className="fv-notice">Showing the first 512 KiB. Copy includes only this excerpt.</div>
       ) : null}
       <div className="fv-body">{body}</div>

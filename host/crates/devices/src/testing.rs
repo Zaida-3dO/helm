@@ -9,7 +9,7 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, ChatCallArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs,
     DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello,
-    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin,
+    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageOrigin, PageRefArgs,
     PagesReadArgs, PanelStageArgs, PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo,
     ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
     ResendArgs, RollOverArgs, RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs,
@@ -29,6 +29,14 @@ use std::sync::Mutex;
 /// The page and the file beside it that the fake port holds.
 pub const FAKE_PAGE: &str = "<p>plan</p>";
 pub const FAKE_ASSET: &[u8] = &[1, 2, 3];
+
+/// The pin or file a page request names.
+fn page_name(a: &PageRefArgs) -> &str {
+    a.page_id
+        .as_deref()
+        .or(a.file.as_deref())
+        .unwrap_or_default()
+}
 
 /// The pin the fake port lists, linked to the chat `c1`.
 pub fn fake_pin() -> Value {
@@ -911,15 +919,16 @@ impl ChatPort for FakePort {
         ready(Ok(json!({ "pages": [fake_pin()] })))
     }
 
-    fn pages_files(&self, who: PageScope, a: PageIdArgs) -> BoxFut<'_, PortResult<Value>> {
+    fn pages_files(&self, who: PageScope, a: PageRefArgs) -> BoxFut<'_, PortResult<Value>> {
         self.st()
             .pages_asked
-            .push((format!("files {}", a.page_id), who.person_id));
-        ready(if a.page_id == "pg-1" {
+            .push((format!("files {}", page_name(&a)), who.person_id));
+        let pinned = page_name(&a) == "pg-1";
+        ready(if pinned || page_name(&a) == "/work/run.html" {
             Ok(json!({
                 "name": "plan.html", "title": "Plan", "size": FAKE_PAGE.len(),
                 "files": [{ "path": "a.png", "size": FAKE_ASSET.len() }],
-                "pin": fake_pin(),
+                "pin": if pinned { fake_pin() } else { Value::Null },
             }))
         } else {
             Err(WireError::not_found())
@@ -927,9 +936,14 @@ impl ChatPort for FakePort {
     }
 
     fn pages_read(&self, who: PageScope, a: PagesReadArgs) -> BoxFut<'_, PortResult<Value>> {
-        self.st()
-            .pages_asked
-            .push((format!("read {} {:?}", a.page_id, a.path), who.person_id));
+        self.st().pages_asked.push((
+            format!(
+                "read {} {:?}",
+                a.page_id.or(a.file).unwrap_or_default(),
+                a.path
+            ),
+            who.person_id,
+        ));
         let whole: &[u8] = match a.path.as_deref() {
             None => FAKE_PAGE.as_bytes(),
             Some("a.png") => FAKE_ASSET,
@@ -1321,9 +1335,9 @@ impl ChatPort for FakePort {
     fn blob_read(&self, a: BlobReadArgs) -> BoxFut<'_, PortResult<Value>> {
         self.st().blob_reads.push((a.blob.clone(), a.offset));
         let r = &a.blob;
-        let (mime, name, whole): (&str, &str, Vec<u8>) =
+        let (mime, name, whole): (&str, String, Vec<u8>) =
             if r.attachment.is_some() || r.gallery.is_some() {
-                ("image/png", "", fake_picture(FAKE_PICTURE_BYTES))
+                ("image/png", String::new(), fake_picture(FAKE_PICTURE_BYTES))
             } else if let Some(path) = &r.file {
                 if !path.starts_with("/work/") {
                     return ready(Err(WireError::new(
@@ -1338,11 +1352,12 @@ impl ChatPort for FakePort {
                 } else {
                     64
                 };
-                ("image/png", "shot.png", fake_picture(size))
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                ("image/png", name, fake_picture(size))
             } else {
                 (
                     "text/plain; charset=utf-8",
-                    "bash-output.txt",
+                    "bash-output.txt".to_owned(),
                     FAKE_OUTPUT.as_bytes().to_vec(),
                 )
             };

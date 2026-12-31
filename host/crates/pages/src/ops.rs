@@ -2,7 +2,7 @@
 //!
 //! | op | class | args → result |
 //! |---|---|---|
-//! | `page_open` | heavy | `{path, chatId?}` → the session (`session`, `channel`, `url`, `path`, `key`, `title`, `network`, `scripts`, `revision`, `size`) plus `state`, `stateRevision` and `pins`; `network` is the host's own decision — on when the page is pinned for the chat's profile, off otherwise |
+//! | `page_open` | heavy | `{path, chatId?, sealed?}` → the session (`session`, `channel`, `url`, `path`, `key`, `title`, `network`, `scripts`, `revision`, `size`) plus `state`, `stateRevision` and `pins`; `network` is the host's own decision — on when the page is pinned for the chat's profile, off otherwise or with `sealed` |
 //! | `page_reload` | heavy | `{session}` → the session again, re-read |
 //! | `page_close` | blocking | `{session}` → `{closed}` |
 //! | `page_status` | blocking | `{session}` → `{revision, changed, missing, error?, pins}`: the file watch, polled by the open frame, with the page's pins as they are now |
@@ -114,6 +114,10 @@ struct OpenArgs {
     path: String,
     #[serde(default)]
     chat_id: Option<String>,
+    /// Keep the page off the network even when it is pinned: the file viewer runs a page by
+    /// itself, so it never gets more than an unpinned one. It can only take away.
+    #[serde(default)]
+    sealed: bool,
 }
 
 /// The profile an op acts for: the chat's own, or the unassigned one when no chat is named.
@@ -132,9 +136,10 @@ fn page_open(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     // online; anything else stays sealed offline. The UI has no say.
     let checked = server.check(&path).map_err(page_error)?;
     let profile = acting_profile(ctx, a.chat_id.as_deref());
-    let network = db
-        .snapshot(|tx| store::is_pinned_for(tx, &profile, &checked.key))
-        .map_err(internal)?;
+    let network = !a.sealed
+        && db
+            .snapshot(|tx| store::is_pinned_for(tx, &profile, &checked.key))
+            .map_err(internal)?;
     let opened = server.open(&path, network).map_err(page_error)?;
     seen(ctx, &db, &opened.key)?;
     let (state, revision, pins) = db
@@ -694,6 +699,13 @@ mod tests {
                 .map(|p| p["title"].as_str().unwrap().to_owned())
                 .collect()
         };
+        // The file viewer's sealed open stays offline whatever is pinned.
+        let open = |sealed: bool| {
+            page_open(&ctx, json!({"path": abs, "chatId": "c1", "sealed": sealed})).unwrap()
+                ["network"]
+                .clone()
+        };
+        assert_eq!((open(false), open(true)), (json!(true), json!(false)));
         assert_eq!(titles(json!({})), ["Plan"]);
         assert_eq!(titles(json!({"chatId": "c1"})), ["Plan"]);
         // The list says when a page's file changed and when it was last on screen: opening it is

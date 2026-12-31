@@ -49,6 +49,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("devices_board_cancel", devices_board_cancel)
         .blocking("devices_typed_on", OpClass::Blocking, devices_typed_on)
         .async_op("devices_file_save", devices_file_save)
+        .async_op("devices_file_open", devices_file_open)
         .async_op("devices_forward_offer", devices_forward_offer)
         .async_op("devices_forward_open", devices_forward_open)
         .async_op("devices_computer", devices_computer)
@@ -989,28 +990,48 @@ async fn devices_pages(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PageOpenArgs {
-    device_uid: String,
-    page_id: String,
+    #[serde(default)]
+    device_uid: Option<String>,
+    #[serde(default)]
+    page_id: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
-/// `devices_page_open`: a page pinned on another PC, brought across and opened in a session
-/// here. Answers as `page_open` does (the session to load, its saved state, its pin there), so
-/// the page frame runs it the same way. The page's saved state is kept on this PC under the
-/// device and the pin; its messages go to the chat the pin names, which is the chat there.
-/// The network follows the pin as always, and the pin — with the decision — lives on the PC
-/// that owns the page: a page that came from a pin there runs online.
+/// `devices_page_open`: a page held on another PC, brought across and opened in a session here.
+/// It is a pinned page (`deviceUid`, `pageId`) or an HTML file of a chat that runs there
+/// (`chatId`, `path`). Answers as `page_open` does (the session to load, its saved state, its
+/// pin there), so the page frame runs it the same way. The page's saved state is kept on this PC
+/// under the device and the pin or file. A pin's messages go to the chat it names, and its
+/// network follows the pin: the decision lives on the PC that owns the page. A file is not
+/// pinned, so it runs offline.
 async fn devices_page_open(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: PageOpenArgs =
         serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
     let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
     let db = ctx.services.need::<Database>()?;
     let server = ctx.services.need::<helm_pages::PageServer>()?;
-    let person = mirror.acting_now()?;
-    let b = mirror
-        .page_bundle(&a.device_uid, &person, &a.page_id)
-        .await?;
-    let key = format!("remote:{}:{}", a.device_uid, a.page_id);
-    let shown = b.pin["path"].as_str().unwrap_or_default().to_owned();
+    let (key, shown, b) = match (a.device_uid, a.page_id, a.chat_id, a.path) {
+        (Some(device), Some(page), None, None) => {
+            let person = mirror.acting_now()?;
+            let b = mirror
+                .page_bundle(&device, &person, &json!({ "pageId": page }))
+                .await?;
+            let shown = b.pin["path"].as_str().unwrap_or_default().to_owned();
+            (format!("remote:{device}:{page}"), shown, b)
+        }
+        (None, None, Some(chat), Some(path)) => {
+            let (device, b) = mirror.file_page_bundle(&chat, &path).await?;
+            (format!("remote-file:{device}:{path}"), path, b)
+        }
+        _ => {
+            return Err(ApiError::bad_args(
+                "Name a pinned page, or a chat and its file.",
+            ))
+        }
+    };
     let network = b.pin.get("id").and_then(Value::as_str).is_some();
     let opened = server
         .open_bundle(&key, &shown, b.html, b.files, network)
@@ -1022,7 +1043,11 @@ async fn devices_page_open(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     out["title"] = json!(b.title);
     out["state"] = state;
     out["stateRevision"] = json!(revision);
-    out["pins"] = json!([b.pin]);
+    out["pins"] = if b.pin.is_null() {
+        json!([])
+    } else {
+        json!([b.pin])
+    };
     Ok(out)
 }
 
@@ -1140,6 +1165,61 @@ async fn devices_file_save(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
         blob.name
     };
     helm_chats::remote::save_here(saver, name, blob.bytes).await
+}
+
+/// How long a copy brought across to be opened is kept.
+const OPENED_COPY_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// `devices_file_open`: a copy of one file of a chat that runs on another device, opened on this
+/// PC in its default app: `null`. The copy goes to a temporary folder and is opened under the
+/// same checks as a file of this PC, so a program or script is refused with the reason.
+async fn devices_file_open(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: FileSaveArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
+    let blob = mirror
+        .read_blob(
+            &a.chat_id,
+            json!({ "file": a.path }),
+            crate::wire::MAX_BLOB_BYTES,
+        )
+        .await?;
+    let name = std::path::Path::new(&blob.name)
+        .file_name()
+        .ok_or_else(|| ApiError::new("refused", "The file arrived without a name."))?
+        .to_owned();
+    let io = |e: std::io::Error| ApiError::internal(format!("The copy could not be written: {e}"));
+    let root = std::env::temp_dir().join("helm-opened-copies");
+    drop_old_copies(&root);
+    let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    let path = dir.join(name);
+    std::fs::write(&path, &blob.bytes).map_err(io)?;
+    let decision = helm_panel::handler::check(
+        &path.to_string_lossy(),
+        &helm_panel::ops::private_roots(&ctx),
+        &helm_panel::handler::trusted_roots(),
+        &helm_panel::handler::os_lookup,
+    )
+    .map_err(|r| ApiError::new("refused", r.reason().to_owned()))?;
+    helm_panel::handler::open(&decision).map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Value::Null)
+}
+
+/// Removes the copies opened more than a day ago. One still held open stays for next time.
+fn drop_old_copies(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > OPENED_COPY_KEPT));
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

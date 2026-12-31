@@ -15,7 +15,7 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, ChatCallArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs,
     DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, GatherSetArgs, Hello,
-    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageIdArgs, PageOrigin,
+    MarkReadArgs, MoveOp, MoveProfileArgs, MuteArgs, OrganizeArgs, PageOrigin, PageRefArgs,
     PagesReadArgs, PanelStageArgs, PersonInfo, PictureCountSetArgs, PictureRefArgs, ProfileInfo,
     ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
     ResendArgs, RollOverArgs, RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs,
@@ -61,6 +61,21 @@ fn page_wire(e: helm_pages::server::PageError) -> WireError {
         PageError::NotFound(m) => WireError::new(code::NOT_FOUND, m),
         PageError::Io(m) => WireError::internal(m),
     }
+}
+
+/// The page's document and the files it names, without any that hold credentials.
+fn bundle_of(
+    server: &helm_pages::PageServer,
+    path: &str,
+) -> Result<helm_pages::server::BundleList, helm_pages::server::PageError> {
+    let mut list = server.bundle_list(path)?;
+    let dir = std::path::Path::new(&list.path)
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    list.files
+        .retain(|(rel, _)| !secrets::secret_path(&dir.join(rel)));
+    Ok(list)
 }
 
 /// The pins a person lists from another PC: the ones filed under one of `mine`, then the ones
@@ -377,6 +392,31 @@ impl HostPort {
             .into_iter()
             .find(|p| p["id"].as_str() == Some(id))
             .ok_or_else(WireError::not_found)
+    }
+
+    /// The page a request means: the file of a pin, or an HTML file the named chat can show,
+    /// held to the same gates as reading it. The second value is the pin, `null` for a file.
+    fn page_source(
+        &self,
+        page_id: Option<&str>,
+        chat_id: Option<&str>,
+        file: Option<&str>,
+    ) -> PortResult<(String, Value)> {
+        match (page_id, chat_id, file) {
+            (Some(id), None, None) => {
+                let pin = self.visible_pin(id)?;
+                let path = pin["path"].as_str().unwrap_or_default().to_owned();
+                Ok((path, pin))
+            }
+            (None, Some(chat), Some(file)) => {
+                self.here(chat)?;
+                let path = self.reach(chat, &self.project_folder(chat), file)?;
+                Ok((path.to_string_lossy().into_owned(), Value::Null))
+            }
+            _ => Err(WireError::bad_args(
+                "Name a pinned page, or a chat and its file.",
+            )),
+        }
     }
 
     fn rt(&self) -> PortResult<Arc<ChatRuntime>> {
@@ -2008,12 +2048,15 @@ impl ChatPort for HostPort {
         Box::pin(async move { Ok(json!({ "pages": self.visible_pins(&who)? })) })
     }
 
-    fn pages_files(&self, _who: PageScope, a: PageIdArgs) -> BoxFut<'_, PortResult<Value>> {
+    fn pages_files(&self, _who: PageScope, a: PageRefArgs) -> BoxFut<'_, PortResult<Value>> {
         Box::pin(async move {
-            let pin = self.visible_pin(&a.page_id)?;
-            let path = pin["path"].as_str().unwrap_or_default().to_owned();
+            let (path, pin) = self.page_source(
+                a.page_id.as_deref(),
+                a.chat_id.as_deref(),
+                a.file.as_deref(),
+            )?;
             let server = self.page_server()?;
-            let list = tokio::task::spawn_blocking(move || server.bundle_list(&path))
+            let list = tokio::task::spawn_blocking(move || bundle_of(&server, &path))
                 .await
                 .map_err(|e| WireError::internal(e.to_string()))?
                 .map_err(page_wire)?;
@@ -2034,14 +2077,17 @@ impl ChatPort for HostPort {
 
     fn pages_read(&self, _who: PageScope, a: PagesReadArgs) -> BoxFut<'_, PortResult<Value>> {
         Box::pin(async move {
-            let pin = self.visible_pin(&a.page_id)?;
-            let path = pin["path"].as_str().unwrap_or_default().to_owned();
+            let (path, _) = self.page_source(
+                a.page_id.as_deref(),
+                a.chat_id.as_deref(),
+                a.file.as_deref(),
+            )?;
             let server = self.page_server()?;
             let rel = a.path.clone();
             let whole = tokio::task::spawn_blocking(move || {
                 // Only the files the page names are served, never another file of its folder.
                 if let Some(r) = rel.as_deref() {
-                    let list = server.bundle_list(&path)?;
+                    let list = bundle_of(&server, &path)?;
                     if !list.files.iter().any(|(p, _)| p == r) {
                         return Err(helm_pages::server::PageError::NotFound(
                             "That file is not part of the page.".into(),

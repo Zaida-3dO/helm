@@ -21,7 +21,7 @@ function PageTab({ tab, ctx }: { tab: PanelTab; ctx: TabContext }) {
   const elsewhere = useRunsElsewhere(current);
   const api = panelStore.api;
   if (!api) return <div className="sp-empty">Helm is still starting. Try again in a moment.</div>;
-  return <PageFrame api={api} path={data.path} remote={data.remote} chatId={current} chatElsewhere={elsewhere} visible={ctx.visible} onTitle={ctx.setTitle} />;
+  return <PageFrame api={api} path={data.path} remote={data.remote} chatId={current} chatElsewhere={elsewhere === true} visible={ctx.visible} onTitle={ctx.setTitle} />;
 }
 
 registerPanelKind({

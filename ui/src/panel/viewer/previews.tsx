@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../ui/index.ts';
 import type { ArchiveView, PanelOps } from '../../api/panel.ts';
-import { archiveRows, delimiterFor, entriesOf, filterRows, HTML_PREVIEW_SANDBOX, jsonMatches, parseDelimited, parseJson, placeOf, restorePlace, sizeLabel, stepZoom, type HtmlPlace } from './preview.ts';
+import { archiveRows, delimiterFor, entriesOf, filterRows, jsonMatches, parseDelimited, parseJson, sizeLabel, stepZoom } from './preview.ts';
 
 const MAX_CHILDREN = 200;
 const MAX_ROWS = 2000;
@@ -168,49 +168,6 @@ export function ImagePreview({ url, name, size }: { url: string | null; name: st
         ) : null}
       </div>
     </div>
-  );
-}
-
-/**
- * An HTML file as a page that runs nothing. Each new text loads a fresh document, which would start
- * at the top: so while the person reads, the frame notes the first element on screen, and a reload
- * of the same file scrolls back to it (or to the same offset when the page no longer has that
- * element). Another file starts at the top. `allow-same-origin` is what lets the viewer read the
- * scroll place; with scripts off (no `allow-scripts`) nothing in the page can use it.
- */
-export function HtmlPreview({ text, fileKey }: { text: string; fileKey: string }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const place = useRef<HtmlPlace | null>(null);
-  const onLoad = () => {
-    const win = frame.current?.contentWindow;
-    const doc = frame.current?.contentDocument;
-    if (!win || !doc) return;
-    const saved = place.current;
-    if (saved && saved.fileKey === fileKey) restorePlace(doc, win, saved);
-    place.current = placeOf(doc, win, fileKey);
-    let pending = 0;
-    win.addEventListener(
-      'scroll',
-      () => {
-        if (pending) return;
-        pending = requestAnimationFrame(() => {
-          pending = 0;
-          if (frame.current?.contentWindow === win) place.current = placeOf(doc, win, fileKey);
-        });
-      },
-      { passive: true },
-    );
-  };
-  return (
-    <iframe
-      ref={frame}
-      className="fv-html"
-      title="HTML preview"
-      sandbox={HTML_PREVIEW_SANDBOX}
-      srcDoc={text}
-      referrerPolicy="no-referrer"
-      onLoad={onLoad}
-    />
   );
 }
 

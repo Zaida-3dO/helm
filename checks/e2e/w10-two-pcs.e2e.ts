@@ -225,6 +225,8 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     fs.writeFileSync(path.join(work, "notes.md"), "# Desk notes\n\nThe marker is teal-heron.\n");
     outside = path.join(scratchDir("helm-e2e-two-outside-"), "report.md");
     fs.writeFileSync(outside, "# Elsewhere\n\nThe marker is amber-rail.\n");
+    const board = path.join(path.dirname(outside), "board.html");
+    fs.writeFileSync(board, "<h2>Board</h2><p id=built></p><script>document.getElementById('built').textContent = 'made-by-script';</script>");
 
     for (const [key, first] of [
       ["talk", "hello from the desk"],
@@ -254,6 +256,7 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     writeScript(desk.script, [
       { tag: "show", id: 201, name: "app_open_panel", args: { path: "notes.md" }, result: { opened: { kind: "file", path: path.join(work, "notes.md") } } },
       { tag: "outside", id: 204, name: "app_open_panel", args: { path: outside }, result: { opened: { kind: "file", path: outside } } },
+      { tag: "page", id: 205, name: "app_open_panel", args: { path: path.join(path.dirname(outside), "board.html") }, result: { opened: { kind: "file", path: path.join(path.dirname(outside), "board.html") } } },
       { tag: "flag", id: 202, name: "app_attention", args: { action: "flag", question: "Which colour?", reason: "Cannot go on without it" } },
       { tag: "answer", id: 203, name: "app_send_message", args: { chatId: chats.mine, message: "the desk says umber-wren", mode: "steer", kind: "update" } },
     ]);
@@ -370,7 +373,7 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     await until("it to read off", async () => (await sw.getAttribute("aria-pressed")) === "false");
   });
 
-  test("a file the chat shows opens in the side panel here", async () => {
+  test("a file the chat shows opens in the side panel here, and a page runs its scripts", async () => {
     step = "file";
     await openChat(laptop.page, chats.doer);
     await send(laptop.page, "[call:show]");
@@ -384,6 +387,16 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     const far = await toolAnswer(desk, 204);
     assert.equal(far.isError, false, far.text);
     await until("the outside file in the laptop's side panel", async () => (await laptop.page.locator(tid("side-panel")).innerText()).includes("amber-rail"), 20_000);
+    // A page that builds itself with script is brought across and runs here, off the network.
+    await openChat(laptop.page, chats.doer);
+    await send(laptop.page, "[call:page]");
+    const shown = await toolAnswer(desk, 205);
+    assert.equal(shown.isError, false, shown.text);
+    const built = laptop.page.frameLocator('iframe[title="board"]').locator("#built");
+    await built.getByText("made-by-script").waitFor({ timeout: 30_000 });
+    assert.equal(await laptop.page.locator(`${tid("page-frame-root")}:visible`).getAttribute("data-network"), "off");
+    const dir = process.env.HELM_E2E_SHOTS;
+    if (dir) await shot(laptop.page, dir, "page-from-the-other-pc");
   });
 
   test("stopping a chat another PC runs works from the tool and the button", async () => {

@@ -1103,25 +1103,49 @@ impl Mirror {
         .await
     }
 
-    /// Bring a pinned page across: the document and the files beside it that it names, each
-    /// read there in chunks small enough for the line. Nothing else of that PC's disk is asked
-    /// for: the page is named by its pin, and the device reads only inside the page's folder.
+    /// An HTML file of a chat that runs on another device, brought across to run here: the
+    /// file is one that chat can show there, and it comes with the files it names.
+    pub async fn file_page_bundle(
+        &self,
+        chat_id: &str,
+        path: &str,
+    ) -> Result<(String, PageBundle), ApiError> {
+        let device = self.device_of(chat_id)?;
+        let person = self.acting(chat_id)?;
+        let bundle = self
+            .page_bundle(
+                &device,
+                &person,
+                &json!({ "chatId": chat_id, "file": path }),
+            )
+            .await
+            .map_err(|e| match e.code.as_str() {
+                // An older Helm only knows pinned pages and rejects the arguments.
+                "bad_args" => ApiError::new(
+                    "refused",
+                    format!(
+                        "{}'s Helm is too old to run its pages here; update it there.",
+                        self.device_name(&device)
+                    ),
+                ),
+                _ => e,
+            })?;
+        Ok((device, bundle))
+    }
+
+    /// Bring a page across: the document and the files beside it that it names, each read
+    /// there in chunks small enough for the line. `at` names it: a pin (`pageId`) or a chat's
+    /// file (`chatId`, `file`). Nothing else of that PC's disk is asked for.
     pub async fn page_bundle(
         &self,
         device: &str,
         person: &str,
-        page_id: &str,
+        at: &Value,
     ) -> Result<PageBundle, ApiError> {
         self.check_live(device)?;
         let act = [person.to_owned()];
         let info = self
-            .ask_as(
-                device,
-                "pages_files",
-                json!({ "pageId": page_id }),
-                "that page",
-                &act,
-            )
+            .ask_as(device, "pages_files", at.clone(), "that page", &act)
             .await?;
         let size = info["size"].as_u64().unwrap_or_default();
         let files: Vec<(String, u64)> = info["files"]
@@ -1136,7 +1160,7 @@ impl Mirror {
             return Err(too_big_page());
         }
         let html = self
-            .read_page_file(device, page_id, None, &act)
+            .read_page_file(device, at, None, &act)
             .await
             .and_then(|b| {
                 String::from_utf8(b)
@@ -1144,9 +1168,7 @@ impl Mirror {
             })?;
         let mut held = std::collections::HashMap::new();
         for (rel, _) in files {
-            let bytes = self
-                .read_page_file(device, page_id, Some(&rel), &act)
-                .await?;
+            let bytes = self.read_page_file(device, at, Some(&rel), &act).await?;
             held.insert(rel, bytes);
         }
         Ok(PageBundle {
@@ -1160,14 +1182,15 @@ impl Mirror {
     async fn read_page_file(
         &self,
         device: &str,
-        page_id: &str,
+        at: &Value,
         rel: Option<&str>,
         act: &[String],
     ) -> Result<Vec<u8>, ApiError> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let mut out: Vec<u8> = Vec::new();
         loop {
-            let mut args = json!({ "pageId": page_id, "offset": out.len() });
+            let mut args = at.clone();
+            args["offset"] = json!(out.len());
             if let Some(r) = rel {
                 args["path"] = json!(r);
             }

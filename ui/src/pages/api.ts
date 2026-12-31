@@ -63,8 +63,8 @@ export function pageOps(api: Api) {
      * Reads the file and starts a session. The host decides the network: it is on when the page
      * is pinned for the acting profile, off otherwise, and fixed for the session's life.
      */
-    open: (path: string, chatId: string | null) =>
-      api<PageSession>('page_open', { path, ...(chatId ? { chatId } : {}) }),
+    open: (path: string, chatId: string | null, sealed?: boolean) =>
+      api<PageSession>('page_open', { path, ...(chatId ? { chatId } : {}), ...(sealed ? { sealed } : {}) }),
     reload: (session: string) => api<Omit<PageSession, 'state' | 'stateRevision' | 'pins'>>('page_reload', { session }),
     close: (session: string) => api<{ closed: boolean }>('page_close', { session }),
     /** The file watch: has the file changed since the session last read it? */
@@ -87,6 +87,8 @@ export function pageOps(api: Api) {
     devicePages: () => api<{ devices: RemotePages[] }>('devices_pages', {}),
     /** A page from another PC, brought across and opened here; answers as `open` does. */
     openRemote: (deviceUid: string, pageId: string) => api<PageSession>('devices_page_open', { deviceUid, pageId }),
+    /** An HTML file of a chat on another PC, brought across to run here. */
+    openRemoteFile: (chatId: string, path: string) => api<PageSession>('devices_page_open', { chatId, path }),
     list: (profileId?: string | null) => api<{ pages: PinnedPage[] }>('page_list', profileId ? { profileId } : {}),
     /** The bundle's own favicon as a data URL, or null; for its card's cover. */
     icon: (path: string) => api<{ icon: string | null }>('page_icon', { path }),

@@ -6,7 +6,8 @@ import type { FileView } from '../../api/panel.ts';
 import { ApiError } from '../../api/client.ts';
 import { panelOps } from '../../api/panel.ts';
 import { ExternalIcon, FileTextIcon, FolderOpenIcon } from '../icons.tsx';
-import { IconPlay } from '../../ui/icons.tsx';
+import { IconBrowser } from '../../ui/icons.tsx';
+import { deviceOps } from '../../devices/api.ts';
 import { forgetBadge } from '../badges.ts';
 import { registerLinkRoute } from '../links.ts';
 import type { PanelTab } from '../model.ts';
@@ -116,11 +117,16 @@ function FileTabBody({ tab, ctx }: { tab: PanelTab; ctx: TabContext }) {
 
 type AppState = { state: 'idle' } | { state: 'ready'; name: string } | { state: 'none' } | { state: 'refused'; reason: string };
 
-/** Header action "Open in <App>": follows the path the body currently shows. */
-function OpenInApp({ path, loaded }: { path: string; loaded: boolean }) {
+const said = (e: unknown) => panelStore.showNotice(e instanceof Error ? e.message : String(e));
+
+/** Header action "Open in <App>": follows the path the body currently shows. A file of a chat on
+ *  another PC is opened here from a copy. */
+function OpenInApp({ path, loaded, chatId }: { path: string; loaded: boolean; chatId: string | null }) {
+  const elsewhere = useRunsElsewhere(chatId);
   const [app, setApp] = useState<AppState>({ state: 'idle' });
+  const [copying, setCopying] = useState(false);
   useEffect(() => {
-    if (!loaded) {
+    if (!loaded || elsewhere !== false) {
       setApp({ state: 'idle' });
       return;
     }
@@ -137,16 +143,32 @@ function OpenInApp({ path, loaded }: { path: string; loaded: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [path, loaded]);
-  const label =
-    app.state === 'ready' ? `Open in ${app.name}` : app.state === 'none' ? 'No default app' : 'Open in default app';
+  }, [path, loaded, elsewhere]);
+  const label = copying
+    ? 'Opening…'
+    : app.state === 'ready'
+      ? `Open in ${app.name}`
+      : app.state === 'none'
+        ? 'No default app'
+        : 'Open in default app';
+  const open = () => {
+    if (elsewhere && chatId && panelStore.api) {
+      setCopying(true);
+      void deviceOps(panelStore.api)
+        .fileOpen(chatId, path)
+        .catch(said)
+        .finally(() => setCopying(false));
+    } else if (app.state === 'refused') panelStore.showNotice(app.reason);
+    else void ops().openDefault(path).catch(said);
+  };
   return (
     <Button
       className="fv-open-app"
       data-testid="open-in-app"
-      disabled={app.state !== 'ready'}
-      title={app.state === 'refused' ? app.reason : label}
-      onClick={() => void ops().openDefault(path).catch((e: unknown) => panelStore.showNotice(e instanceof Error ? e.message : String(e)))}
+      // A refusal stays clickable: the click says why.
+      disabled={!loaded || copying || elsewhere === null || (!elsewhere && (app.state === 'idle' || app.state === 'none'))}
+      title={elsewhere ? 'Open a copy of this file on this PC' : app.state === 'refused' ? app.reason : label}
+      onClick={open}
     >
       <ExternalIcon />
       <span>{label}</span>
@@ -154,21 +176,20 @@ function OpenInApp({ path, loaded }: { path: string; loaded: boolean }) {
   );
 }
 
-/** Header action "Run page": an HTML file previews inertly; this opens it as a sealed page that runs its scripts. */
-function RunPage({ path, chatId }: { path: string; chatId: string | null }) {
-  // A page runs from this PC's disk, so a file of a chat on another PC cannot.
-  const elsewhere = useRunsElsewhere(chatId);
+/** Header action "Open as page": the file in a tab of its own, where it can be added to Pages. */
+function OpenAsPage({ path, chatId }: { path: string; chatId: string | null }) {
+  // A page is pinned on the PC that holds it, so a file of a chat on another PC has no such tab.
+  if (useRunsElsewhere(chatId) !== false) return null;
   return (
     <Button
-      data-testid="run-page"
-      disabled={elsewhere}
-      title={elsewhere ? 'This file is on the other PC, so it cannot run as a page here' : 'Run this page with its scripts in a sealed frame'}
+      data-testid="open-as-page"
+      title="Open in its own page tab, where it can be added to Pages and write to the chat"
       onClick={() => {
         if (!openPageTab(path)) panelStore.showNotice('The side panel has no room for another tab.');
       }}
     >
-      <IconPlay size={13} />
-      <span>Run page</span>
+      <IconBrowser size={13} />
+      <span>Open as page</span>
     </Button>
   );
 }
@@ -182,8 +203,8 @@ registerPanelKind({
     const d = tab.data as FileTabData;
     return (
       <>
-        {d.currentKind === 'html' && <RunPage path={d.current ?? d.path} chatId={tab.set === '' ? null : tab.set} />}
-        <OpenInApp path={d.current ?? d.path} loaded={d.currentKind !== undefined} />
+        {d.currentKind === 'html' && <OpenAsPage path={d.current ?? d.path} chatId={tab.set === '' ? null : tab.set} />}
+        <OpenInApp path={d.current ?? d.path} loaded={d.currentKind !== undefined} chatId={tab.set === '' ? null : tab.set} />
       </>
     );
   },

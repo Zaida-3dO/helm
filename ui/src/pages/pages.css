@@ -88,6 +88,9 @@
   font-family: var(--font-mono);
   font-size: var(--type-sm);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 40vh;
+  overflow: auto;
 }
 
 .pg-handoff-error {

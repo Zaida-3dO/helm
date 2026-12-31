@@ -269,9 +269,11 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `page-frame-root` / `page-frame` / `page-error` | A page tab's body (`data-network` and `data-scripts` are `on` or `off`, from the host's per-open rule: a pinned page runs online), its sandboxed frame, and the error shown when the page could not open | |
 | `page-reload` / `page-more` / `page-menu` | The page bar's Reload button, its "…" button, and the menu it opens (Add to / Remove from Pages; Send its messages to this chat, only when the page is linked elsewhere; Show in File Explorer, for a page on this PC; Reset page storage) | |
 | `page-network-hint` / `page-runtime-error` / `page-send-refused` | The quiet hint after an offline page tried the network (pinning it is what lets it), the dismissible script-error strip, and the strip that says why a message of the page was not sent (with Restore chat when its chat is archived) | |
+| `page-muted` | Shown after Cancel on a question from a page the file viewer runs: it cannot ask again until run again | |
+| `page-run-again` | The file viewer's "Run the page again" button, on an HTML file's preview | |
 | `page-scripts-off` | The notice on an offline page shown without scripts (a web view that cannot keep them off the network); adding the page to Pages is what lets it run them | |
-| `page-handoff` / `page-handoff-cancel` / `page-handoff-open` / `page-handoff-url` | Helm's confirmation for a page's link (its messages go straight to the chat): the dialog, Cancel, Open link and the address | |
-| `run-page` | The file tab's "Run page" button, shown for an HTML file | |
+| `page-handoff` / `page-handoff-cancel` / `page-handoff-open` / `page-handoff-url` | Helm's confirmation for a page's link, and for a message from a page the file viewer runs (a page tab's messages go straight to the chat): the dialog, Cancel, Open link or Send, and the address or message | |
+| `open-as-page` | The file tab's "Open as page" button, shown for an HTML file of a chat on this PC (its preview already runs, in the same `page-frame-root` without the page bar) | |
 
 ## Library
 

@@ -41,7 +41,8 @@ export type PageMessage =
   | { type: 'ready' }
   | { type: 'request'; id: number; method: string; payload: unknown }
   | { type: 'error'; message: string }
-  | { type: 'networkBlocked'; uri: string };
+  | { type: 'networkBlocked'; uri: string }
+  | { type: 'scroll'; x: number; y: number };
 
 /** A message from a frame, if it is well formed and carries this channel; otherwise null. */
 export function parseMessage(data: unknown, channel: string): PageMessage | null {
@@ -57,6 +58,9 @@ export function parseMessage(data: unknown, channel: string): PageMessage | null
       return { type: 'request', id: m.id, method: m.method, payload: m.payload };
     case 'error':
       return { type: 'error', message: typeof m.message === 'string' ? m.message.slice(0, MAX_ERROR) : 'Script error' };
+    case 'scroll':
+      if (typeof m.x !== 'number' || typeof m.y !== 'number' || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return null;
+      return { type: 'scroll', x: m.x, y: m.y };
     case 'networkBlocked':
       return { type: 'networkBlocked', uri: typeof m.uri === 'string' ? m.uri.slice(0, 200) : '' };
     default:

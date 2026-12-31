@@ -303,19 +303,30 @@ pub struct ChatIdArgs {
     pub chat_id: String,
 }
 
-/// A pinned page on the PC that holds it, by the id of its pin there.
+/// A page on the PC that holds it: a pinned one by the id of its pin there, or an HTML file a
+/// chat there can show (`chat_id` and `file`, under the same gates as reading that file).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PageIdArgs {
-    pub page_id: String,
+pub struct PageRefArgs {
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
-/// One piece of a pinned page's bundle: its document (no `path`) or one file beside it, from
+/// One piece of a page's bundle: its document (no `path`) or one file beside it, from
 /// `offset`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PagesReadArgs {
-    pub page_id: String,
+    #[serde(default)]
+    pub page_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -1220,8 +1231,8 @@ pub enum Op {
     /// The pages pinned on this PC that the asking person may open. Reads this PC's disk, so
     /// the pages ops run with the switch like the project folder's reads.
     PagesList,
-    /// What a pinned page needs to run elsewhere: its name and the files its text names.
-    PagesFiles(PageIdArgs),
+    /// What a page needs to run elsewhere: its name and the files its text names.
+    PagesFiles(PageRefArgs),
     /// One chunk of the page's document or of a file beside it.
     PagesRead(PagesReadArgs),
     /// One file or folder listing from the chat's project folder, read on the PC that runs it.

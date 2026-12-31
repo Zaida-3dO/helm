@@ -839,7 +839,7 @@ impl PageServer {
 
     /// What a page needs to run on another PC: its document and every file beside it (in its
     /// own folder and below) that its text, or the text of a style sheet or script it pulls in,
-    /// names. Each is checked as a request for it would be, and the whole must fit the memory
+    /// names, folders included: a file of the same name in a folder nothing names stays. Each is checked as a request for it would be, and the whole must fit the memory
     /// budget, so a page with a folder of photos it does not use brings only what it shows.
     pub fn bundle_list(&self, raw: &str) -> Result<BundleList, PageError> {
         let loaded = self.load(raw)?;
@@ -857,11 +857,12 @@ impl PageServer {
         let mut total = loaded.html.len() as u64;
         loop {
             let (hit, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(rel, _)| {
-                let name = rel.rsplit('/').next().unwrap_or(rel);
-                let spaced = name.replace(' ', "%20");
-                texts
-                    .iter()
-                    .any(|t| t.contains(name) || t.contains(&spaced))
+                rel.split('/').all(|part| {
+                    let spaced = part.replace(' ', "%20");
+                    texts
+                        .iter()
+                        .any(|t| t.contains(part) || t.contains(&spaced))
+                })
             });
             left = rest;
             if hit.is_empty() {
@@ -1224,6 +1225,9 @@ mod tests {
         .unwrap();
         fs::write(dir.join("style.css"), "a{background:url(bg.png)}").unwrap();
         fs::write(dir.join("bg.png"), [4u8]).unwrap();
+        // The same name in a folder nothing mentions is another file, and stays here.
+        fs::create_dir_all(dir.join("trip")).unwrap();
+        fs::write(dir.join("trip/pic.png"), [5u8]).unwrap();
         let raw = dir.join("b.html").to_string_lossy().into_owned();
         let list = s.bundle_list(&raw).unwrap();
         assert_eq!((list.name.as_str(), list.title.as_str()), ("b.html", "b"));

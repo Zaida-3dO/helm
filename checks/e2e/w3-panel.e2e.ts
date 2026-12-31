@@ -2,7 +2,7 @@
 // repository (sections, a stage click), the path gate and private roots on the host, a vault note
 // through HELM_TEST_OBSIDIAN_CONFIG, the file viewer at a line, quick-open on Ctrl+P, a tab's
 // right-click menu dismissing on any outside press and on Escape, and no CSP
-// violation. Also a hostile HTML page run with "Run page": it must stay sealed (no IPC, no parent
+// violation. Also a hostile HTML page, which the file viewer runs by itself: it must stay sealed (no IPC, no parent
 // page, no storage, no network while offline, no other page's state) and still keep its own state.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`. Needs git on PATH.
@@ -235,7 +235,7 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
     }
   });
 
-  test("P5: a hostile page run with Run page stays sealed, keeps its own state and sees no other page's", async () => {
+  test("P5: a hostile page run by the file viewer stays sealed, keeps its own state and sees no other page's", async () => {
     // Anything that reaches one of these loopback listeners got out of the page. Each attempt in
     // the page has its own port, so a leak names the attempt that made it.
     const leaks: string[] = [];
@@ -270,7 +270,7 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       // quarter second; P4's listing may be younger than that.
       await wait(500);
 
-      // Quick-open the file, then "Run page" on its tab.
+      // Quick-open the file: its tab runs it.
       const runPage = async (stem: string): Promise<FrameLocator> => {
         await page().locator(tid("chat-view")).click({ position: { x: 5, y: 5 } }).catch(() => undefined);
         await page().keyboard.press("Control+P");
@@ -278,7 +278,6 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
         await page().keyboard.type(stem);
         await page().waitForSelector(tid("quick-open-row"), { timeout: 15_000 });
         await page().keyboard.press("Enter");
-        await page().locator(`${tid("run-page")}:visible`).click({ timeout: 20_000 });
         await page().waitForSelector(`iframe[title="${stem}"]`, { timeout: 20_000 });
         return page().frameLocator(`iframe[title="${stem}"]`);
       };
@@ -300,8 +299,9 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       } else {
         await page().waitForSelector(`${tid("page-scripts-off")}:visible`, { timeout: 10_000 });
         assert.equal(await other.locator("#out").textContent(), "other");
-        // The network follows the pin, decided by the host: pinning the page reopens the session
-        // online and the scripts run.
+        // The network follows the pin, decided by the host: pinning the page from its own tab
+        // reopens the session online and the scripts run.
+        await page().locator(`${tid("open-as-page")}:visible`).click();
         await page().locator(`${tid("page-more")}:visible`).click();
         await page().locator(`${tid("page-menu")} [data-item="pin"]`).click();
         await page().waitForSelector(`${tid("page-frame-root")}[data-network="on"][data-scripts="on"]:visible`, { timeout: 20_000 });
@@ -348,8 +348,8 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       assert.equal(r.state.frozen, true, "the helm object cannot be changed by the page");
       assert.ok(!text.includes("OTHER-SECRET"), "nothing of the other page's state reached the hostile page");
 
-      // Reload: the page starts again and finds the state it saved.
-      await page().locator(`${tid("page-reload")}:visible`).click();
+      // A change to the file reloads the page, which finds the state it saved.
+      fs.appendFileSync(path.join(dir, "hostile-page.html"), "\n<!-- changed -->\n");
       const again = JSON.parse(await finished(hostile, '"before":{"probe":"ok","n":1}')) as Report;
       assert.deepEqual(again.state.before, { probe: "ok", n: 1 }, "the saved state survives a reload");
       assert.ok(!JSON.stringify(again).includes("OTHER-SECRET"));
@@ -358,6 +358,16 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       // Nothing may ever have reached the listeners, from any of the attempts above.
       await wait(4_000);
       assert.deepEqual(leaks, [], `reached the outside; what the page noted: ${JSON.stringify(r.notes)}`);
+
+      // Nobody chose to run a page the viewer opened, so its message is asked about first.
+      fs.writeFileSync(path.join(dir, "asking-page.html"), "<p>ask</p><script>helm.ready.then(() => helm.sendMessage({ text: 'words from the page', data: { extra: 'tucked away' } })).catch(() => {});</script>");
+      await wait(500);
+      await runPage("asking-page");
+      await page().waitForSelector(tid("page-handoff"), { timeout: 20_000 });
+      assert.match((await page().locator(tid("page-handoff-url")).textContent()) ?? "", /tucked away/, "all of what would be sent is shown");
+      await page().locator(tid("page-handoff-cancel")).click();
+      await page().waitForSelector(`${tid("page-muted")}:visible`, { timeout: 5_000 });
+      assert.equal(await page().getByText("words from the page").count(), 0, "nothing was sent without the user");
 
       // Each page's saved state is its own, as the host keeps it.
       const stateOf = async (file: string) => {

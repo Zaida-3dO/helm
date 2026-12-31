@@ -10,6 +10,10 @@
 // offline page's scripts off the network (the host tells, per open), an offline page is shown
 // without scripts and says so, with pinning the page as the way to run them.
 //
+// The same frame shows an HTML file in the file viewer (`viewer`), where it runs as soon as the
+// file is opened. Nobody chose to run it there, so it stays off the network even when the page is
+// pinned, a message it sends is asked about first, and it has no bar of its own.
+//
 // The bar keeps one button, Reload, which is what a page needs day to day. The rest are rare and
 // sit in its "…" menu: adding to or removing from the Pages list, sending the page's messages to
 // the chat in view, showing the file in File Explorer, and resetting its storage.
@@ -38,7 +42,7 @@ import './pages.css';
 /** How often an open, shown page looks at its file. */
 export const WATCH_MS = 1500;
 const OPENING = 'This page is still opening. Try again in a moment.';
-const LINK_WAITING = 'Answer the question about the last link first, then try again.';
+const ASK_WAITING = 'Answer the page\u2019s last question first, then try again.';
 
 /** A page's send: straight into the chat, stored with origin `page` and the card words, so the
  * transcript draws it as a page card and never touches the composer's draft. */
@@ -74,6 +78,9 @@ export interface PageFrameProps {
   /** The tab is shown. A page is not read before this is first true. */
   visible: boolean;
   onTitle?: (title: string) => void;
+  /** The page is the file the file viewer shows. `remote`: it is on the PC that runs `chatId`,
+   *  and is brought across again whenever `stamp` (its modified time) moves. */
+  viewer?: { remote: boolean; stamp?: number };
 }
 
 /** The pin whose chat the page writes to: the first one linked to a chat, else any. */
@@ -85,8 +92,16 @@ function words(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, onTitle }: PageFrameProps) {
+export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, onTitle, viewer }: PageFrameProps) {
   const ops = useMemo(() => pageOps(api), [api]);
+  const fileChat = viewer?.remote ? chatId : null;
+  const fileStamp = viewer?.remote ? viewer.stamp : undefined;
+  const inViewer = viewer !== undefined;
+  const place = useRef<{ x: number; y: number } | null>(null);
+  // In the file viewer one Cancel ends the asking, so a page cannot hold the window with a
+  // dialog that comes straight back. Loading the page again lifts it.
+  const declined = useRef(false);
+  const [muted, setMuted] = useState(false);
   const [shown, setShown] = useState(visible);
   const [nonce, setNonce] = useState(0);
   const [session, setSession] = useState<PageSession | null>(null);
@@ -136,7 +151,7 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
     let opened: PageSession | null = null;
     setOpenError(null);
     setSession(null);
-    (remote ? ops.openRemote(remote.deviceUid, remote.pageId) : ops.open(path, hereRef.current))
+    (remote ? ops.openRemote(remote.deviceUid, remote.pageId) : fileChat ? ops.openRemoteFile(fileChat, path) : ops.open(path, hereRef.current, inViewer))
       .then((s) => {
         if (cancelled) {
           void ops.close(s.session).catch(() => undefined);
@@ -161,7 +176,7 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
     };
     // onTitle is the tab's setter and changes every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ops, path, remote?.deviceUid, remote?.pageId, nonce, shown]);
+  }, [ops, path, remote?.deviceUid, remote?.pageId, fileChat, fileStamp, nonce, shown]);
 
   // The file watch.
   useEffect(() => {
@@ -194,11 +209,12 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
   // This frame's recent sendMessage times, for the throttle; the clock, not a stateful count.
   const sendTimes = useRef<number[]>([]);
 
-  // The only confirmation left for a page is the link one: a message goes straight to the chat.
+  // A link always asks. A message asks only in the file viewer; a page tab's goes straight to the chat.
   const ask = useCallback(
     (request: HandoffRequest, perform: () => Promise<unknown>) =>
       new Promise<unknown>((resolve, reject) => {
-        if (pendingRef.current) return reject(new Error(LINK_WAITING));
+        if (declined.current) return reject(new Error('Cancelled.'));
+        if (pendingRef.current) return reject(new Error(ASK_WAITING));
         const done = () => {
           pendingRef.current = null;
           setPending(null);
@@ -237,7 +253,7 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
         if (!c.ok) throw new Error(c.error);
         // The pin's chat, else the chat in view. The host is asked at every send where that chat
         // carries on, so a page left open across a roll over still reaches the right one.
-        const linked = pinRef.current?.chatId ?? chatRef.current;
+        const linked = inViewer ? chatRef.current : (pinRef.current?.chatId ?? chatRef.current);
         const notSent = (e: unknown): never => {
           setRefused({ text: `This page's message was not sent. ${words(e)}` });
           throw e;
@@ -253,13 +269,16 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
         const gate = allowSend(sendTimes.current, Date.now());
         sendTimes.current = gate.kept;
         if (!gate.ok) throw new Error('This page is sending too fast. Wait a little and try again.');
-        // Straight into the chat: the card names the page and the agent is told the page wrote
-        // it, so there is nothing to confirm first. The overview summarises the page's own
+        // The card names the page and the agent is told the page wrote it. The overview summarises the page's own
         // words, not the line naming the page.
         const text = composeHandoff(c.value, s.title);
-        await sendPageMessage(api, target.chatId, text, c.value.title ?? s.title, c.value.overview ?? overviewFallback(c.value.text)).catch(notSent);
-        setRefused(null);
-        return { action: 'sent' };
+        const send = async () => {
+          await sendPageMessage(api, target.chatId, text, c.value.title ?? s.title, c.value.overview ?? overviewFallback(c.value.text)).catch(notSent);
+          setRefused(null);
+          return { action: 'sent' };
+        };
+        // The dialog shows all of what would be sent, the page's data included.
+        return inViewer ? ask({ kind: 'send', text }, send) : send();
       }
       if (method === 'openLink') {
         const c = checkLink(payload);
@@ -271,10 +290,15 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
       }
       throw new Error('Unsupported app request.');
     },
-    [api, ops, ask],
+    [api, ops, ask, inViewer],
   );
   const handleRef = useRef(handle);
   handleRef.current = handle;
+
+  useEffect(() => {
+    declined.current = false;
+    setMuted(false);
+  }, [session, frameRev]);
 
   // The bridge for this session; it hears only this session's frame. It listens before the frame can
   // load, so the page's first message is never missed.
@@ -293,9 +317,13 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
           revision: stored.current.revision,
           theme: pageTheme(),
           visible: visibleRef.current,
+          place: place.current,
         }),
       onError: setRuntimeError,
       onNetworkBlocked: () => setBlocked(true),
+      onScroll: (at) => {
+        place.current = at;
+      },
     });
     bridge.current = b;
     const listener = (e: MessageEvent) => b.receive({ source: e.source, data: e.data });
@@ -424,6 +452,7 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
   ];
   return (
     <div className="pg-root" data-testid="page-frame-root" data-network={session.network ? 'on' : 'off'} data-scripts={session.scripts ? 'on' : 'off'}>
+      {!inViewer && (
       <div className="pg-toolbar" role="toolbar" aria-label="Page controls">
         <span className="pg-name" title={session.path}>
           {session.title}
@@ -446,17 +475,25 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
           <IconMore size={14} />
         </Button>
       </div>
+      )}
       {menuAt && <ContextMenu x={menuAt.x} y={menuAt.y} label="Page actions" testId="page-menu" items={menuItems} onClose={() => setMenuAt(null)} />}
       {!session.scripts && (
         <div className="pg-notice" data-testid="page-scripts-off">
-          Scripts are off while this page is offline: this version of the web view cannot keep them
-          from reaching the network. Add it to Pages to let it use the network and run its scripts.
+          {inViewer
+            ? 'Scripts did not run: this PC\u2019s web view is too old to keep them off the network. On Windows, updating Microsoft Edge WebView2 fixes it.'
+            : 'Scripts are off while this page is offline: this version of the web view cannot keep them from reaching the network. Add it to Pages to let it use the network and run its scripts.'}
         </div>
       )}
       {blocked && (
         <div className="pg-notice" data-testid="page-network-hint">
-          The page tried to use the network, which offline pages are kept from. Add it to Pages to
-          let it.
+          {inViewer
+            ? 'The page tried to use the network, which it is kept from here.'
+            : 'The page tried to use the network, which offline pages are kept from. Add it to Pages to let it.'}
+        </div>
+      )}
+      {muted && (
+        <div className="pg-notice" data-testid="page-muted">
+          Cancelled. This page cannot ask again until you run it again.
         </div>
       )}
       {gone && <div className="pg-notice">The page file is gone. This is the last copy that was read.</div>}
@@ -493,7 +530,19 @@ export function PageFrame({ api, path, remote, chatId, chatElsewhere, visible, o
         allow=""
         data-testid="page-frame"
       />
-      {pending && <HandoffDialog request={pending.request} onChoose={pending.run} onCancel={pending.cancel} />}
+      {pending && (
+        <HandoffDialog
+          request={pending.request}
+          onChoose={pending.run}
+          onCancel={() => {
+            if (inViewer) {
+              declined.current = true;
+              setMuted(true);
+            }
+            pending.cancel();
+          }}
+        />
+      )}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
     </div>
   );

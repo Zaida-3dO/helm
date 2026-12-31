@@ -435,7 +435,7 @@ impl ChatPort for ChannelPort {
     fn pages_files(
         &self,
         who: helm_devices::serve::PageScope,
-        a: helm_devices::wire::PageIdArgs,
+        a: helm_devices::wire::PageRefArgs,
     ) -> BoxFut<'_, PortResult<Value>> {
         self.port.pages_files(who, a)
     }

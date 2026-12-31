@@ -25,6 +25,8 @@ export interface BridgeOptions {
   /** At most one per second. */
   onError: (message: string) => void;
   onNetworkBlocked: () => void;
+  /** Where the page is scrolled to, for the next copy of it. */
+  onScroll?: (place: { x: number; y: number }) => void;
   now?: () => number;
 }
 
@@ -69,6 +71,9 @@ export class PageBridge {
         return;
       case 'networkBlocked':
         this.o.onNetworkBlocked();
+        return;
+      case 'scroll':
+        this.o.onScroll?.({ x: m.x, y: m.y });
         return;
       case 'error': {
         const now = (this.o.now ?? Date.now)();

@@ -1,12 +1,12 @@
-// The confirmation Helm shows when a page asks to open a link. A page's messages go straight to
-// the chat (the card there says the page wrote them), so this dialog is only for links: they
-// leave the machine for the open browser, so Helm still asks. It belongs to Helm, not to the
-// page: the page cannot style, dismiss or answer it.
+// The confirmation Helm shows before a page's request takes effect. A link always asks: it
+// leaves the machine for the open browser. A message asks only for a page that runs by itself in
+// the file viewer, where nobody chose to run it. The dialog belongs to Helm, not to the page: the
+// page cannot style, dismiss or answer it.
 
 import { useState } from 'react';
 import { Button, Dialog } from '../ui/index.ts';
 
-export type HandoffRequest = { kind: 'link'; url: string };
+export type HandoffRequest = { kind: 'link'; url: string } | { kind: 'send'; text: string };
 
 interface Props {
   request: HandoffRequest;
@@ -29,9 +29,10 @@ export function HandoffDialog({ request, onChoose, onCancel }: Props) {
     }
   };
 
+  const link = request.kind === 'link';
   return (
     <Dialog
-      title="Open this link?"
+      title={link ? 'Open this link?' : 'Send this to the chat?'}
       busy={busy}
       onClose={onCancel}
       padded
@@ -42,14 +43,14 @@ export function HandoffDialog({ request, onChoose, onCancel }: Props) {
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => void run()} data-testid="page-handoff-open">
-            Open link
+            {link ? 'Open link' : 'Send'}
           </Button>
         </>
       }
     >
-      <p className="pg-handoff-note">A page you are running asked to open this address in your browser.</p>
+      <p className="pg-handoff-note">{link ? 'This page asked to open this address in your browser.' : 'This page asked to send this message to the chat.'}</p>
       <p className="pg-handoff-url" data-testid="page-handoff-url">
-        {request.url}
+        {request.kind === 'link' ? request.url : request.text}
       </p>
       {error && <p className="pg-handoff-error">{error}</p>}
     </Dialog>
