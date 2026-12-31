@@ -116,4 +116,10 @@ rolloverTokens?: number,
  * every turn and sends the turn back once, with its output, when it fails. Left out when the
  * job declares none.
  */
-endCheck?: string, };
+endCheck?: string, 
+/**
+ * Kept out of every chat list: a Telegram group that only captures or keeps messages writes
+ * here all day and is noise in the sidebar. The chat stays searchable, keeps its history and
+ * still opens by its id; relay sets this for the capture and archive group modes.
+ */
+listHidden: boolean, };

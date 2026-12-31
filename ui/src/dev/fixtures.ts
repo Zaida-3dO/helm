@@ -63,6 +63,7 @@ export function chat(p: Partial<ChatRecord> = {}): ChatRecord {
     hostDeviceId: '',
     sharedWith: [],
     ...p,
+    listHidden: p.listHidden ?? false,
   };
 }
 

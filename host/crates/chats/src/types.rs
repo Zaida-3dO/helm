@@ -233,6 +233,10 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub end_check: Option<String>,
+    /// Kept out of every chat list: a Telegram group that only captures or keeps messages writes
+    /// here all day and is noise in the sidebar. The chat stays searchable, keeps its history and
+    /// still opens by its id; relay sets this for the capture and archive group modes.
+    pub list_hidden: bool,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a

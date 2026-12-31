@@ -40,7 +40,8 @@ const CHAT_COLUMNS: &str = concat!(
     ", c.fast_mode",
     ", c.sidebar_state",
     ", sm.summary, sm.summary_at",
-    ", c.rollover_tokens, c.end_check"
+    ", c.rollover_tokens, c.end_check",
+    ", c.list_hidden"
 );
 
 /// Nest a chat under a parent, or under none. `here` says whether the parent runs on this PC.
@@ -127,6 +128,7 @@ fn chat_from_row(r: &Row<'_>, revision: i64) -> rusqlite::Result<ChatRecord> {
         summary_at: r.get(35)?,
         rollover_tokens: r.get(36)?,
         end_check: r.get(37)?,
+        list_hidden: r.get(38)?,
     })
 }
 
@@ -146,7 +148,7 @@ pub fn get_chat(
 pub fn list_chats(tx: &Transaction<'_>, revision: i64) -> rusqlite::Result<Vec<ChatRecord>> {
     let mut st = tx.prepare(&format!(
         "SELECT {CHAT_COLUMNS} FROM chats c {CHAT_JOINS}
-         WHERE c.archived = 0 AND c.side_source_id IS NULL
+         WHERE c.archived = 0 AND c.side_source_id IS NULL AND c.list_hidden = 0
          ORDER BY c.created_at DESC, c.id LIMIT ?1"
     ))?;
     let rows = st.query_map([MAX_LISTED_CHATS], |r| chat_from_row(r, revision))?;
@@ -172,6 +174,17 @@ pub fn list_for_devices(
         chat_from_row(r, revision)
     })?;
     rows.collect()
+}
+
+/// Keep a chat out of every chat list, or put it back. The capture and archive group modes use
+/// it: those chats write all day and are noise in the sidebar, but they stay searchable, keep
+/// their history and still open by their id.
+pub fn set_list_hidden(tx: &Transaction<'_>, chat_id: &str, hidden: bool) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE chats SET list_hidden = ?2 WHERE id = ?1",
+        params![chat_id, hidden],
+    )?;
+    Ok(())
 }
 
 /// A chat's active message rows whose revision is newer than `since`: the newest `limit`, oldest
@@ -1431,6 +1444,43 @@ mod tests {
         assert!(same_path("C:/work/repo", "C:\\work\\repo\\"));
         assert!(!same_path("C:/work/repo", "C:/work/repo2"));
         assert_eq!(same_path("C:/Work", "c:/work"), cfg!(windows));
+    }
+
+    #[test]
+    fn a_hidden_chat_stays_out_of_the_list_and_findable() {
+        let (_d, db) = temp_db();
+        let shown = chat(&db);
+        let hidden = chat(&db);
+        db.write(|tx| {
+            set_list_hidden(tx, &hidden, true)?;
+            tx.execute(
+                "INSERT INTO messages(chat_id, source_key, role, text, timestamp, active)
+                 VALUES (?1, 'k', 'user', 'zebra', 1, 1)",
+                params![hidden],
+            )
+        })
+        .unwrap();
+        let list = db.snapshot(|tx| list_chats(tx, 1)).unwrap();
+        assert!(list.iter().any(|c| c.id == shown));
+        assert!(
+            !list.iter().any(|c| c.id == hidden),
+            "a hidden chat stays out of the list"
+        );
+        let got = db.snapshot(|tx| get_chat(tx, &hidden, 1)).unwrap().unwrap();
+        assert!(got.list_hidden, "it still reads as itself");
+        let searched = db
+            .snapshot(|tx| crate::search_source::page(tx, 0, 10, false))
+            .unwrap();
+        assert!(
+            searched.iter().any(|s| s.chat_id == hidden),
+            "and stays searchable"
+        );
+        db.write(|tx| set_list_hidden(tx, &hidden, false)).unwrap();
+        let list = db.snapshot(|tx| list_chats(tx, 1)).unwrap();
+        assert!(
+            list.iter().any(|c| c.id == hidden),
+            "shown again when cleared"
+        );
     }
 
     #[test]

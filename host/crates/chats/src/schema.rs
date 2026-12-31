@@ -74,6 +74,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-card-answers", card_answers)
         .initializer("chats-start-sizes", crate::startsize::init)
         .initializer("chats-moved-rows", crate::moving::init)
+        .initializer("chats-list-hidden", list_hidden)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
@@ -704,6 +705,24 @@ fn triage_tries(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if !has {
         tx.execute(
             "ALTER TABLE chat_triage ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// `chats` gained `list_hidden` after the first table was written; older databases get it here.
+/// The flag keeps a chat out of every chat list while it stays searchable and keeps its history;
+/// relay sets it for the group modes that only capture or keep messages.
+fn list_hidden(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('chats') WHERE name = 'list_hidden'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute(
+            "ALTER TABLE chats ADD COLUMN list_hidden INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
