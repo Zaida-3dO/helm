@@ -148,10 +148,10 @@ export class ChatStore {
     this.update(chat.id, (v) => applyChat(v, chat));
     const i = this.chats.findIndex((c) => c.id === chat.id);
     if (i >= 0 && this.chats[i]!.revision < chat.revision) {
-      // Archived chats and unpromoted side chats leave the list, as chat_list leaves them out.
-      this.chats = chat.archived || chat.sideSourceId ? this.chats.filter((c) => c.id !== chat.id) : this.chats.map((c) => (c.id === chat.id ? chat : c));
+      // Archived, hidden and unpromoted side chats leave the list, as chat_list leaves them out.
+      this.chats = chat.archived || chat.sideSourceId || chat.listHidden ? this.chats.filter((c) => c.id !== chat.id) : this.chats.map((c) => (c.id === chat.id ? chat : c));
       this.emit();
-    } else if (i < 0 && !chat.archived && !chat.sideSourceId) {
+    } else if (i < 0 && !chat.archived && !chat.sideSourceId && !chat.listHidden) {
       this.chats = [chat, ...this.chats];
       this.emit();
     }

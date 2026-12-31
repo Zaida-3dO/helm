@@ -1261,6 +1261,7 @@ pub fn retire_changed(
     Arc::new(move |profile_id, before, after| {
         sync_hidden(&db, &profile_dir, profile_id, after);
         for chat in changed_chats(&db, &profile_dir, profile_id, before, after) {
+            rt.announce_open(&[&chat]);
             rt.retire(&chat);
         }
     })

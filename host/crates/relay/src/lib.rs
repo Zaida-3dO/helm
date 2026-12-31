@@ -709,6 +709,7 @@ fn groups_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     tg_groups::sync_hidden(&db, &profile.dir, &pid, &groups);
     if let Some(rt) = ctx.services.get::<helm_chats::ChatRuntime>() {
         for chat in tg_groups::changed_chats(&db, &profile.dir, &pid, &before, &groups) {
+            rt.announce_open(&[&chat]);
             rt.retire(&chat);
         }
     }

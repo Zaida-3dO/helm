@@ -150,6 +150,11 @@ export class SidebarData {
   /** A chat record from the `chat` event: patch what the row shows, or fetch a new row. */
   chat(c: ChatRecord): void {
     const prev = this.rows.get(c.id);
+    // Kept out of every list: a group that only captures messages writes all day.
+    if (c.listHidden) {
+      if (this.rows.delete(c.id)) this.emit();
+      return;
+    }
     if (!prev || prev.archived !== c.archived || prev.parentChatId !== c.parentChatId || c.sideSourceId) {
       void this.refetch([c.id]);
       return;

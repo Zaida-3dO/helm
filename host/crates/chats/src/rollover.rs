@@ -1978,7 +1978,8 @@ fn carry_switches(tx: &rusqlite::Transaction<'_>, old: &str, new: &str) -> rusql
              fast_mode = COALESCE(fast_mode, (SELECT fast_mode FROM chats WHERE id = ?1)),
              rollover_tokens =
                  COALESCE(rollover_tokens, (SELECT rollover_tokens FROM chats WHERE id = ?1)),
-             end_check = COALESCE(end_check, (SELECT end_check FROM chats WHERE id = ?1))
+             end_check = COALESCE(end_check, (SELECT end_check FROM chats WHERE id = ?1)),
+             list_hidden = (SELECT list_hidden FROM chats WHERE id = ?1)
          WHERE id = ?2",
         [old, new],
     )?;

@@ -1537,7 +1537,7 @@ pub fn sidebar_page(tx: &Transaction<'_>, a: &SidebarPageArgs, revision: i64) ->
         "AND ?3 IS NULL"
     };
     let mut st = tx.prepare(&format!(
-        "{ROW_SELECT} WHERE c.side_source_id IS NULL AND {filter} {group}
+        "{ROW_SELECT} WHERE c.side_source_id IS NULL AND c.list_hidden = 0 AND {filter} {group}
          ORDER BY {order} LIMIT ?1 OFFSET ?2"
     ))?;
     let raw: Vec<RawRow> = st
@@ -1555,12 +1555,15 @@ pub fn sidebar_page(tx: &Transaction<'_>, a: &SidebarPageArgs, revision: i64) ->
     })
 }
 
-/// The rows for `ids`, in the order given; unknown ids are skipped.
+/// The rows for `ids`, in the order given; unknown ids and chats kept out of every list are
+/// skipped.
 pub fn sidebar_rows(tx: &Transaction<'_>, ids: &[String], revision: i64) -> Res<Vec<SidebarRow>> {
     if ids.len() > MAX_ROW_IDS {
         return Err(bad("At most 200 chat ids per call."));
     }
-    let mut st = tx.prepare(&format!("{ROW_SELECT} WHERE c.id = ?1"))?;
+    let mut st = tx.prepare(&format!(
+        "{ROW_SELECT} WHERE c.id = ?1 AND c.list_hidden = 0"
+    ))?;
     let mut raw = Vec::new();
     for id in ids {
         if let Some(r) = st.query_row([id], |r| row_from(r, revision)).optional()? {

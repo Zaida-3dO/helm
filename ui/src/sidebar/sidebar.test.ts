@@ -256,6 +256,9 @@ test('the sidebar data drops a closed project rows, brings them back on reopen a
   assert.equal(data.row('y')?.summaryAt, 9);
   assert.deepEqual(data.row('y')?.tags, ['long-lived']);
   assert.deepEqual([data.row('y')?.profileId, data.row('y')?.sharedWith], ['o', ['h']]);
+  // A group that only captures messages: each new one brings its record, never its row.
+  data.chat({ id: 'y', listHidden: true } as unknown as ChatRecord);
+  assert.equal(data.row('y'), undefined);
 });
 
 test('a missing parent draws at the top level and a collapsed group hides its contents, even the open chat', () => {

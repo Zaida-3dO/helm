@@ -224,7 +224,7 @@ export class RemoteList {
   private publish(patch: Partial<RemoteListSnapshot>, rebuild = false): void {
     const built = rebuild
       ? {
-          ...remoteList([...this.chats.values()], this.projects),
+          ...remoteList([...this.chats.values()].filter((c) => !c.listHidden), this.projects),
           hosts: new Map([...this.chats].map(([id, c]) => [id, c.hostDeviceId ?? ''])),
           chats: new Map(this.chats),
         }
