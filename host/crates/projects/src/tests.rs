@@ -2878,9 +2878,10 @@ async fn every_new_chat_is_put_on_a_board() {
     let other_folder = project_of(&db, &stray);
     assert_eq!(
         project_of(&db, &c),
-        other_folder,
-        "it runs in the folder given"
+        web_folder,
+        "a chat on a project runs in that project's folder"
     );
+    assert_ne!(other_folder, web_folder);
     // What an agent's app_create_chat sends: the board's folder, its folder project and the board.
     let t = create_chat(
         &api,

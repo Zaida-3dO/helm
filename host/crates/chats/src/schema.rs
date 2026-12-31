@@ -52,6 +52,7 @@ pub const MAX_CONTINUATIONS: i64 = 100;
 
 pub fn register(reg: &mut MigrationRegistry) {
     reg.initializer("chats-side-tables", init)
+        .initializer("chats-follow", crate::follow::init)
         .initializer("chats-attachment-refs", crate::attachments::init)
         .initializer("chats-flags", crate::flags::init)
         .initializer("chats-failures", crate::recovery::init)

@@ -311,7 +311,7 @@ pub fn note_seen(path: &Path, group_id: &str, title: &str, now: i64) -> std::io:
 
 /// The folders below the groups' area that `cwd` is in (empty: the area itself), or `None` for a
 /// chat anywhere else. Case is ignored in the profile part only, as for the channel folders.
-fn below_area(profile_dir: &Path, cwd: &str) -> Option<Vec<String>> {
+pub(crate) fn below_area(profile_dir: &Path, cwd: &str) -> Option<Vec<String>> {
     let norm = |s: &str| {
         let s = s.replace('\\', "/");
         let s = match s.strip_prefix("//?/UNC/") {

@@ -529,6 +529,8 @@ fn run_app(
             services.insert(Arc::new(Shell(shell.clone())));
             services.insert(Arc::new(platform.clone()));
             registrations::services(&mut services, &events);
+            // Chats move to their project's folder (once) before anything can start a worker.
+            helm_projects::folders::start(&services);
             // The window that reads a shared login, and what one the app closed during left.
             loginimport::clear_leftovers(&profile.path(""));
             services.insert(Arc::new(loginimport::ImportWindow {

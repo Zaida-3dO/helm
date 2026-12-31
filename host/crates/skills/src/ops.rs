@@ -556,6 +556,7 @@ fn knowledge_rules_preview(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
             is_home: false,
         }),
         project_id: None,
+        board_id: None,
         cwd: a.folder.clone().filter(|f| !f.trim().is_empty()),
         source: a
             .source

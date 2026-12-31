@@ -1809,9 +1809,17 @@ fn place(
         .zip(board.folder_project_id.clone());
     let (cwd, folder_project) = match (folder, own) {
         (Some(f), Some((path, id))) if same_path(&path, f) => (path, Some(id)),
-        (Some(f), _) => (f.to_owned(), None),
+        (Some(f), Some((path, _))) if crate::follow::is_worktree_of(&path, f) => {
+            (f.to_owned(), None)
+        }
+        (Some(_), Some((path, _))) => {
+            return Ok(Err(refuse(format!(
+                "The board '{}' works in {path}, and a chat's folder comes from its project. Leave folder out, or give a git worktree of that folder.",
+                board.name
+            ))));
+        }
         (None, Some((path, id))) => (path, Some(id)),
-        (None, None) => {
+        (_, None) => {
             let mut m = format!(
                 "The board '{}' has no folder yet. Set one with app_update_project (primaryFolder: an absolute folder)",
                 board.name
@@ -3061,11 +3069,11 @@ kind is required and says what the message is: steer (an instruction or correcti
     r.async_tool(
         ToolSpec::write(
             "app_create_chat",
-            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) and endCheck (the command the job's own check runs at the end of every turn; this PC only) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
+            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder a git worktree of the board's folder; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) and endCheck (the command the job's own check runs at the end of every turn; this PC only) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
             obj(
                 json!({
                     "projectId": {"type": "string", "description": "The board to show the chat on; defaults to this chat's board."},
-                    "folder": {"type": "string", "maxLength": 4096, "description": "An absolute folder to run in instead of the board's."},
+                    "folder": {"type": "string", "maxLength": 4096, "description": "A git worktree of the board's folder to run in. Any other folder is refused."},
                     "message": {"type": "string", "minLength": 1, "maxLength": 16384},
                     "title": {"type": "string", "minLength": 1, "maxLength": 512},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36, "description": "Defaults to this chat; null for top level."},
@@ -3082,7 +3090,7 @@ kind is required and says what the message is: steer (an instruction or correcti
         .guidelines(format!(
             "projectId is the board to show it on: a board's id from app_list_projects (app_project list), or the projectId in a chat's details. It defaults to this chat's own board; a folder project's id is refused. When this chat is on the default board, or the user is talking to it from Telegram or by voice, projectId is required and the refusal lists the open boards.
 It starts muted unless you pass muted false; app_chat update changes that later. Your own chat id, for the new chat to report back to, is the chatId app_this_chat returns.
-The chat runs in the board's folder, or in folder when you name another. It nests under this chat by default; parentChatId nests it elsewhere on the same board, or null for top level. Chats nest at most five levels deep; a chat started past that goes beside its parent.
+The chat runs in the board's folder (a chat's folder comes from its project), or in a git worktree of it that folder names. It nests under this chat by default; parentChatId nests it elsewhere on the same board, or null for top level. Chats nest at most five levels deep; a chat started past that goes beside its parent.
 watch defaults to true: Helm declares an app_wait_for chat_idle on the new chat for you (up to a day), so you are woken when its turn ends even if it never reports, and the answer's watch field says whether that wait was declared. Pass watch false when you declare your own wait or do not need one.
 
 ## on-another-pc
@@ -5045,14 +5053,14 @@ mod tests {
                 None,
                 &work,
             ),
-            // A folderless board takes a chat that names its own folder (added as a project).
+            // A folderless board takes no chat, whatever folder is named.
             (
                 &a,
                 json!({"projectId": "b-site", "folder": elsewhere}),
+                no_folder,
                 "",
-                "b-site",
                 None,
-                &elsewhere,
+                "",
             ),
             (&a, json!({"projectId": folder}), not_board, "", None, ""),
             (
@@ -5145,8 +5153,8 @@ mod tests {
         }
         assert_eq!(
             fake.groups.lock().unwrap().len(),
-            6,
-            "the caller and the five new chats: no refusal made a chat"
+            5,
+            "the caller and the four new chats: no refusal made a chat"
         );
         // The job's own end-of-turn check is staged for the new chat; on another PC it is refused.
         let r = create(
@@ -5317,13 +5325,13 @@ mod tests {
             &t,
             &a,
             "app_list_chats",
-            json!({"projectId": "b-site", "includeCurrent": true}),
+            json!({"projectId": "b-other", "includeCurrent": true}),
         )
         .await;
         let listed = r["result"]["chats"].as_array().unwrap();
         assert_eq!(listed.len(), 1, "{r}");
-        assert_eq!(listed[0]["folderPath"], elsewhere.as_str());
-        assert_eq!(listed[0]["projectName"], "Site");
+        assert_eq!(listed[0]["folderPath"], work.as_str());
+        assert_eq!(listed[0]["projectName"], "Other");
     }
 
     /// The sidebar and profile ops live in other crates, so `chat_organize` and the profile calls

@@ -234,6 +234,19 @@ pub fn channel_of_folder(profile_dir: &Path, cwd: &str) -> Option<(Channel, Opti
     }
 }
 
+/// The channel recorded for a chat that left its channel's folder.
+pub fn kept_channel(db: &Database, chat_id: &str) -> Option<(Channel, Option<String>)> {
+    db.snapshot(|tx| {
+        tx.query_row(
+            "SELECT profile_id FROM chat_channels WHERE chat_id = ?1 AND channel = 'telegram'",
+            [chat_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+    })
+    .ok()
+    .map(|person| (Channel::Telegram, person))
+}
+
 /// The `channel` addendum section (order 12): the prompt of the channel a chat's folder says it
 /// is in. A chat anywhere else gets nothing.
 pub struct ChannelSection {
@@ -246,7 +259,9 @@ impl ChannelSection {
     /// the one named in the folder when it is a real profile, else the profile the chat belongs
     /// to. `None` for a chat that is in no channel's folder.
     pub fn resolve(&self, chat_id: &str, cwd: &str) -> Option<(Channel, Option<String>)> {
-        let (channel, named) = channel_of_folder(&self.profile_dir, cwd)?;
+        // A Telegram chat that runs in its project's folder is known by its record instead.
+        let (channel, named) = kept_channel(&self.db, chat_id)
+            .or_else(|| channel_of_folder(&self.profile_dir, cwd))?;
         let owned = || {
             self.db
                 .snapshot(|tx| {

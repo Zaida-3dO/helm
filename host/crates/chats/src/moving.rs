@@ -83,6 +83,8 @@ const TABLES: &[(&str, &str)] = &[
     ("chat_startup_sent", BY_CHAT),
     ("unread_marks", BY_CHAT),
     ("fork_carry", BY_CHAT),
+    ("chat_folder_changes", BY_CHAT),
+    ("chat_channels", BY_CHAT),
     ("shown_galleries", BY_CHAT),
     ("shown_images", BY_CHAT),
     ("shown_files", BY_CHAT),
@@ -221,7 +223,7 @@ fn is_uuid(s: &str) -> bool {
 
 /// The folder Claude Code keeps the sessions of `cwd` in, under its `projects` folder. `None` for
 /// a path it would shorten.
-fn claude_folder(cwd: &str) -> Option<String> {
+pub(crate) fn claude_folder(cwd: &str) -> Option<String> {
     let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(cwd);
     let name: String = cwd
         .chars()
@@ -448,6 +450,11 @@ pub trait PcTies: Send + Sync {
 
     /// Why this chat works in its own folder and no other.
     fn keeps_folder(&self, chat_id: &str) -> Option<String>;
+
+    /// Whether `cwd` is one of Helm's own channel folders, whose chats' limits hang on it.
+    fn own_folder(&self, _cwd: &str) -> bool {
+        false
+    }
 }
 
 /// The service wrapper for [`PcTies`]. Without one every chat may go.
@@ -1196,7 +1203,7 @@ pub fn unpack(
     Ok(ids)
 }
 
-fn place_file(from: &Path, dest: &Path) -> std::io::Result<()> {
+pub(crate) fn place_file(from: &Path, dest: &Path) -> std::io::Result<()> {
     if let Some(dir) = dest.parent() {
         helm_core::privfs::create_private_dir_all(dir)?;
     }

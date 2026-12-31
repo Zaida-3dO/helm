@@ -271,36 +271,39 @@ export function ProjectsPane() {
           </div>
         )}
       </section>
-      <section className="sp-section" aria-labelledby="sp-folders">
-        <h3 id="sp-folders">Folders</h3>
-        <p className="sp-help">Where chats run. A folder is not shown in the sidebar; pick a board to show a chat under.</p>
-        <div className="sp-actions">
-          <Button onClick={() => openAddFolder()} data-testid="settings-add-folder">
-            Add folder…
-          </Button>
-        </div>
-        <ul className="sp-list" data-testid="settings-folders">
-          {folderList.map((p) => (
-            <li key={p.id} className="sp-project" data-project-id={p.id}>
-              <span className="sp-name">
-                {p.name}
-                <span className="sp-meta">
-                  {p.path ? ` · ${p.path}` : ' · local group'}
-                  {p.archived ? ' · archived' : ''}
+      {/* With task boards a folder is only ever a project's own, set on the board above. */}
+      {boardList.length === 0 && (
+        <section className="sp-section" aria-labelledby="sp-folders">
+          <h3 id="sp-folders">Folders</h3>
+          <p className="sp-help">Where chats run. A folder is not shown in the sidebar; pick a board to show a chat under.</p>
+          <div className="sp-actions">
+            <Button onClick={() => openAddFolder()} data-testid="settings-add-folder">
+              Add folder…
+            </Button>
+          </div>
+          <ul className="sp-list" data-testid="settings-folders">
+            {folderList.map((p) => (
+              <li key={p.id} className="sp-project" data-project-id={p.id}>
+                <span className="sp-name">
+                  {p.name}
+                  <span className="sp-meta">
+                    {p.path ? ` · ${p.path}` : ' · local group'}
+                    {p.archived ? ' · archived' : ''}
+                  </span>
                 </span>
-              </span>
-              <span className="sp-actions">
-                <button type="button" onClick={() => void toggleArchive(p)}>
-                  {p.archived ? 'Restore' : 'Archive'}
-                </button>
-                <button type="button" onClick={() => setConfirm(closeProjectConfirm(p, () => setClosed(p, true)))}>
-                  Close
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+                <span className="sp-actions">
+                  <button type="button" onClick={() => void toggleArchive(p)}>
+                    {p.archived ? 'Restore' : 'Archive'}
+                  </button>
+                  <button type="button" onClick={() => setConfirm(closeProjectConfirm(p, () => setClosed(p, true)))}>
+                    Close
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <StartupSection projects={projects} onSaved={reload} />
       {closedList.length > 0 && (
         <section className="sp-section" aria-labelledby="sp-closed">

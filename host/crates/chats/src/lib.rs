@@ -36,6 +36,7 @@
 //! | [`edit`] | two-phase, crash-safe edit and resend |
 //! | [`flags`] | the agent's own attention flag: one question for the user, per chat |
 //! | [`fork`] | forks and side-chat creation |
+//! | [`follow`] | a chat's folder comes from its project |
 //! | [`checkpoint`] | going back to before one of the user's messages: what it means, as a fork |
 //! | [`manage`] | archive, restore, delete, unread marks and completion acks |
 //! | [`seams`] | traits other crates implement (panel context, project gate, AFK, question gate) |
@@ -83,6 +84,7 @@ pub mod exits;
 pub mod failure;
 pub mod finished;
 pub mod flags;
+pub mod follow;
 pub mod fork;
 pub mod hostcalls;
 #[cfg(test)]

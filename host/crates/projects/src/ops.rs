@@ -25,6 +25,7 @@ use helm_core::db::Database;
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, AppEvent, OpClass, OpCtx, OpRegistry};
 use helm_platform::private::PrivateRoots;
+use rusqlite::OptionalExtension;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
@@ -183,6 +184,9 @@ fn project_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     }
     emit_project(ctx, &node);
     crate::boards::emit_rehoming(ctx, &db, &rehomed);
+    if a.primary_folder_project_id.is_some() {
+        crate::folders::follow_board(ctx, &db, &a.project_id);
+    }
     // A board project renamed here owes the board its new title.
     if a.name.is_some() && node.board.as_ref().is_some_and(|b| b.title_pending) {
         crate::retitle::push_in_background(ctx, Some(a.project_id.clone()));
@@ -440,11 +444,56 @@ fn sidebar_rows(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn chat_organize(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatOrganizeArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
+    if let Some(group) = a.group_project_id.as_deref() {
+        refuse_folderless_move(ctx, &db, &a.chat_id, group)?;
+    }
     let ids = db.write(|tx| store::organize(tx, &a))?;
+    if a.group_project_id.is_some() {
+        helm_chats::follow::align_idle(ctx, &ids);
+    }
     let rev = ctx.services.get::<Clock>().map(|c| c.next()).unwrap_or(0);
     let rows = db.snapshot(|tx| store::sidebar_rows(tx, &ids, rev))?;
     emit_sidebar(ctx, &ids);
     to_value(&rows)
+}
+
+/// A chat cannot move onto a project that has no folder on this PC, unless it works in one of
+/// Helm's own folders.
+fn refuse_folderless_move(
+    ctx: &OpCtx,
+    db: &Database,
+    chat_id: &str,
+    group: &str,
+) -> Result<(), ApiError> {
+    let ties = ctx.services.get::<helm_chats::moving::Ties>();
+    let missing = db.snapshot(|tx| {
+        let Some(board) = crate::boards::board_summary(tx, group)? else {
+            return Ok(None);
+        };
+        if board
+            .folder_path
+            .as_deref()
+            .is_some_and(|f| Path::new(f).is_dir())
+            || crate::boards::chat_board(tx, chat_id)?.as_deref() == Some(group)
+        {
+            return Ok(None);
+        }
+        let cwd: Option<String> = tx
+            .query_row(
+                "SELECT p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?1",
+                [chat_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let own = cwd.is_some_and(|c| ties.as_ref().is_some_and(|t| t.0.own_folder(&c)));
+        Ok::<_, rusqlite::Error>((!own).then_some(board.name))
+    });
+    let missing = missing.map_err(|e| ApiError::internal(e.to_string()))?;
+    match missing {
+        Some(name) => Err(helm_chats::ops::needs_folder(&name)),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

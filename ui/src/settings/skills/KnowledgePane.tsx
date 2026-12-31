@@ -66,7 +66,12 @@ export function KnowledgePane() {
   useEffect(() => {
     projectOps(shell.api)
       .list()
-      .then((list) => setProjects(list.filter((p) => !p.archived).map((p) => ({ id: p.id, name: p.name }))))
+      .then((list) => {
+        const open = list.filter((p) => !p.archived);
+        // With task boards the projects are the boards; folders are only where they run.
+        const boards = open.filter((p) => p.kind === 'board');
+        setProjects((boards.length ? boards : open).map((p) => ({ id: p.id, name: p.name })));
+      })
       .catch(() => undefined);
   }, [shell]);
 

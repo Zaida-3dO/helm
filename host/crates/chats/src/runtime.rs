@@ -986,6 +986,7 @@ pub(crate) struct Shared {
     /// A project's startup instructions for a chat's first message ([`crate::seams::StartupSeam`]),
     /// installed once. Without it no message carries any.
     pub startup: std::sync::OnceLock<Arc<dyn crate::seams::StartupSeam>>,
+    pub follow: std::sync::OnceLock<crate::follow::Follow>,
     /// The question gate ([`crate::seams::QuestionGate`]), installed once. Without it every card
     /// follows the normal path.
     pub gate: std::sync::OnceLock<Arc<dyn crate::seams::QuestionGate>>,
@@ -1058,6 +1059,7 @@ impl ChatRuntime {
                 host: std::sync::OnceLock::new(),
                 afk: std::sync::OnceLock::new(),
                 startup: std::sync::OnceLock::new(),
+                follow: std::sync::OnceLock::new(),
                 gate: std::sync::OnceLock::new(),
                 stop_judge: std::sync::OnceLock::new(),
                 limit_clock: std::sync::OnceLock::new(),
@@ -1786,6 +1788,19 @@ impl ChatRuntime {
     }
 
     /// Retire the chat's worker if it has an actor (archive, delete). Never starts an actor.
+    pub fn has_worker(&self, chat_id: &str) -> bool {
+        let map = self.sh.actors.lock().unwrap();
+        map.get(chat_id)
+            .is_some_and(|h| h.live.lock().unwrap().has_worker)
+    }
+
+    /// Where workers' chats follow their project's folder (once).
+    pub fn set_follow(&self, f: crate::follow::Follow) {
+        if self.sh.follow.set(f).is_err() {
+            log::warn!("chats already follow their projects; keeping the first");
+        }
+    }
+
     pub fn retire(&self, chat_id: &str) {
         let h = self.sh.actors.lock().unwrap().get(chat_id).cloned();
         if let Some(h) = h {

@@ -53,6 +53,15 @@ impl PcTies for ChannelTies {
         None
     }
 
+    fn own_folder(&self, cwd: &str) -> bool {
+        let dir = &self.profile_dir;
+        let under = |d: PathBuf| helm_chats::follow::below(&d, cwd);
+        under(crate::voice::folder(dir)).is_some()
+            || under(crate::channel::speaker_folder(dir)).is_some()
+            || crate::tg_groups::below_area(dir, cwd).is_some()
+            || under(dir.join("telegram")).is_some_and(|p| p.iter().any(|s| s == "service-repair"))
+    }
+
     fn keeps_folder(&self, chat_id: &str) -> Option<String> {
         self.is_groups(chat_id).then(|| {
             "This is a Telegram group's chat and works only in the group's own folder. Start a new chat to work in another one."

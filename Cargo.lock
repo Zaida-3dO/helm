@@ -2381,6 +2381,7 @@ dependencies = [
  "helm-ipc",
  "helm-platform",
  "helm-profiles",
+ "helm-skills",
  "helm-standup",
  "helm-workers",
  "helm-worktrees",

@@ -44,6 +44,8 @@ pub struct ChatKnowledge {
     pub profile: Option<ProfileRef>,
     /// The folder project the chat runs in.
     pub project_id: Option<String>,
+    /// The project (board) the chat is on, when it is on one.
+    pub board_id: Option<String>,
     /// The folder the chat runs in (its project's path); None for chats with none. Rule triggers
     /// and the kind of chat are read from it.
     pub cwd: Option<String>,
@@ -145,6 +147,18 @@ impl ChatLookup for DbLookup {
                     .optional()?
                     .flatten()
                     .filter(|p| !p.is_empty());
+                // Tolerated on error: without projects there are no boards.
+                let board_id = tx
+                    .query_row(
+                        "SELECT g.project_id FROM chats c
+                         JOIN chat_groups g ON g.chat_id = COALESCE(c.side_source_id, c.id)
+                         JOIN projects p ON p.id = g.project_id AND p.kind = 'board'
+                         WHERE c.id = ?1",
+                        [chat_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .unwrap_or(None);
                 // The folder the chat runs in: its project's path, when it has one.
                 // Tolerated on error: an older schema without projects simply says no folder.
                 let cwd = tx
@@ -160,6 +174,7 @@ impl ChatLookup for DbLookup {
                 Ok::<_, rusqlite::Error>(ChatKnowledge {
                     profile,
                     project_id,
+                    board_id,
                     cwd,
                     source: door(tx, chat_id).unwrap_or_default(),
                     orchestrating: false,
@@ -929,6 +944,14 @@ mod tests {
             },
         );
         assert!(!loaded(&in_p2).iter().any(|n| n.starts_with("project:")));
+        let on_board = ChatKnowledge {
+            project_id: Some("p2".into()),
+            board_id: Some("p1".into()),
+            ..home.clone()
+        };
+        assert!(loaded(&resolve(&data, &on_board))
+            .iter()
+            .any(|n| n.starts_with("project:")));
         // Switching the source off drops its skills from the next launch.
         let snap = sources::load(&data).unwrap();
         let mut off = snap.sources[0].clone();
