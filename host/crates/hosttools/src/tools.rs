@@ -123,6 +123,8 @@ async fn list_projects(ctx: ToolCtx, a: Value) -> ToolResult {
     let hits: Vec<Value> = all
         .iter()
         .filter(|p| p["closed"] != true)
+        // With task boards, folders are only where their chats run: not projects to pick.
+        .filter(|p| p["kind"] != "folder" || !all.iter().any(|b| b["kind"] == "board"))
         .filter(|p| {
             q.is_empty()
                 || p["name"]
@@ -700,13 +702,17 @@ mod tests {
     #[tokio::test]
     async fn projects_go_through_the_project_ops() {
         let ops = Arc::new(FakeOps(Mutex::new(Vec::new())));
-        let r = list_projects(ctx(ops.clone()), json!({"query": "hel"}))
+        let r = list_projects(ctx(ops.clone()), json!({"query": "o"}))
             .await
             .unwrap();
-        assert_eq!(r["projects"].as_array().unwrap().len(), 1);
-        assert_eq!(r["projects"][0]["projectId"], "p1");
-        // A closed project is left out of the listing and refuses edits.
-        assert_eq!(r["projects"].as_array().unwrap().len(), 1, "p9 is closed");
+        // With task boards a folder is not listed, and a closed project never is.
+        let ids: Vec<&Value> = r["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["projectId"])
+            .collect();
+        assert_eq!(ids, ["p2", "p7"]);
         let e = update_project(ctx(ops.clone()), json!({"projectId": "p9", "name": "x"}))
             .await
             .unwrap_err();
@@ -841,13 +847,11 @@ mod tests {
         }
         // A board's folder: an open folder project over it is reused, else one is added; only a
         // board takes one, and only an absolute folder that exists.
-        assert_eq!(r["projects"][0]["primaryFolder"], Value::Null);
         let boards = list_projects(ctx(ops.clone()), json!({"query": "board"}))
             .await
             .unwrap();
         assert_eq!(boards["projects"][0]["primaryFolder"], FOLDER);
         assert_eq!(boards["projects"][0]["description"], "Ship the board");
-        assert_eq!(r["projects"][0]["description"], Value::Null, "no headline");
         // The project's own description comes before a board's headline.
         let notes = list_projects(ctx(ops.clone()), json!({"query": "notes"}))
             .await

@@ -300,7 +300,8 @@ pub fn fill_primary_folders(tx: &Transaction<'_>) -> rusqlite::Result<Vec<String
              JOIN board_projects b ON b.project_id = p.id
              LEFT JOIN project_local l ON l.project_id = p.id
              WHERE p.kind = 'board' AND l.primary_folder_project_id IS NULL
-               AND b.repo IS NOT NULL AND trim(b.repo) != ''",
+               AND b.repo IS NOT NULL AND trim(b.repo) != ''
+               AND NOT EXISTS(SELECT 1 FROM chat_groups g WHERE g.project_id = p.id)",
         )?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?

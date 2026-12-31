@@ -579,6 +579,16 @@ test('dialog saves wait for the host and answer with why they failed', async () 
   assert.equal(await bad.renameChat(row, 'New'), 'The host refused');
   assert.equal(await bad.editProject(project('p1'), { name: 'x' }), 'The host refused');
   assert.deepEqual(seen, ['p1', 'reload']);
+  // A move onto a project with no folder here asks for the folder.
+  const asked: string[] = [];
+  const move = new SidebarActions({
+    pops: { organize: async () => { throw Object.assign(new Error('Choose a folder'), { code: 'needs_folder' }); } },
+    onError: (m: string) => asked.push(m),
+    chooseFolder: (id: string) => asked.push(id),
+    data: { getSnapshot: () => ({ projects: [] }) },
+  } as unknown as ActionDeps);
+  await move.moveTo({ chatId: 'c1', groupProjectId: 'a', parentChatId: null } as SidebarRow, 'b');
+  assert.deepEqual(asked, ['b', 'Choose a folder']);
 });
 
 test('archiving a chat or a project shows an Undo toast whose button undoes it', async () => {

@@ -120,7 +120,7 @@ pub fn collect(profile_dir: &Path, who: &ChatKnowledge) -> Collected {
             .iter()
             .filter(|s| Layer::parse(&s.layer).as_ref() == Some(&layer))
         {
-            if !src.projects.includes(project) {
+            if !src.projects.includes(project) && !src.projects.includes(who.board_id.as_deref()) {
                 continue;
             }
             let plugin = match src.projects {

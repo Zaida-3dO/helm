@@ -198,6 +198,14 @@ impl Database {
         self.checkpoint()
     }
 
+    /// Save a whole copy of the database to `path`, which must not exist yet.
+    pub fn copy_to(&self, path: &Path) -> Result<(), DbError> {
+        let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute("VACUUM INTO ?1", [path.to_string_lossy()])?;
+        helm_platform::fs::restrict_to_owner(path)?;
+        Ok(())
+    }
+
     /// Fold the WAL back into the main file (the last quit step).
     pub fn checkpoint(&self) -> Result<(), DbError> {
         let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());

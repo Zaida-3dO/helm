@@ -54,6 +54,14 @@ impl Actor {
         if self.link.is_some() {
             return true;
         }
+        // With no worker to disturb, the chat follows its project's folder before it starts.
+        if let Some(f) = self.sh.follow.get() {
+            match f.align(&self.sh.db, &self.chat_id) {
+                Ok(Ok(_)) => self.emit_chat(),
+                Ok(Err(_)) => {}
+                Err(e) => log::warn!("chat {}: its folder stays for now: {e}", self.chat_id),
+            }
+        }
         let Some(chat) = self.chat() else {
             return false;
         };

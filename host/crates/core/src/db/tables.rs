@@ -52,6 +52,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_dispatch_holds", Tool),
     ("chat_forks", Data),
     ("fork_carry", Data),
+    // A chat that followed its project's folder: what it was, and the channel it answers on.
+    ("chat_folder_changes", Data),
+    ("chat_channels", Data),
+    ("chat_folder_changeover", Data),
+    ("folder_rows_removed", Data),
     // A chat moved to another PC: its old message row ids, and the moves that let it go.
     ("chat_moved_rows", Data),
     ("chat_moves_out", Data),

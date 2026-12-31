@@ -494,7 +494,7 @@ impl helm_skills::launch::ChatLookup for RuleFacts {
         who.household = who.cwd.as_deref().is_some_and(|c| {
             norm_folder(c) == norm_folder(&self.profile_dir.to_string_lossy())
                 || helm_relay::channel::channel_of_folder(&self.profile_dir, c).is_some()
-        });
+        }) || helm_relay::channel::kept_channel(&self.inner.db, chat_id).is_some();
         who
     }
 }

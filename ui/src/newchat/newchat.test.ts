@@ -73,7 +73,7 @@ class MemoryStorage {
 
 test('folder resolution: chosen, then the project, its primary, the open chat, the first open folder', () => {
   // A board with no folder yet takes the open chat's folder, but never an unrelated first folder.
-  assert.deepEqual(resolveFolder('b-bare', null, [...PROJECTS, ...BOARDS], 'E:/y'), { folder: 'E:/y', source: 'open-chat' });
+  assert.deepEqual(resolveFolder('b-bare', 'D:/x', [...PROJECTS, ...BOARDS], 'E:/y'), { folder: null, source: null });
   assert.deepEqual(resolveFolder('b-bare', null, [...PROJECTS, ...BOARDS], null), { folder: null, source: null });
   assert.deepEqual(resolveFolder('b-site', null, [...PROJECTS, ...BOARDS], null), { folder: 'C:/code/site', source: 'primary' });
   assert.deepEqual(resolveFolder('helm', 'D:/x', PROJECTS, 'E:/y'), { folder: 'D:/x', source: 'chosen' });

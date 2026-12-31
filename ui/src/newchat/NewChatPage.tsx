@@ -331,7 +331,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
                 footer={
                   <PickerFooter>
                     {hasCompleted && <Checkbox label="Show completed" checked={showCompleted} onChange={setShowCompleted} data-testid="newchat-show-completed" />}
-                    {changeFolder}
+                    {owner?.kind !== 'board' && changeFolder}
                   </PickerFooter>
                 }
                 label={shownName ? `Project: ${shownName}` : 'Choose a project'}

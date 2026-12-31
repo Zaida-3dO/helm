@@ -1,6 +1,6 @@
-//! The project context note: one short shared note per folder project, written and read by the
-//! chats working in that folder (through two agent tools) so what one chat learned reaches the
-//! next. Stored in `project_notes`, keyed by the folder project (the one a chat runs in).
+//! The project context note: one short shared note per project, written and read by its chats
+//! (through two agent tools) so what one chat learned reaches the next. Stored in
+//! `project_notes`, keyed by the project the chat is on, else the folder it runs in.
 //!
 //! | op | class | args → result |
 //! |---|---|---|
@@ -39,10 +39,17 @@ struct SetArgs {
     expected_revision: i64,
 }
 
-fn folder_of(tx: &Transaction<'_>, chat: &str) -> Result<String, ApiError> {
-    tx.query_row("SELECT project_id FROM chats WHERE id = ?1", [chat], |r| {
-        r.get(0)
-    })
+/// What a chat's note is kept under: its project (a side chat's: its source's), else the folder
+/// it runs in.
+fn key_of(tx: &Transaction<'_>, chat: &str) -> Result<String, ApiError> {
+    tx.query_row(
+        "SELECT COALESCE((SELECT g.project_id FROM chat_groups g
+                          JOIN projects p ON p.id = g.project_id AND p.kind = 'board'
+                          WHERE g.chat_id = COALESCE(c.side_source_id, c.id)), c.project_id)
+         FROM chats c WHERE c.id = ?1",
+        [chat],
+        |r| r.get(0),
+    )
     .optional()
     .map_err(|e| ApiError::internal(e.to_string()))?
     .ok_or_else(|| ApiError::new("not_found", "That chat does not exist."))
@@ -64,16 +71,16 @@ fn read(tx: &Transaction<'_>, project: &str) -> Result<Value, ApiError> {
 fn note_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: GetArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
-    db.snapshot(|tx| Ok::<_, rusqlite::Error>(folder_of(tx, &a.chat_id).and_then(|p| read(tx, &p))))
+    db.snapshot(|tx| Ok::<_, rusqlite::Error>(key_of(tx, &a.chat_id).and_then(|p| read(tx, &p))))
         .map_err(|e| ApiError::internal(e.to_string()))?
 }
 
-/// The note for the folder a chat runs in, for the chat's system prompt: `None` when the chat is
+/// A chat's note, for its system prompt: `None` when the chat is
 /// unknown or the note is empty.
 pub fn note_text_for_chat(db: &Database, chat: &str) -> Option<String> {
     db.snapshot(|tx| {
         Ok::<_, rusqlite::Error>(
-            folder_of(tx, chat)
+            key_of(tx, chat)
                 .and_then(|p| read(tx, &p))
                 .ok()
                 .and_then(|v| v["text"].as_str().map(str::to_owned)),
@@ -102,7 +109,7 @@ fn note_set(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let db = ctx.services.need::<Database>()?;
     let now = helm_core::now_ms();
     let v = db.write(|tx| {
-        let project = match folder_of(tx, &a.chat_id) {
+        let project = match key_of(tx, &a.chat_id) {
             Ok(p) => p,
             Err(e) => return Ok::<_, rusqlite::Error>(Err(e)),
         };
@@ -194,12 +201,22 @@ mod tests {
         assert_eq!(get(&b).unwrap()["text"], "");
         assert_eq!(get(&other).unwrap()["text"], "Another folder.");
         assert_eq!(get("no-such-chat").unwrap_err().code, "not_found");
-        // What a chat's system prompt carries: the folder's note, nothing for an empty note or
-        // an unknown chat.
+        // Chats of one project share its note, wherever each runs.
         let db = ctx.services.need::<Database>().unwrap();
+        db.write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO projects(id, kind, name, created_at) VALUES ('b', 'board', 'B', 1);
+                 INSERT INTO chat_groups(chat_id, project_id) VALUES ('{a}', 'b'), ('{other}', 'b');"
+            ))
+        })
+        .unwrap();
+        set(&a, "Of the project.", 0).unwrap();
+        assert_eq!(get(&other).unwrap()["text"], "Of the project.");
+        // What a chat's system prompt carries: its note, nothing for an empty note or an unknown
+        // chat.
         assert_eq!(
             note_text_for_chat(&db, &other).as_deref(),
-            Some("Another folder.")
+            Some("Of the project.")
         );
         assert_eq!(note_text_for_chat(&db, &b), None);
         assert_eq!(note_text_for_chat(&db, "no-such-chat"), None);

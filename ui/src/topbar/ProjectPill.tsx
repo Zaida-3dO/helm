@@ -1,9 +1,8 @@
 // The chat's project pill in the top bar, drawn after the title. It names the board the chat is
 // shown under; the popover also carries the chat's folder moves: picking a board re-shelves the
-// chat (chat_organize), "Change folder…" points it at another folder on this PC (the native folder
-// dialog, then chat_set_folder — a busy chat is refused, and moving back is the same two steps),
-// and "New project…" opens the New project form. Only boards are offered as projects; a folder is
-// where a chat runs, not where it is shown.
+// chat (chat_organize), which also moves it to that project's folder; a project with no folder
+// yet is asked for one. "New project…" opens the New project form. Only for a chat on no project,
+// "Change folder…" points it at another folder (the native folder dialog, then chat_set_folder).
 //
 // For a chat that runs on another PC the same pill offers the boards that PC has too, by their ids
 // here; its folder is on that PC, so there is no folder to pick.
@@ -17,7 +16,7 @@ import { useShell } from '../shell/context.ts';
 import { Picker, projectColour, toast, type PickerOption } from '../ui/index.ts';
 import { getDefaultBoard } from '../newchat/boards.ts';
 import { pickerProjects } from '../newchat/places.ts';
-import { openNewProject } from '../newchat/index.ts';
+import { openNewProject, openPrimaryFolder } from '../newchat/index.ts';
 import { syncOnOpen } from '../sidebar/sync.ts';
 import { baseName } from '../sidebar/ProjectTags.tsx';
 
@@ -102,7 +101,10 @@ export function ProjectPill({ chat, pc }: { chat: ChatRecord | null; pc: string 
     pops
       .organize({ chatId: row.chatId, groupProjectId: id, parentChatId: null })
       .then((rows) => setRow(pc ? { ...row, groupProjectId: id } : (rows.find((r) => r.chatId === row.chatId) ?? row)))
-      .catch(err);
+      .catch((e: unknown) => {
+        if (!pc && (e as { code?: string })?.code === 'needs_folder') openPrimaryFolder(id);
+        err(e);
+      });
   };
   // Move the chat's folder: the native dialog picks it, then the host repoints the chat at it.
   // A working chat is refused by the host ("stop it first"), which the toast repeats.
@@ -141,7 +143,7 @@ export function ProjectPill({ chat, pc }: { chat: ChatRecord | null; pc: string 
         title: query ? `New project “${query.trim()}”…` : 'New project…',
         text: 'new project',
       })}
-      footer={pc ? undefined : (
+      footer={pc || group?.kind === 'board' ? undefined : (
         <div className="project-pill-footer">
           <button type="button" data-testid="project-pill-folder" onClick={() => void changeFolder()}>
             Change folder… ({baseName(row.folderPath)})

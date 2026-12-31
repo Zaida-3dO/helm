@@ -35,18 +35,18 @@ export function primaryFolder(project: ProjectNode | undefined, projects: Projec
 }
 
 /**
- * First match wins: the folder the user chose, the project's primary folder, the folder of the chat
- * that was open, the first open folder in sidebar order. A board with no folder yet skips the last
- * step: a chat in it should not land in an unrelated folder without being asked. (A "folder of the
+ * A board with no folder yet has none: its chats run in its own folder, which is asked for. Else
+ * first match wins: the folder the user chose, the project's primary folder, the folder of the chat
+ * that was open, the first open folder in sidebar order. (A "folder of the
  * project's most recently updated chat" step would need the sidebar's rows and is left out here.)
  */
 export function resolveFolder(projectId: string | null, chosen: string | null, projects: ProjectNode[], openChatFolder: string | null): ResolvedFolder {
-  if (chosen) return { folder: chosen, source: 'chosen' };
   const project = projects.find((p) => p.id === projectId);
   const own = primaryFolder(project, projects);
+  if (project?.kind === 'board' && !own) return { folder: null, source: null };
+  if (chosen) return { folder: chosen, source: 'chosen' };
   if (own) return own;
   if (openChatFolder) return { folder: openChatFolder, source: 'open-chat' };
-  if (project?.kind === 'board') return { folder: null, source: null };
   const first = openFolders(projects)[0];
   return first ? { folder: first.path, source: 'first-open' } : { folder: null, source: null };
 }

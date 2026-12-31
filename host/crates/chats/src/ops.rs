@@ -20,7 +20,7 @@
 //! | `chat_set_end_check` | maintenance | [`crate::types::ChatSetEndCheckArgs`] → `ChatRecord` — the chat's own end-of-turn check command (`command: null` clears it) |
 //! | `chat_start_sizes` | blocking | `{}` → `StartSize[]` — how big new chats start per kind of model, by part ([`crate::startsize`]) |
 //! | `chat_set_sidebar_state` | maintenance | [`ChatSetSidebarStateArgs`] → `ChatRecord` — store the chat's whole open-item state (cards opened, row expanded); last write wins, and it does not touch `updated_at` |
-//! | `chat_set_folder` | maintenance | `{chatId, cwd}` → `{chatId, cwd, projectId}` — move the chat to work in another folder; the board it is shown on is left alone (`chat_organize`), and a chat whose worker is running is refused |
+//! | `chat_set_folder` | maintenance | `{chatId, cwd}` → `{chatId, cwd, projectId}` — move a chat on no board to work in another folder (one on a board runs in the board's folder: `chat_organize` moves it); a chat whose worker is running is refused |
 //! | `model_catalogue` | blocking | [`ModelCatalogueArgs`] → [`ModelCatalogue`] |
 //! | `tool_stop` | async | [`ToolStopArgs`] → [`ToolStopResult`] |
 //! | `chat_compact` | maintenance | [`ChatIdArgs`] → `null` |
@@ -526,7 +526,7 @@ struct SetFolderArgs {
 /// `chat_set_folder`: move a chat to work in another folder. A chat's working folder is its
 /// folder project; moving one re-points the chat at the folder project for the new path, making
 /// that project when nothing has worked there yet. The board it is shown on (`chat_organize`) is
-/// left alone: where a chat runs and where it is shown are separate choices. A chat whose worker
+/// left alone. Only for a chat on no board (one on a board runs in the board's folder). A chat whose worker
 /// is running is refused — the move must not change the ground under a live Claude Code session;
 /// its next start reads the new folder.
 fn chat_set_folder(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
@@ -551,6 +551,15 @@ fn chat_set_folder(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         return Err(ApiError::conflict(why));
     }
     let db = ctx.services.need::<Database>()?;
+    let follow = crate::follow::Follow::of(&ctx.services);
+    let on_project = db
+        .snapshot(|tx| follow.board_of(tx, &a.chat_id))
+        .map_err(sql)?;
+    if on_project.is_some() {
+        return Err(ApiError::conflict(
+            "A chat's folder comes from its project. Move the chat to another project instead.",
+        ));
+    }
     let project = db
         .write(|tx| {
             let known: Option<String> = tx
@@ -719,6 +728,14 @@ fn source_pick(
         .and_then(|rt| crate::local::new_chat_pick(&rt, source, Who::Person, owner))
 }
 
+/// The refusal that asks for a project's folder; the UI opens its folder dialog on it.
+pub fn needs_folder(project: &str) -> ApiError {
+    ApiError::new(
+        "needs_folder",
+        format!("Choose a folder for {project} on this PC first."),
+    )
+}
+
 /// Why `chat_create` made nothing.
 enum CreateRefusal {
     Archived,
@@ -728,6 +745,7 @@ enum CreateRefusal {
     NoProject,
     OtherFolder,
     NotABoard,
+    NeedsFolder(String),
     BoardArchived,
     BoardStale,
 }
@@ -743,7 +761,7 @@ fn chat_create_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .get::<ChatRuntime>()
         .and_then(|rt| rt.sh.host.get().map(|h| h.tools.maintenance()));
     let _guard = lock.as_ref().map(|l| l.blocking_lock());
-    create_with_pick(ctx, a, picked)
+    create_with_pick(ctx, a, picked, true)
 }
 
 /// What a chat that names no model opens on from its source's list (an unset source is the app's):
@@ -765,7 +783,15 @@ fn pick_for(ctx: &OpCtx, a: &ChatCreateArgs) -> Option<(String, Option<String>)>
 pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatCreateArgs = parse_args(args)?;
     let picked = pick_for(ctx, &a);
-    create_with_pick(ctx, a, picked)
+    create_with_pick(ctx, a, picked, true)
+}
+
+/// [`chat_create`] for a chat that carries on another: the host named its board, so one with no
+/// folder keeps the folder asked for instead of being refused.
+pub(crate) fn chat_create_carried(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ChatCreateArgs = parse_args(args)?;
+    let picked = pick_for(ctx, &a);
+    create_with_pick(ctx, a, picked, false)
 }
 
 /// The model as a new chat should open on it now: a Claude version that is no longer offered
@@ -811,6 +837,7 @@ fn create_with_pick(
     ctx: &OpCtx,
     a: ChatCreateArgs,
     picked: Option<(String, Option<String>)>,
+    chosen: bool,
 ) -> Result<Value, ApiError> {
     let cwd = a.cwd.trim();
     let path = std::path::Path::new(cwd);
@@ -881,12 +908,60 @@ fn create_with_pick(
     }
     let clock = ctx.services.need::<Clock>()?;
     let boards = store::Boards::of(&ctx.services);
+    let follow = crate::follow::Follow::of(&ctx.services);
     let id = db
         .write(|tx| {
             let now = helm_core::now_ms();
             // A board named as the project means "show it there"; the chat runs in `cwd`.
             let mut board = a.board_id.clone();
-            let project = match a.project_id.as_deref() {
+            // A chat on a project runs in that project's folder.
+            let named = match (&board, a.project_id.as_deref()) {
+                (Some(b), _) => Some(b.clone()),
+                (None, Some(p)) if boards.is_board(tx, p)? => Some(p.to_owned()),
+                _ => None,
+            };
+            let target = match &named {
+                Some(b) => Some(b.clone()),
+                None => boards.home_board(tx, store::folder_project(tx, cwd)?.as_deref())?,
+            };
+            let target = match target {
+                Some(b) => boards.board(tx, &b)?,
+                None => None,
+            };
+            let mut theirs = None;
+            if let Some(b) = target.filter(|b| !b.archived && !b.closed && !b.stale) {
+                let folder = b
+                    .folder_path
+                    .zip(b.folder_project_id)
+                    .filter(|(path, _)| std::path::Path::new(path).is_dir());
+                match folder {
+                    Some((path, id)) if follow.keeps(&path, cwd).is_none() => {
+                        theirs = Some(id);
+                    }
+                    Some(_) => {}
+                    // Helm's own folders (a channel's, a phone's) never wait for one.
+                    None if chosen
+                        && named.is_some()
+                        && crate::follow::below(&follow.root, cwd).is_none() =>
+                    {
+                        return Ok(Err(CreateRefusal::NeedsFolder(b.name)));
+                    }
+                    None => {}
+                }
+                if named.is_some() || theirs.is_some() {
+                    board = Some(b.id);
+                }
+            }
+            let asked = a.project_id.as_deref().filter(|_| theirs.is_none());
+            if let Some(id) = &theirs {
+                // A folder that is a project's is in use again.
+                let _ = tx.execute(
+                    "UPDATE project_local SET archived = 0, closed = 0 WHERE project_id = ?1",
+                    [id],
+                );
+            }
+            let project = match asked {
+                _ if theirs.is_some() => theirs.clone().unwrap_or_default(),
                 // The exact project the new-chat page chose.
                 Some(p) => match store::project_fit(tx, p, cwd)? {
                     store::ProjectFit::Fits => p.to_owned(),
@@ -929,6 +1004,9 @@ fn create_with_pick(
                 return Ok(Err(CreateRefusal::ClosedFolder(name)));
             }
             let id = store::create_chat_in(tx, &project, model.as_deref(), Some(&effort), now)?;
+            if theirs.is_some() {
+                crate::follow::record_channel(tx, &follow.root, &id, cwd)?;
+            }
             if let Some(b) = &board {
                 boards.put_on_board(tx, &id, b)?;
             }
@@ -946,6 +1024,7 @@ fn create_with_pick(
                 format!("The folder project '{name}' is closed. Reopen it in Settings → Projects."),
             ),
             CreateRefusal::NoProject => ApiError::new("not_found", "That project does not exist."),
+            CreateRefusal::NeedsFolder(name) => needs_folder(&name),
             CreateRefusal::OtherFolder => {
                 ApiError::bad_args("That project is not a folder project over this folder.")
             }

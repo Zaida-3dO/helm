@@ -1607,7 +1607,7 @@ async fn carry_on(
         create["effort"] = json!(e);
     }
     let ctx2 = ctx.clone();
-    let made = tokio::task::spawn_blocking(move || crate::ops::chat_create(&ctx2, create))
+    let made = tokio::task::spawn_blocking(move || crate::ops::chat_create_carried(&ctx2, create))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.message)?;
@@ -1616,6 +1616,15 @@ async fn carry_on(
     // reads that person's rules, memories and settings when its worker launches.
     if let Err(e) = rt.db().write(|tx| carry_person(tx, &chat.id, &new_id)) {
         log::warn!("roll over of {}: the successor kept no owner: {e}", chat.id);
+    }
+    if let Err(e) = rt
+        .db()
+        .write(|tx| crate::follow::inherit(tx, &chat.id, &new_id))
+    {
+        log::warn!(
+            "roll over of {}: the successor lost its channel: {e}",
+            chat.id
+        );
     }
     // Before anything runs: Gather only must hold from the successor's first turn.
     if let Err(e) = rt.db().write(|tx| carry_switches(tx, &chat.id, &new_id)) {

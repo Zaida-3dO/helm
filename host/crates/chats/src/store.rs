@@ -209,6 +209,16 @@ pub fn messages_since(
     Ok((rows, more))
 }
 
+/// The folder project for `cwd`, when there is one.
+pub fn folder_project(tx: &Transaction<'_>, cwd: &str) -> rusqlite::Result<Option<String>> {
+    let sql = if cfg!(windows) {
+        "SELECT id FROM projects WHERE kind = 'folder' AND lower(path) = lower(?1)"
+    } else {
+        "SELECT id FROM projects WHERE kind = 'folder' AND path = ?1"
+    };
+    tx.query_row(sql, [cwd], |r| r.get(0)).optional()
+}
+
 /// The folder project for `cwd`, created when missing. Paths compare
 /// case-insensitively on Windows.
 pub fn upsert_folder_project(
@@ -216,12 +226,7 @@ pub fn upsert_folder_project(
     cwd: &str,
     now: i64,
 ) -> rusqlite::Result<String> {
-    let sql = if cfg!(windows) {
-        "SELECT id FROM projects WHERE kind = 'folder' AND lower(path) = lower(?1)"
-    } else {
-        "SELECT id FROM projects WHERE kind = 'folder' AND path = ?1"
-    };
-    if let Some(id) = tx.query_row(sql, [cwd], |r| r.get(0)).optional()? {
+    if let Some(id) = folder_project(tx, cwd)? {
         return Ok(id);
     }
     let id = uuid::Uuid::new_v4().to_string();
