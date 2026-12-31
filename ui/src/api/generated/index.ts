@@ -123,6 +123,8 @@ export type { SubmissionActionResult } from './SubmissionActionResult.ts';
 export type { SubmissionMode } from './SubmissionMode.ts';
 export type { SubmissionOrigin } from './SubmissionOrigin.ts';
 export type { SubmissionState } from './SubmissionState.ts';
+export type { TelegramFile } from './TelegramFile.ts';
+export type { TelegramSent } from './TelegramSent.ts';
 export type { ThreadState } from './ThreadState.ts';
 export type { TitleState } from './TitleState.ts';
 export type { TitleSuggestResult } from './TitleSuggestResult.ts';

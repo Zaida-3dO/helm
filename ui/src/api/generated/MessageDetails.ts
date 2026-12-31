@@ -11,6 +11,7 @@ import type { SentBy } from "./SentBy";
 import type { Subagent } from "./Subagent";
 import type { SubmissionMode } from "./SubmissionMode";
 import type { SubmissionOrigin } from "./SubmissionOrigin";
+import type { TelegramSent } from "./TelegramSent";
 import type { ToolCallSummary } from "./ToolCallSummary";
 import type { ToolSource } from "./ToolSource";
 import type { Usage } from "./Usage";
@@ -54,7 +55,12 @@ roll?: RollInfo,
 /**
  * For a question row: what was asked and answered.
  */
-asked?: AskedRecord, textTruncated?: boolean, stoppable?: boolean, 
+asked?: AskedRecord, 
+/**
+ * For a Telegram row: the message that went to the person's phone, whole and as it was
+ * written for Telegram, so the row shows it as a message rather than a muted line.
+ */
+telegram?: TelegramSent, textTruncated?: boolean, stoppable?: boolean, 
 /**
  * For a tool row: which server the tool came from.
  */

@@ -7,7 +7,8 @@
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
 use crate::types::{
-    AskedRecord, ContextKind, MessageDetails, MessageRole, MessageStatus, RollInfo, Usage,
+    AskedRecord, ContextKind, MessageDetails, MessageRole, MessageStatus, RollInfo, TelegramSent,
+    Usage,
 };
 use helm_core::db::Database;
 use rusqlite::{OptionalExtension, Transaction};
@@ -93,6 +94,10 @@ pub struct ContextEntry {
     /// What a question row carries; absent for other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<Box<AskedRecord>>,
+    /// What a Telegram row carries — the message that went to the person's phone — absent for
+    /// other kinds and for Telegram rows written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram: Option<TelegramSent>,
 }
 
 /// What one turn used, written when Claude Code reports the turn's result. `id` is `s:<uuid>`.
@@ -641,6 +646,9 @@ impl RowWrite {
                 }
                 if let Some(a) = &c.asked {
                     details["asked"] = json!(a);
+                }
+                if let Some(t) = &c.telegram {
+                    details["telegram"] = json!(t);
                 }
                 RowWrite {
                     source_key: c.id.clone(),

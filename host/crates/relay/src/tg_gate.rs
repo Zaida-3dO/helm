@@ -1561,7 +1561,7 @@ fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
     if let Err(e) = wrote {
         log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
     }
-    notify::record_sent(Some(&env.rt), ch, "Helm", &text, None);
+    notify::record_sent(Some(&env.rt), ch, "Helm", &text, None, None);
 }
 
 /// Send each of these rows to the phone as it came.
@@ -1676,7 +1676,7 @@ fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str,
     } else {
         row.from_title.trim()
     };
-    notify::record_sent(Some(&env.rt), ch, from, note, None);
+    notify::record_sent(Some(&env.rt), ch, from, note, None, None);
 }
 
 /// Hand what waits to the person's Telegram chat as one message it decides with the gate tool. A
@@ -2076,7 +2076,7 @@ fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
     } else {
         row.from_title.trim()
     };
-    notify::record_sent(Some(&env.rt), ch, from, &text, None);
+    notify::record_sent(Some(&env.rt), ch, from, &text, None, None);
 }
 
 /// How long ago `at` was, in words a person would read: minutes within an hour, hours past it.

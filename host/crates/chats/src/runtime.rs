@@ -1751,7 +1751,21 @@ impl ChatRuntime {
 
     /// Add a line to the chat's transcript (a context row), from another crate.
     pub fn add_context_row(&self, chat_id: &str, kind: crate::types::ContextKind, text: &str) {
-        self.send_context_row(chat_id, kind, text, None);
+        self.send_context_row(chat_id, kind, text, None, None);
+    }
+
+    /// A Telegram row carrying the message that went to the person's phone
+    /// ([`crate::types::TelegramSent`]), so their Telegram chat shows it as the message it was:
+    /// a bubble, the sending chat's title a link, the whole text as Telegram wrote it, and the
+    /// file as an attachment.
+    pub fn add_telegram_row(&self, chat_id: &str, text: &str, sent: crate::types::TelegramSent) {
+        self.send_context_row(
+            chat_id,
+            crate::types::ContextKind::Telegram,
+            text,
+            None,
+            Some(Box::new(sent)),
+        );
     }
 
     /// The roll-over notice a chat gets when Helm rolls it over by itself: one sentence on screen,
@@ -1762,6 +1776,7 @@ impl ChatRuntime {
             crate::types::ContextKind::Rollover,
             text,
             Some(roll),
+            None,
         );
     }
 
@@ -1771,11 +1786,13 @@ impl ChatRuntime {
         kind: crate::types::ContextKind,
         text: &str,
         roll: Option<crate::types::RollInfo>,
+        telegram: Option<Box<crate::types::TelegramSent>>,
     ) {
         let cmd = Cmd::ContextRow {
             kind,
             text: text.to_owned(),
             roll,
+            telegram,
         };
         if let Err(e) = self.command(chat_id, cmd) {
             log::warn!(

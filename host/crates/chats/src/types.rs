@@ -1281,6 +1281,11 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asked: Option<Box<AskedRecord>>,
+    /// For a Telegram row: the message that went to the person's phone, whole and as it was
+    /// written for Telegram, so the row shows it as a message rather than a muted line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub telegram: Option<TelegramSent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub text_truncated: Option<bool>,
@@ -1687,6 +1692,41 @@ pub struct RollInfo {
 pub struct WatchedChat {
     pub chat_id: String,
     pub title: String,
+}
+
+/// The file a Telegram send carried to the person's phone, so the row in their Telegram chat
+/// shows it as an attachment instead of a bracketed note inside the text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramFile {
+    pub name: String,
+    /// The file's size in bytes.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// The file's own path on this PC, so the chip can say where it is.
+    pub path: String,
+}
+
+/// What a Telegram context row carries: the message that went to the person's phone, whole and
+/// as it was written for Telegram, so their Telegram chat shows it as the message it was rather
+/// than a muted line with a raw link and a cut-off text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramSent {
+    /// Who sent it, as the person reads it: the sending chat's title, or Helm for an alert the
+    /// bot sent itself.
+    pub from: String,
+    /// The sending chat's id, when a chat sent it: the title links back to it. Absent for Helm's
+    /// own sends and for older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from_chat: Option<String>,
+    /// The whole text, Telegram's marks and all: the row renders them.
+    pub text: String,
+    /// The file that went with it, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file: Option<TelegramFile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

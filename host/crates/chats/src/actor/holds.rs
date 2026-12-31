@@ -138,7 +138,7 @@ impl Actor {
                     .thread
                     .interactions
                     .retain(|i| i.id != id);
-                self.context_row_keyed(&ask_id, ContextKind::Gatekeeper, &marker, None);
+                self.context_row_keyed(&ask_id, ContextKind::Gatekeeper, &marker, None, None);
             }
             crate::seams::GateOutcome::Escalate { brief } => {
                 let mut live = self.live.lock().unwrap();
