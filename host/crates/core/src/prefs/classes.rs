@@ -119,6 +119,7 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("libraryOnArrival", DIRECT),
     ("libraryArrivalChat", DIRECT),
     ("libraryPrefetch", DIRECT),
+    ("updateAutomatically", DIRECT),
     // The board chats with no other home are shown on (a board project id, or "ask").
     ("defaultBoard", DIRECT),
     // The open chat and project, restored at launch.

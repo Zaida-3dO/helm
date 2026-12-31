@@ -1,6 +1,8 @@
 //! Updating Helm from a folder on this computer, and Claude Code through its own update command
 //! ([`claude_code`]). The rest of this page is about Helm itself.
 //!
+//! It installs a newer setup by itself at a quiet moment ([`auto`]) unless that is switched off.
+//!
 //! There is no update feed and nothing is downloaded. The user points Helm at the folder where the
 //! installer build writes `Helm_<version>_x64-setup.exe` (Settings, General). After launch and then
 //! every 10 minutes Helm looks there for a setup file with a higher version than its own. When one
@@ -31,6 +33,7 @@
 //! The renderer never names the file to run: the host re-checks its own folder setting and picks
 //! the file itself, so a compromised page cannot make Helm run an arbitrary program.
 
+pub mod auto;
 pub mod claude_code;
 mod claude_run;
 pub mod scan;
@@ -440,7 +443,7 @@ mod tests {
     use helm_ipc::RecordingSink;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
     /// The exit code plus 100, and what was asked of the window.
     #[derive(Default)]
@@ -457,10 +460,12 @@ mod tests {
         }
     }
 
-    struct Busy(usize, AtomicBool);
+    struct Busy(AtomicUsize, AtomicBool);
     impl WorkerDrain for Busy {
         fn running_work(&self) -> Vec<String> {
-            (0..self.0).map(|i| format!("chat {i} (C:/p)")).collect()
+            (0..self.0.load(Ordering::SeqCst))
+                .map(|i| format!("chat {i} (C:/p)"))
+                .collect()
         }
         fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
             self.1.store(true, Ordering::SeqCst);
@@ -491,7 +496,7 @@ mod tests {
         s.insert(profile.clone());
         s.insert(svc.clone());
         s.insert(quit.clone());
-        let workers = Arc::new(Busy(6, AtomicBool::new(false)));
+        let workers = Arc::new(Busy(AtomicUsize::new(6), AtomicBool::new(false)));
         s.insert(Arc::new(Workers(workers.clone())));
         s.insert(Arc::new(Shell(shell.clone())));
         // The setup can be made to fail to start.
@@ -655,5 +660,75 @@ mod tests {
         assert_eq!(resume.from, env!("CARGO_PKG_VERSION"));
         assert_eq!(resume.to, "0.3.1");
         assert_eq!(resume.caller_chat_id.as_deref(), Some("chat-1"));
+
+        // By itself. The same file is left alone while anything works, while it is switched off,
+        // and, after launch, until both the person and the chats have been quiet.
+        quit.abort();
+        launched.lock().unwrap().clear();
+        db.write(|tx| tx.execute_batch("CREATE TABLE chat_activity(last_activity_at INTEGER)"))
+            .unwrap();
+        let look = |opened: bool, idle: Option<u64>| {
+            let q2 = quit.clone();
+            let ctx = ctx.clone();
+            async move {
+                let done = Arc::new(AtomicBool::new(false));
+                let d2 = done.clone();
+                let acker = std::thread::spawn(move || {
+                    while !d2.load(Ordering::SeqCst) {
+                        if q2.is_quitting() {
+                            q2.ui_saved();
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                });
+                let started = auto::look(&ctx, opened, idle).await;
+                done.store(true, Ordering::SeqCst);
+                acker.join().unwrap();
+                started
+            }
+        };
+        let long = Some(3600);
+        assert!(!look(true, long).await, "chats are working");
+        workers.0.store(0, Ordering::SeqCst);
+        let switch = |on: bool| {
+            db.write(|tx| prefs::set(tx, auto::AUTOMATIC, &json!(on)))
+                .unwrap()
+        };
+        switch(false);
+        assert!(!look(true, long).await, "switched off");
+        switch(true);
+        assert!(
+            !look(false, Some(60)).await,
+            "the person is at the computer"
+        );
+        assert!(!look(false, None).await, "idleness unknown");
+        let active = |at: i64| {
+            db.write(|tx| tx.execute("INSERT INTO chat_activity VALUES (?1)", [at]))
+                .unwrap();
+        };
+        active(helm_core::now_ms());
+        assert!(!look(false, long).await, "a chat did something just now");
+        db.write(|tx| tx.execute("DELETE FROM chat_activity", []))
+            .unwrap();
+
+        // A setup that does not start is not tried again until the file changes.
+        let setup = setups.join("Helm_0.3.1_x64-setup.exe");
+        #[cfg(windows)]
+        {
+            let writing = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&setup)
+                .unwrap();
+            assert!(!look(false, long).await, "still being copied");
+            drop(writing);
+        }
+        refuse.store(true, Ordering::SeqCst);
+        assert!(!look(false, long).await);
+        refuse.store(false, Ordering::SeqCst);
+        assert!(!look(true, long).await, "tried already");
+        assert!(launched.lock().unwrap().is_empty());
+        std::fs::write(&setup, b"MZ, built again").unwrap();
+        assert!(look(false, long).await);
+        assert_eq!(*launched.lock().unwrap(), vec![setup]);
     }
 }

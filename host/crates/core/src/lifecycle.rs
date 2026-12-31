@@ -32,6 +32,11 @@ pub trait WorkerDrain: Send + Sync {
     fn live_workers(&self) -> usize {
         0
     }
+    /// Whether a restart now would cut anything short: a running chat, or a background job or
+    /// subagent an idle one started.
+    fn holds_work(&self) -> bool {
+        !self.running_work().is_empty()
+    }
     /// Send every worker its shutdown line and wait for them to exit.
     fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     /// The app stays after all, once [`WorkerDrain::drain`] has run: take work again.

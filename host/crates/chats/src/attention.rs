@@ -549,6 +549,16 @@ pub(crate) fn current(sh: &Shared) -> rusqlite::Result<AttentionSummary> {
     Ok(s)
 }
 
+/// When any chat last did anything, in epoch milliseconds; 0 when none has.
+pub fn newest_activity_ms(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT MAX(COALESCE((SELECT MAX(updated_at) FROM chats), 0),
+                    COALESCE((SELECT MAX(last_activity_at) FROM chat_activity), 0))",
+        [],
+        |r| r.get(0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

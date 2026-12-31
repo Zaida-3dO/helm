@@ -169,6 +169,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     DESKTOP_PET,
     // The person's own tick in Settings; a chat stages it for approval instead.
     PrefKey::classified("updateWithoutAsking"),
+    PrefKey::classified("updateAutomatically"),
 ];
 
 /// Settings > Runtime: the model, effort and reply length new chats start with, per profile:
@@ -330,7 +331,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "clearBuildFilesOnArchive" | "backupNightly" | "pauseAnimationsOnScroll"
-        | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
+        | "deviceRunFromOthers" | "updateWithoutAsking" | "updateAutomatically" | "libraryPrefetch"
         | "showPermissionMenu" => {
             if value.is_boolean() {
                 Ok(())
