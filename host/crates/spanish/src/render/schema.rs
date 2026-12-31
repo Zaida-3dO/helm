@@ -9,9 +9,13 @@
 //! - `es_span`: a selection translated on its own.
 //! - `es_phone`: the messages the phone showed, so what the phone sends back can be tied to a
 //!   rendering, and each rendering is sent once.
+//! - `es_word`: what a sentence's words mean in it, for the word card.
+//! - `es_lesson`: a "Learn more" lesson about a selection, with its parts and sections.
+//! - `es_vote`: the reader's up or down on one section of a lesson, with everything an agent
+//!   needs to read it later and mark it handled.
 
 use super::protect::Span;
-use super::types::{EsCheck, EsFix, EsMode};
+use super::types::{EsCheck, EsFix, EsLessonPart, EsLessonSection, EsMode};
 use crate::learner::types::Glossed;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -19,6 +23,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 pub const KEEP_RENDERINGS: i64 = 20_000;
 /// The most phone messages remembered for one reader.
 pub const KEEP_PHONE: i64 = 2_000;
+/// The most lessons kept for one reader; the oldest are removed when the service starts (and the
+/// votes of the removed lessons with them).
+pub const KEEP_LESSONS: i64 = 2_000;
 /// Selections older than this are removed when the service starts.
 const KEEP_SPAN_DAYS: i64 = 30;
 
@@ -71,8 +78,76 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
              message_id    INTEGER,
              sent_version  INTEGER,
              PRIMARY KEY (profile_id, phone_id)
+         );
+         -- What a sentence's words mean in it, so a hover is instant and the same sentence is
+         -- never asked twice: one row per sentence, the entries for the words asked about so far.
+         CREATE TABLE IF NOT EXISTS es_word (
+             text_sha    TEXT PRIMARY KEY,
+             result      TEXT NOT NULL,
+             created_at  INTEGER NOT NULL
+         );
+         -- A 'Learn more' lesson about one selection in one sentence: opening it again is
+         -- instant, and 'make it again' resets the row. The parts and the sections are JSON, the
+         -- sections joining as each arrives.
+         CREATE TABLE IF NOT EXISTS es_lesson (
+             id            INTEGER PRIMARY KEY,
+             profile_id    TEXT NOT NULL,
+             text_sha      TEXT NOT NULL,
+             sentence_sha  TEXT NOT NULL,
+             state         TEXT NOT NULL,
+             selection     TEXT NOT NULL,
+             sentence      TEXT,
+             english       TEXT,
+             parts         TEXT,
+             sections      TEXT,
+             model         TEXT,
+             guide_version TEXT,
+             reason        TEXT,
+             created_at    INTEGER NOT NULL,
+             updated_at    INTEGER NOT NULL,
+             UNIQUE (profile_id, text_sha, sentence_sha)
+         );
+         -- The reader's vote on one section of a lesson, with the selection, the sentence, the
+         -- whole section, the model, the guide version and the time beside it, so a scheduled
+         -- review can find the patterns and mark them handled.
+         CREATE TABLE IF NOT EXISTS es_vote (
+             id            INTEGER PRIMARY KEY,
+             profile_id    TEXT NOT NULL,
+             lesson_id     INTEGER NOT NULL REFERENCES es_lesson(id) ON DELETE CASCADE,
+             section       INTEGER NOT NULL,
+             up            INTEGER NOT NULL,
+             reasons       TEXT,
+             note          TEXT,
+             selection     TEXT NOT NULL,
+             sentence      TEXT,
+             section_json  TEXT NOT NULL,
+             model         TEXT,
+             guide_version TEXT,
+             created_at    INTEGER NOT NULL,
+             handled       INTEGER NOT NULL DEFAULT 0,
+             UNIQUE (lesson_id, section)
          );",
     )
+}
+
+/// The stored entries for a sentence's words, and when they were made.
+pub fn word_find(tx: &Transaction<'_>, sha: &str) -> R<Option<(String, i64)>> {
+    tx.query_row(
+        "SELECT result, created_at FROM es_word WHERE text_sha = ?1",
+        [sha],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .optional()
+}
+
+/// Keep a sentence's entries: the asked-about words already stored stay, the new ones join them.
+pub fn word_put(tx: &Transaction<'_>, sha: &str, result: &str, now: i64) -> R<()> {
+    tx.execute(
+        "INSERT INTO es_word (text_sha, result, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(text_sha) DO UPDATE SET result = excluded.result, created_at = excluded.created_at",
+        params![sha, result, now],
+    )?;
+    Ok(())
 }
 
 /// Remove what is past its keeping: the oldest renderings and phone messages of each reader,
@@ -95,6 +170,13 @@ pub fn prune(tx: &Transaction<'_>, now: i64) -> R<()> {
     tx.execute(
         "DELETE FROM es_span WHERE created_at < ?1",
         [now - KEEP_SPAN_DAYS * 86_400_000],
+    )?;
+    tx.execute(
+        "DELETE FROM es_lesson WHERE id IN (
+             SELECT id FROM (
+                 SELECT id, ROW_NUMBER() OVER (PARTITION BY profile_id ORDER BY id DESC) AS n
+                 FROM es_lesson) WHERE n > ?1)",
+        [KEEP_LESSONS],
     )?;
     Ok(())
 }
@@ -413,4 +495,275 @@ pub fn phone_unsent(conn: &Connection, profile: &str, limit: i64) -> R<Vec<(Stri
         ))
     })?;
     rows.collect()
+}
+
+// ---- Lessons ----
+
+/// A stored lesson.
+#[derive(Clone, Debug)]
+pub struct LessonRow {
+    pub id: i64,
+    /// `pending`, `ready`, `failed` or `waiting`.
+    pub state: String,
+    pub selection: String,
+    pub sentence: Option<String>,
+    pub english: Option<String>,
+    pub parts: Vec<EsLessonPart>,
+    pub sections: Vec<EsLessonSection>,
+    pub model: Option<String>,
+    pub guide_version: Option<String>,
+    pub reason: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const LESSON_COLUMNS: &str = "id, profile_id, text_sha, sentence_sha, state, selection, sentence, \
+    english, parts, sections, model, guide_version, reason, created_at, updated_at";
+
+fn lesson_row_of(r: &rusqlite::Row<'_>) -> R<LessonRow> {
+    Ok(LessonRow {
+        id: r.get(0)?,
+        state: r.get(4)?,
+        selection: r.get(5)?,
+        sentence: r.get(6)?,
+        english: r.get(7)?,
+        parts: list_of(r.get(8)?),
+        sections: list_of(r.get(9)?),
+        model: r.get(10)?,
+        guide_version: r.get(11)?,
+        reason: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+/// The stored lesson of a selection in a sentence, when there is one.
+pub fn lesson_find(
+    conn: &Connection,
+    profile: &str,
+    text_sha: &str,
+    sentence_sha: &str,
+) -> R<Option<LessonRow>> {
+    conn.query_row(
+        &format!(
+            "SELECT {LESSON_COLUMNS} FROM es_lesson
+             WHERE profile_id = ?1 AND text_sha = ?2 AND sentence_sha = ?3"
+        ),
+        params![profile, text_sha, sentence_sha],
+        lesson_row_of,
+    )
+    .optional()
+}
+
+/// The stored lesson by its id, for this reader only.
+pub fn lesson_find_id(conn: &Connection, id: i64, profile: &str) -> R<Option<LessonRow>> {
+    conn.query_row(
+        &format!("SELECT {LESSON_COLUMNS} FROM es_lesson WHERE id = ?1 AND profile_id = ?2"),
+        params![id, profile],
+        lesson_row_of,
+    )
+    .optional()
+}
+
+/// Make (or reset) the row of a lesson: pending, with nothing stored, so a job makes it fresh.
+#[allow(clippy::too_many_arguments)]
+pub fn lesson_start(
+    tx: &Transaction<'_>,
+    profile: &str,
+    text_sha: &str,
+    sentence_sha: &str,
+    selection: &str,
+    sentence: Option<&str>,
+    english: Option<&str>,
+    now: i64,
+) -> R<()> {
+    tx.execute(
+        "INSERT INTO es_lesson (profile_id, text_sha, sentence_sha, state, selection, sentence,
+                                    english, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(profile_id, text_sha, sentence_sha) DO UPDATE SET
+             state = 'pending', parts = NULL, sections = NULL, reason = NULL,
+             updated_at = excluded.updated_at",
+        params![
+            profile,
+            text_sha,
+            sentence_sha,
+            selection,
+            sentence,
+            english,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Keep the parts (chips) of a lesson.
+pub fn lesson_parts(tx: &Transaction<'_>, id: i64, parts: &[EsLessonPart], now: i64) -> R<()> {
+    tx.execute(
+        "UPDATE es_lesson SET parts = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, json_of(&parts), now],
+    )?;
+    Ok(())
+}
+
+/// Keep one more section of a lesson, joining the ones already there.
+pub fn lesson_section(tx: &Transaction<'_>, id: i64, section: &EsLessonSection, now: i64) -> R<()> {
+    let mut stored: Vec<EsLessonSection> = tx
+        .query_row("SELECT sections FROM es_lesson WHERE id = ?1", [id], |r| {
+            Ok(list_of(r.get::<_, Option<String>>(0)?))
+        })
+        .unwrap_or_default();
+    stored.push(section.clone());
+    tx.execute(
+        "UPDATE es_lesson SET sections = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, json_of(&stored), now],
+    )?;
+    Ok(())
+}
+
+/// Close a lesson's row: `ready` with what it has, or `failed` / `waiting` with a reason.
+pub fn lesson_finish(
+    tx: &Transaction<'_>,
+    id: i64,
+    state: &str,
+    reason: Option<&str>,
+    model: Option<&str>,
+    guide_version: Option<&str>,
+    now: i64,
+) -> R<()> {
+    tx.execute(
+        "UPDATE es_lesson SET state = ?2, reason = ?3, model = ?4, guide_version = ?5,
+                updated_at = ?6 WHERE id = ?1",
+        params![id, state, reason, model, guide_version, now],
+    )?;
+    Ok(())
+}
+
+/// The reader's vote on each section of a lesson: (section place, up).
+pub fn lesson_votes(conn: &Connection, lesson_id: i64) -> R<Vec<(i64, bool)>> {
+    let mut st =
+        conn.prepare("SELECT section, up FROM es_vote WHERE lesson_id = ?1 ORDER BY section")?;
+    let rows = st.query_map([lesson_id], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0))
+    })?;
+    rows.collect()
+}
+
+// ---- Votes ----
+
+/// A stored vote, as the agent tool reads it.
+#[derive(Clone, Debug)]
+pub struct VoteRow {
+    pub id: i64,
+    pub up: bool,
+    pub reasons: Vec<String>,
+    pub note: Option<String>,
+    pub selection: String,
+    pub sentence: Option<String>,
+    pub section: EsLessonSection,
+    pub model: Option<String>,
+    pub guide_version: Option<String>,
+    pub created_at: i64,
+    pub handled: bool,
+}
+
+const VOTE_COLUMNS: &str = "id, up, reasons, note, selection, sentence, section_json, model, \
+    guide_version, created_at, handled";
+
+fn vote_row_of(r: &rusqlite::Row<'_>) -> R<VoteRow> {
+    let reasons: Option<String> = r.get(2)?;
+    Ok(VoteRow {
+        id: r.get(0)?,
+        up: r.get::<_, i64>(1)? != 0,
+        reasons: reasons
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default(),
+        note: r.get(3)?,
+        selection: r.get(4)?,
+        sentence: r.get(5)?,
+        section: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(EsLessonSection {
+            heading: String::new(),
+            en: None,
+            blocks: Vec::new(),
+        }),
+        model: r.get(7)?,
+        guide_version: r.get(8)?,
+        created_at: r.get(9)?,
+        handled: r.get::<_, i64>(10)? != 0,
+    })
+}
+
+/// Store (or change) the reader's vote on one section of a lesson. A changed vote is new to the
+/// review again, so it is no longer handled.
+#[allow(clippy::too_many_arguments)]
+pub fn vote_put(
+    tx: &Transaction<'_>,
+    profile: &str,
+    lesson_id: i64,
+    section: i64,
+    up: bool,
+    reasons: &[String],
+    note: Option<&str>,
+    selection: &str,
+    sentence: Option<&str>,
+    section_json: &str,
+    model: Option<&str>,
+    guide_version: Option<&str>,
+    now: i64,
+) -> R<()> {
+    tx.execute(
+        "INSERT INTO es_vote (profile_id, lesson_id, section, up, reasons, note, selection,
+                                  sentence, section_json, model, guide_version, created_at, handled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0)
+         ON CONFLICT(lesson_id, section) DO UPDATE SET
+             up = excluded.up, reasons = excluded.reasons, note = excluded.note,
+             section_json = excluded.section_json, model = excluded.model,
+             guide_version = excluded.guide_version, created_at = excluded.created_at,
+             handled = 0",
+        params![
+            profile,
+            lesson_id,
+            section,
+            up as i64,
+            json_of(&reasons),
+            note,
+            selection,
+            sentence,
+            section_json,
+            model,
+            guide_version,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The votes of one reader at or after `since`, oldest first: those no review has handled yet, or
+/// all of them with `handled_too`.
+pub fn votes_since(
+    conn: &Connection,
+    profile: &str,
+    since: i64,
+    limit: i64,
+    handled_too: bool,
+) -> R<Vec<VoteRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {VOTE_COLUMNS} FROM es_vote
+         WHERE profile_id = ?1 AND created_at >= ?2 AND (?4 OR handled = 0)
+         ORDER BY created_at, id LIMIT ?3"
+    ))?;
+    let rows = st.query_map(params![profile, since, limit, handled_too], vote_row_of)?;
+    rows.collect()
+}
+
+/// Mark votes as handled; answers how many there were.
+pub fn votes_mark_handled(tx: &Transaction<'_>, profile: &str, ids: &[i64]) -> R<u32> {
+    let mut n = 0;
+    for id in ids {
+        n += tx.execute(
+            "UPDATE es_vote SET handled = 1 WHERE id = ?1 AND profile_id = ?2",
+            params![id, profile],
+        )? as u32;
+    }
+    Ok(n)
 }

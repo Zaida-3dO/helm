@@ -185,12 +185,19 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("es_profile", Data),
     ("es_settings", Tool),
     ("es_chat", Tool),
+    // When each of those two changed; written with them.
+    ("es_settings_hist", Data),
+    ("es_chat_hist", Data),
     ("es_meta", Data),
     // The Spanish layer's renderings, translated selections and the phone messages they went to: a
     // cache beside the chats, kept by the layer alone.
     ("es_rendering", Data),
     ("es_span", Data),
     ("es_phone", Data),
+    ("es_word", Data),
+    // The lessons, and what the reader thought of them.
+    ("es_lesson", Data),
+    ("es_vote", Data),
     // Local model servers: the addresses, switches and numbers around them.
     ("local_model_settings", Tool),
     // Which Ollama variants Helm made for chat windows; written and pruned by Helm alone.

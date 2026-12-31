@@ -6,7 +6,19 @@
 //
 // Dev builds only. fakeHost.ts imports this file, so this file only imports types from it.
 
-import type { EsActive, EsChatMode, EsRendering, EsSettings, EsSpanAnswer, EsStats, EsWord } from '../api/generated/spanish/index.ts';
+import type {
+  EsActive,
+  EsChatMode,
+  EsLessonAnswer,
+  EsLessonBlock,
+  EsLessonPart,
+  EsLessonSection,
+  EsRendering,
+  EsSettings,
+  EsSpanAnswer,
+  EsStats,
+  EsWord,
+} from '../api/generated/spanish/index.ts';
 import type { MessageRow, TranscriptPage } from '../api/types.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
@@ -20,7 +32,87 @@ const SETTINGS: EsSettings = {
   longReplies: 'summary',
   phone: true,
   model: null,
+  lessonModel: null,
 };
+
+// ---- The fake lesson ----
+//
+// A lesson is staged: pending at first (the loading state), the chips after a moment, then one
+// section at a time, so `npx vite` shows the whole flow without a model. A selection with "hola"
+// in it fails, to show the failure. The sections carry every block type, so the drawing can be
+// looked at without a model.
+
+const LESSON_ID = 4_242;
+
+function fakeParts(selection: string): EsLessonPart[] {
+  const words = selection.trim().split(/\s+/);
+  if (words.length < 3) return [{ text: selection.trim(), kind: 'phrase' }];
+  const half = Math.ceil(words.length / 2);
+  return [
+    { text: words.slice(0, half).join(' '), kind: 'unit' },
+    { text: words.slice(half).join(' '), kind: 'phrase' },
+  ];
+}
+
+function fakeSections(selection: string): EsLessonSection[] {
+  const parts = fakeParts(selection);
+  const first = parts[0]?.text ?? selection;
+  const curated = selection.trim().toLowerCase() === 'se me ha olvidado';
+  const one: EsLessonBlock[] = curated
+    ? [
+        { kind: 'meaning', text: 'I forgot the key: it slipped my mind. In Spanish the thing forgotten is the subject, and “me” is “from me”.' },
+        { kind: 'pieces', parts: [ { es: 'se', en: 'part of the verb' }, { es: 'me', en: 'from me' }, { es: 'ha olvidado', en: 'has forgotten' } ] },
+        { kind: 'compare', spanish: ['Se', 'me', 'ha olvidado', 'la llave'], english: [ { en: 'I', of: 1 }, { en: 'forgot', of: 2 }, { en: 'the key', of: 3 } ] },
+        { kind: 'watchOut', text: 'The verb follows what is forgotten, not who forgets: one key takes “ha”, several keys take “han”.' },
+        { kind: 'examples', items: [ { es: 'Se me ha olvidado el ordenador.', en: 'I forgot the computer.' }, { es: 'Se me han olvidado las llaves.', en: 'I forgot the keys.' } ] },
+      ]
+    : [
+        { kind: 'meaning', text: `“${first}” is how this is said here. Read the whole sentence first: the part takes its meaning from what sits around it.` },
+        { kind: 'pieces', parts: [ { es: first, en: `(the part, “${selection.trim()}”)` }, { es: '…', en: 'the rest of the sentence carries it' } ] },
+        { kind: 'examples', items: [ { es: `${selection.trim()}.`, en: `(the sentence it sits in)` }, { es: `¿${selection.trim()}?`, en: `(the same part, asked)` } ] },
+      ];
+  const two: EsLessonBlock[] = curated
+    ? [
+        { kind: 'meaning', text: 'The key is what slipped away: it is the subject of the sentence, and “la llave” agrees with the verb.' },
+        { kind: 'table', lemma: 'olvidar', forms: [ { form: 'olvido', marked: false }, { form: 'olvidas', marked: false }, { form: 'olvidó', marked: false }, { form: 'olvidado', marked: true } ] },
+        { kind: 'roles', nodes: [ { es: 'la llave', en: 'the key' }, { es: 'se olvidó', en: 'slipped away' }, { es: 'de mí', en: 'from me' } ] },
+        { kind: 'scene', icons: ['🔑', '🧠', '💬'] },
+        { kind: 'examples', items: [ { es: 'Se me olvidó la llave de casa.', en: 'I forgot the house key.' }, { es: 'Se te olvidó el paraguas.', en: 'You forgot the umbrella.' } ] },
+      ]
+    : [
+        { kind: 'meaning', text: `“${parts[1]?.text ?? selection.trim()}” completes the part above: together they are the whole thought.` },
+        { kind: 'table', lemma: 'casa', forms: [ { form: 'casa', marked: false }, { form: 'casas', marked: true } ] },
+        { kind: 'roles', nodes: [ { es: selection.trim(), en: '(the selection)' }, { es: first, en: `(the part above)` } ] },
+        { kind: 'scene', icons: ['🏠', '🚗'] },
+      ];
+  const out: EsLessonSection[] = [{ heading: first, en: curated ? 'I forgot' : null, blocks: one }];
+  if (parts.length > 1) out.push({ heading: parts[1]?.text ?? '', en: null, blocks: two });
+  return out;
+}
+
+/** The lesson `elapsed` ms after it was asked for: the chips at 1.2 s, one section every 2 s
+ * after that, ready when all of them are in. A selection with "hola" in it fails at once. */
+function fakeLesson(selection: string, sentence: string | null, elapsed: number, votes: Array<{ section: number; up: boolean }>): EsLessonAnswer {
+  const failed = selection.toLowerCase().includes('hola');
+  const all = fakeParts(selection);
+  const parts = !failed && elapsed >= 1_200 ? all : [];
+  const wanted = !failed && elapsed >= 2_400 ? Math.min(Math.floor((elapsed - 2_400) / 2_000) + 1, all.length) : 0;
+  const sections = fakeSections(selection).slice(0, wanted);
+  return {
+    id: LESSON_ID,
+    state: failed ? 'failed' : parts.length > 0 && sections.length >= parts.length ? 'ready' : 'pending',
+    reason: failed ? 'The local model is busy; the lesson could not be made.' : null,
+    selection,
+    sentence,
+    parts,
+    partsTotal: parts.length,
+    sections,
+    votes,
+    model: null,
+    guideVersion: '1',
+    createdAt: Date.now(),
+  };
+}
 
 const WORDS: Record<string, Omit<EsWord, 'surface' | 'key'>> = {
   ordenador: { lemma: 'ordenador', gloss: 'computer', strength: 34, weak: true, isNew: false, variant: 'computadora' },
@@ -31,6 +123,40 @@ const WORDS: Record<string, Omit<EsWord, 'surface' | 'key'>> = {
 
 const word = (surface: string): EsWord => ({ surface, key: surface.toLowerCase(), ...WORDS[surface.toLowerCase()]! });
 
+// What the word card finds for a few words: the bundled table's entries, the units and meanings a
+// hover would get, so `npx vite` shows the card without a model. "viento" stays pending, to show
+// the waiting state.
+type Reading = { lemma: string; rank: number; pos: string; gender: string; senses: string[]; formDesc: string };
+const reading = (lemma: string, rank: number, pos: string, senses: string[], formDesc = '', gender = ''): Reading => ({ lemma, rank, pos, gender, senses, formDesc });
+const INFO: Record<string, Reading[]> = {
+  ordenador: [reading('ordenador', 2041, 'noun', ['computer', 'ordinator, one who performs an'], '', 'masculine')],
+  coche: [reading('coche', 319, 'noun', ['car, automobile', 'carriage, coach', 'car'], '', 'masculine')],
+  casas: [reading('casa', 84, 'noun', ['house'], 'plural', 'feminine'), reading('casar', 322, 'verb', ['to marry'], 'you, present')],
+  grandes: [reading('grande', 120, 'noun', ['big, large', 'great, grand', 'aged, old'], 'plural', 'feminine')],
+  hemos: [reading('haber', 12, 'verb', ['to have', 'to hold, to possess', 'to exist'], 'we, present')],
+  viento: [reading('viento', 1367, 'noun', ['wind (movement of air)', 'woodwind section', 'guy rope'], '', 'masculine')],
+  del: [reading('del', 39, 'contraction', ['of the, from the'])],
+  olvidado: [reading('olvidar', 277, 'verb', ['to forget', 'to leave behind, to forget', '[with le] to elude, to escape, to slip'], 'past participle')],
+};
+const UNITS: Record<string, string> = { olvidado: 'se me ha olvidado' };
+const MEANINGS: Record<string, string> = {
+  olvidado: 'I forgot',
+  ordenador: 'computer',
+  coche: 'car',
+  casas: 'houses',
+  grandes: 'big',
+  hemos: 'we have',
+  del: 'of the',
+  viento: 'it is windy',
+};
+const OTHERS: Record<string, string[]> = { olvidado: ['it slipped my mind', "it's gone out of my head"] };
+const ENS: Record<string, string | null> = {
+  olvidado: '⟦I forgot⟧ the car computer.',
+  ordenador: 'I forgot the car ⟦computer⟧.',
+  del: 'I forgot the computer ⟦of the⟧ car.',
+  hemos: 'It is windy and ⟦we have⟧ seen big houses.',
+};
+
 export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const search = typeof location !== 'undefined' ? location.search : '';
   const on = /[?&](seed|spanish)=/.test(search);
@@ -39,6 +165,10 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
   const made = new Set<number>();
   let spanSeq = 0;
   const spans = new Map<number, EsSpanAnswer>();
+  // The fake lessons: when each was asked for, and the votes cast on each.
+  const lessonAt = new Map<string, number>();
+  const lessonVotes = new Map<string, Array<{ section: number; up: boolean }>>();
+  let lastLesson: { key: string } | null = null;
 
   const stateFor = (chatId?: string): EsActive => {
     const mode = (chatId && chatModes.get(chatId)) || 'follow';
@@ -69,15 +199,19 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
 
   const ready = (row: MessageRow): EsRendering => {
     const own = row.role === 'user';
-    const spanish = own ? `Pregunta de ejemplo ${row.id}.` : `Respuesta de ejemplo ${row.id}: el ordenador del coche es muy grande.`;
+    // "Hola" is there so the fake lesson can be made to fail: a selection with it in it fails.
+    const spanish = own
+      ? `Yo quiero pregunta de ejemplo ${row.id}.`
+      : `Hola: Respuesta de ejemplo ${row.id}: se me ha olvidado el ordenador del coche. Hace viento y hemos visto casas grandes.`;
     return {
       messageId: row.id,
       state: 'ready',
       reason: null,
+      askable: false,
       mode: own ? 'own' : 'full',
       spanish,
-      words: own ? [] : [word('Respuesta'), word('ordenador'), word('coche'), word('grande')],
-      fixes: [],
+      words: own ? [] : [word('olvidado'), word('ordenador'), word('coche'), word('viento'), word('hemos'), word('casas'), word('grandes')],
+      fixes: own ? [{ written: 'quiro', fixed: 'quiero' }] : [],
       version: 1,
       band: 'A1',
       check: { known: 0.93, new: 1, attempts: 1, passed: true },
@@ -87,6 +221,7 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
     messageId: id,
     state,
     reason,
+    askable: false,
     mode: null,
     spanish: null,
     words: [],
@@ -156,6 +291,50 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       }
       case 'es_span_get':
         return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.' };
+      case 'es_word_info': {
+        const rows = (a.words as string[]).flatMap((w) => (INFO[w.toLowerCase()] ?? []).map((r) => ({ word: w, ...r })));
+        return { rows };
+      }
+      case 'es_word': {
+        const words = (a.words as string[]) ?? [];
+        // "viento" stays pending, to show the card's waiting state.
+        if (words.some((w) => w.toLowerCase() === 'viento')) return { sha: 'viento', state: 'pending', reason: null, units: [] };
+        return {
+          sha: String(a.sentence),
+          state: 'ready',
+          reason: null,
+          units: words.map((w) => ({
+            key: w,
+            unit: UNITS[w.toLowerCase()] ?? w,
+            meaning: MEANINGS[w.toLowerCase()] ?? `meaning of ${w}`,
+            other: OTHERS[w.toLowerCase()] ?? [],
+            en: ENS[w.toLowerCase()] ?? null,
+          })),
+        };
+      }
+      case 'es_speech_state':
+        return { available: true, voice: 'es_ES-davefx-medium' };
+      case 'es_lesson': {
+        const selection = String(a.selection);
+        const sentence = typeof a.sentence === 'string' ? a.sentence : null;
+        const key = `${selection}\n${sentence ?? ''}`;
+        if (a.again === true || !lessonAt.has(key)) lessonAt.set(key, Date.now());
+        lastLesson = { key };
+        const votes = lessonVotes.get(key) ?? [];
+        return fakeLesson(selection, sentence, Date.now() - (lessonAt.get(key) ?? Date.now()), votes);
+      }
+      case 'es_lesson_vote': {
+        // The vote is on the section of the lesson the dialog shows: the one asked for last.
+        const key = lastLesson?.key;
+        if (key) {
+          const section = Number(a.section);
+          const up = a.up === true;
+          const votes = (lessonVotes.get(key) ?? []).filter((v) => v.section !== section);
+          votes.push({ section, up });
+          lessonVotes.set(key, votes);
+        }
+        return {};
+      }
       default:
         return undefined;
     }

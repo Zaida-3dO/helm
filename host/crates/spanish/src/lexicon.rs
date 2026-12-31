@@ -437,3 +437,126 @@ pub fn basics() -> Vec<&'static str> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect()
 }
+
+// ---- The word card's table ----
+
+const WORDS_GZ: &[u8] = include_bytes!("../data/es-words.tsv.gz");
+
+/// What the word card knows about one form without asking a model: its dictionary form, plainly
+/// what the form is, the part of speech, a noun's gender and up to three meanings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WordInfo {
+    pub lemma: String,
+    pub rank: u32,
+    pub pos: String,
+    pub gender: String,
+    pub senses: Vec<String>,
+    pub form_desc: String,
+}
+
+pub struct WordTable {
+    exact: HashMap<String, WordInfo>,
+    folded: HashMap<String, WordInfo>,
+    /// The other words a form can also be (`lista`: ready, or a list), behind the first one.
+    more: HashMap<String, Vec<WordInfo>>,
+}
+
+/// The most words one form is read as.
+const MAX_READINGS: usize = 4;
+
+impl WordTable {
+    /// Read the table's text. Rows are form, lemma, rank, pos, gender, the meanings (\x1f apart)
+    /// and the form note; a form named twice keeps the row of the better-ranked lemma, because the
+    /// rows arrive in rank order.
+    pub fn from_tsv(text: &str) -> Self {
+        let mut exact = HashMap::new();
+        let mut folded = HashMap::new();
+        let mut more: HashMap<String, Vec<WordInfo>> = HashMap::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 7 {
+                continue;
+            }
+            let info = WordInfo {
+                lemma: f[1].to_owned(),
+                rank: f[2].parse().unwrap_or(UNKNOWN_RANK),
+                pos: f[3].to_owned(),
+                gender: f[4].to_owned(),
+                senses: f[5]
+                    .split('\x1f')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                form_desc: f[6].to_owned(),
+            };
+            match exact.entry(f[0].to_owned()) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(info.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    more.entry(f[0].to_owned()).or_default().push(info.clone());
+                }
+            }
+            let k = fold(f[0]);
+            if k != f[0] {
+                folded.entry(k).or_insert_with(|| info.clone());
+            }
+        }
+        Self {
+            exact,
+            folded,
+            more,
+        }
+    }
+
+    /// The form as written, then with case and accents folded away.
+    pub fn lookup(&self, word: &str) -> Option<&WordInfo> {
+        self.exact
+            .get(word)
+            .or_else(|| self.folded.get(&fold(word)))
+    }
+
+    /// Every word the form can be, the commonest first. A conjugated or plural form carries only
+    /// what form it is, so its part of speech and meanings come from its dictionary form.
+    pub fn readings(&self, word: &str) -> Vec<WordInfo> {
+        let mut found: Vec<WordInfo> = self.lookup(word).cloned().into_iter().collect();
+        if let Some(rest) = self.more.get(word) {
+            found.extend(rest.iter().cloned());
+        }
+        found.truncate(MAX_READINGS);
+        for r in &mut found {
+            if !r.senses.is_empty() {
+                continue;
+            }
+            let base = self
+                .exact
+                .get(&r.lemma)
+                .into_iter()
+                .chain(self.more.get(&r.lemma).into_iter().flatten())
+                .find(|b| b.lemma == r.lemma && !b.senses.is_empty());
+            if let Some(b) = base {
+                r.senses.clone_from(&b.senses);
+                if r.pos.is_empty() {
+                    r.pos.clone_from(&b.pos);
+                }
+            }
+        }
+        found
+    }
+}
+
+static WORDS: std::sync::OnceLock<WordTable> = std::sync::OnceLock::new();
+
+/// The word card's table, read into memory the first time something asks, never at start-up.
+pub fn word_table() -> &'static WordTable {
+    WORDS.get_or_init(|| {
+        let mut text = String::new();
+        match GzDecoder::new(WORDS_GZ).read_to_string(&mut text) {
+            Ok(_) => WordTable::from_tsv(&text),
+            Err(e) => {
+                log::warn!("the bundled word table is unreadable: {e}");
+                WordTable::from_tsv("")
+            }
+        }
+    })
+}

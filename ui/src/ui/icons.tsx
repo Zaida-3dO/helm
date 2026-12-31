@@ -120,7 +120,10 @@ import {
   Star,
   Sun,
   Terminal,
+  ThumbsDown,
+  ThumbsUp,
   Trash,
+  Turtle,
   TriangleAlert,
   Undo2,
   Upload,
@@ -162,6 +165,9 @@ export const IconExternalLink = kitIcon(ExternalLink, 'external-link');
 export const IconArrowUpRight = kitIcon(ArrowUpRight, 'arrow-up-right');
 export const IconLink = kitIcon(Link, 'link');
 export const IconTrash = kitIcon(Trash, 'trash');
+/** A lesson vote: up or down. */
+export const IconThumbsUp = kitIcon(ThumbsUp, 'thumbs-up');
+export const IconThumbsDown = kitIcon(ThumbsDown, 'thumbs-down');
 export const IconGrip = kitIcon(GripVertical, 'grip-vertical');
 export const IconSliders = kitIcon(SlidersHorizontal, 'sliders-horizontal');
 /** An envelope: mail. */
@@ -179,6 +185,8 @@ export const IconPeople = kitIcon(Users, 'users');
 export const IconZoomIn = kitIcon(ZoomIn, 'zoom-in');
 /** A message that came from a speaker. */
 export const IconSpeaker = kitIcon(Volume2, 'volume-2');
+/** Hear it slowly. */
+export const IconSlow = kitIcon(Turtle, 'turtle');
 
 // Sidebar.
 export const IconPanelLeft = kitIcon(PanelLeft, 'panel-left');

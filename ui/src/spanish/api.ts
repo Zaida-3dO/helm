@@ -8,11 +8,14 @@ import type {
   EsChatMode,
   EsImportCandidate,
   EsImportResult,
+  EsLessonAnswer,
   EsRenderAnswer,
   EsRendering,
   EsSettings,
   EsSpanAnswer,
+  EsSpeechState,
   EsStats,
+  EsWordMeaning,
   EsWordsPage,
 } from '../api/generated/spanish/index.ts';
 
@@ -83,7 +86,37 @@ export function esOps(api: Api) {
     /** Translate a selection on its own: `en` from a Spanish text, `es` from an English one. */
     span: (text: string, to: 'en' | 'es', chatId?: string) => api<EsSpanAnswer>('es_span', { text, to, ...(chatId ? { chatId } : {}) }),
     spanGet: (id: number) => api<EsSpanAnswer>('es_span_get', { id }),
+    /** The bundled word table's entries for these forms: the dictionary form, what the form is in
+     * plain words, the part of speech, a noun's gender and up to three meanings. */
+    wordInfo: (words: string[]) =>
+      api<{ rows: EsWordInfoRow[] }>('es_word_info', { words }).then((r) => r.rows),
+    /** What the asked-about words mean in one sentence: the stored entries when every word is
+     * there, else `pending`; `again` asks past a refusal. */
+    word: (req: { sentence: string; words: string[]; english?: string | null; again?: boolean }) =>
+      api<EsWordMeaning>('es_word', { ...req }),
+    /** Whether this computer has the voice service, and the voice the card would use. */
+    speechState: () => api<EsSpeechState>('es_speech_state', {}),
+    /** The sound of `text`, base64 wav, or a refusal in the error. */
+    speak: (text: string) => api<{ bytes: string }>('es_speak', { text }),
+    /** A "Learn more" lesson about a selection: the stored one when it is ready, `pending` while
+     * it is being made (look again while it is), `again` is "Make it again". */
+    lesson: (req: { selection: string; sentence?: string | null; english?: string | null; again?: boolean }) =>
+      api<EsLessonAnswer>('es_lesson', { ...req }),
+    /** The reader's up or down on one section of a lesson, with the reasons and their own words. */
+    lessonVote: (req: { lessonId: number; section: number; up: boolean; reasons?: string[]; note?: string | null }) =>
+      api<Record<string, never>>('es_lesson_vote', { ...req }),
   };
+}
+
+/** One row of the bundled word table (the host answers it as plain JSON, so the shape lives here). */
+export interface EsWordInfoRow {
+  word: string;
+  lemma: string;
+  rank: number;
+  pos: string;
+  gender: string;
+  senses: string[];
+  formDesc: string;
 }
 
 export type EsOps = ReturnType<typeof esOps>;
@@ -93,4 +126,14 @@ export type SpanishEvent =
   | { kind: 'spanish'; what: 'state'; chatId?: string }
   | { kind: 'spanish'; what: 'words' }
   | { kind: 'spanish'; what: 'rendering'; chatId: string; ids: number[] }
-  | { kind: 'spanish'; what: 'span'; id: number };
+  | { kind: 'spanish'; what: 'span'; id: number }
+  | { kind: 'spanish'; what: 'word'; sha: string }
+  | {
+      kind: 'spanish';
+      what: 'lesson';
+      id: number;
+      sha: string;
+      /** `chips`: the parts are in; `section`: one more section arrived; `done`: the lesson is
+       * ready; `failed`: it did not work out. */
+      stage: 'chips' | 'section' | 'done' | 'failed';
+    };

@@ -174,6 +174,7 @@ export function sameSettings(a: EsSettings, b: EsSettings): boolean {
     a.longReplies === b.longReplies &&
     a.phone === b.phone &&
     a.model === b.model &&
+    a.lessonModel === b.lessonModel &&
     (a.window === null ? b.window === null : b.window !== null && a.window.from === b.window.from && a.window.to === b.window.to)
   );
 }

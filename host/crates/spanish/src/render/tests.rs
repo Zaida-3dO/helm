@@ -687,6 +687,8 @@ const WAIT: Duration = Duration::from_secs(20);
 struct Script {
     calls: Mutex<Vec<Value>>,
     no_model: AtomicBool,
+    /// The idle slots the server says it has; `None`, as here at first, when it does not say.
+    free: Mutex<Option<usize>>,
 }
 
 impl Script {
@@ -703,6 +705,10 @@ impl Script {
 }
 
 impl Translator for Script {
+    fn free_slots(&self, _route: &Value) -> Option<usize> {
+        *self.free.lock().unwrap()
+    }
+
     fn route(&self, _preferred: Option<&str>) -> Result<Value, String> {
         if self.no_model.load(Ordering::SeqCst) {
             return Err(NO_LOCAL_MODEL.into());
@@ -738,6 +744,69 @@ impl Translator for Script {
                 }
             }
             _ if text.contains("BROKEN") => Ok(json!({"spanish": "Hola ⟦1⟧", "words": []})),
+            // A Spanish with a word below the known line, for the prepared word-card answers.
+            _ if text.contains("psychologist") => {
+                Ok(json!({"spanish": "El psicólogo habló.", "words": []}))
+            }
+            // The word call: one entry per word asked about, the unit being the word itself.
+            "word" => {
+                let units: Vec<Value> = job["words"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|w| {
+                        json!({"key": w, "unit": w, "meaning": format!("meaning of {w}"), "other": [], "en": null})
+                    })
+                    .collect();
+                Ok(json!({"words": units}))
+            }
+            // The lesson's parts: the selection split in two when it has enough words, and the
+            // whole selection when it does not.
+            "lesson_parts" => {
+                if text.contains("NOPARTS") {
+                    return Err("timed out".into());
+                }
+                let words: Vec<&str> = text.split_whitespace().collect();
+                let parts: Vec<Value> = if words.len() >= 3 {
+                    let half = words.len().div_ceil(2);
+                    vec![
+                        json!({"text": words[..half].join(" "), "kind": "unit"}),
+                        json!({"text": words[half..].join(" "), "kind": "phrase"}),
+                    ]
+                } else {
+                    vec![json!({"text": text, "kind": "word"})]
+                };
+                Ok(json!({"parts": parts}))
+            }
+            // The lesson's sections: a meaning, and examples that use the selection. A selection
+            // naming a problem gets the answer with that problem, for the checks' tests.
+            "lesson_section" => {
+                let selection = job["selection"].as_str().unwrap_or("");
+                let mut blocks = vec![
+                    json!({"kind": "meaning", "text": "It means this here, in this sentence."}),
+                ];
+                if selection.contains("BADTABLE") {
+                    blocks.push(json!({"kind": "table", "lemma": "zzqq", "forms": [
+                        {"form": "zzqq", "marked": false},
+                        {"form": "zzqqx", "marked": false}
+                    ]}));
+                }
+                if selection.contains("NOEX") {
+                    blocks.push(json!({"kind": "examples", "items": [
+                        {"es": "La casa es grande hoy.", "en": "The house is big today."},
+                        {"es": "El coche es rojo siempre.", "en": "The car is red always."}
+                    ]}));
+                }
+                if !selection.contains("NOEX") {
+                    blocks.push(json!({"kind": "examples", "items": [
+                        {"es": format!("{selection} hoy."), "en": "It happens today."},
+                        {"es": format!("{selection} siempre."), "en": "It happens always."}
+                    ]}));
+                }
+                Ok(json!({"blocks": blocks}))
+            }
             _ => Ok(json!({"spanish": "Hola, gracias.", "words": []})),
         }
     }
@@ -790,6 +859,8 @@ struct World {
     /// The chat's five messages, oldest first: a reply with code, a reply that cannot be put
     /// into Spanish whole, a short reply, his English and his Spanish.
     ids: [i64; 5],
+    /// The moment the person's record was first saved: the messages above arrive after it.
+    t0: i64,
 }
 
 impl World {
@@ -819,6 +890,28 @@ impl World {
             .unwrap();
     }
 
+    /// One more message of the chat, with its own arrival moment.
+    fn msg(&self, role: &str, text: &str, at: i64) -> i64 {
+        self.db
+            .write(|tx| {
+                let n: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM messages WHERE chat_id = 'c1'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                tx.execute(
+                    "INSERT INTO messages (chat_id, source_key, role, text, timestamp)
+                     VALUES ('c1', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![format!("k-extra-{n}"), role, text, at],
+                )
+                .unwrap();
+                Ok::<i64, rusqlite::Error>(tx.last_insert_rowid())
+            })
+            .unwrap()
+    }
+
     fn count(&self, sql: &str) -> i64 {
         self.db
             .snapshot(|tx| tx.query_row(sql, [], |r| r.get::<_, i64>(0)))
@@ -840,6 +933,11 @@ impl World {
 }
 
 fn world() -> World {
+    world_with(false)
+}
+
+/// A world that prepares the marked words' in-sentence answers behind each finished translation.
+fn world_with(prepare: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = MigrationRegistry::new();
     helm_chats::register_migrations(&mut reg);
@@ -861,6 +959,7 @@ fn world() -> World {
         ("user", "Hello there"),
         ("user", "¿Yo quiro cafe por favor?"),
     ];
+    let t0 = helm_core::now_ms();
     let mut ids = [0i64; 5];
     db.write(|tx| {
         tx.execute(
@@ -871,16 +970,17 @@ fn world() -> World {
             "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES ('c1', 'p', 0, 0)",
             [],
         )?;
+        let on = settings::parse_strict(&json!({"enabled": true, "window": null})).unwrap();
+        settings::save(tx, &pid, &on)?;
+        // The messages arrive after the record above: the layer was on when they did.
         for (i, (role, text)) in texts.iter().enumerate() {
             tx.execute(
                 "INSERT INTO messages (chat_id, source_key, role, text, timestamp)
                  VALUES ('c1', ?1, ?2, ?3, ?4)",
-                rusqlite::params![format!("k{i}"), role, text, i as i64 + 1],
+                rusqlite::params![format!("k{i}"), role, text, helm_core::now_ms() + i as i64],
             )?;
             ids[i] = tx.last_insert_rowid();
         }
-        let on = settings::parse_strict(&json!({"enabled": true, "window": null})).unwrap();
-        settings::save(tx, &pid, &on)?;
         Ok::<_, rusqlite::Error>(())
     })
     .unwrap();
@@ -898,6 +998,7 @@ fn world() -> World {
             busy_every: Duration::from_millis(5),
             busy_max: Duration::from_millis(60),
             snapshot_ttl_ms: 0,
+            prepare,
         },
     );
     World {
@@ -908,7 +1009,40 @@ fn world() -> World {
         events,
         pid,
         ids,
+        t0,
     }
+}
+
+#[test]
+fn only_what_arrived_while_the_layer_was_on_is_translated_on_its_own() {
+    let w = world();
+    let opts = RenderOpts::default();
+    // A message from before the record was first saved: it stays in English, and no job is made.
+    // Its own text: a rendering is kept by text, so a repeat of a fixture message would find one.
+    let old = w.msg("assistant", "Something older", w.t0 - 60_000);
+    let first = w.render(old, opts);
+    assert_eq!(
+        first.state,
+        EsRenderState::Off,
+        "an old message is not put into Spanish on its own"
+    );
+    assert!(first.askable, "the reader can still ask for it");
+    assert!(w.wait());
+    assert!(w.script.calls().is_empty(), "it never enters the line");
+    // Asking for it by hand works on any message.
+    let forced = w.render(
+        old,
+        RenderOpts {
+            force: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(forced.state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert!(!w.script.calls().is_empty(), "the ask puts it into Spanish");
+    // A message that arrived while the layer was on is translated on its own.
+    assert_eq!(w.render(w.ids[2], opts).state, EsRenderState::Pending);
+    assert!(w.wait());
 }
 
 #[test]
@@ -1151,6 +1285,27 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     assert!(busy.reason.as_deref().is_some_and(|r| r.contains("busy")));
     assert_eq!(w.script.calls().len(), calls);
 
+    // A server that says a slot is free is believed, a local chat mid-turn or not; one that says
+    // none is keeps the message waiting.
+    *w.script.free.lock().unwrap() = Some(0);
+    let again_busy = w.render(short_reply, again);
+    assert_eq!(again_busy.state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(w.script.calls().len(), calls);
+    // A selection is being looked at, so it never waits.
+    let asked = w.r.span(&w.pid, "the dog", "en", None).unwrap();
+    assert!(w.wait());
+    assert_eq!(
+        w.r.span_get(&w.pid, asked.id).unwrap().state,
+        EsRenderState::Ready
+    );
+    let calls = w.script.calls().len();
+    *w.script.free.lock().unwrap() = Some(1);
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(w.script.calls().len(), calls + 1, "the free slot is taken");
+    *w.script.free.lock().unwrap() = None;
+
     // Once it is free, a new ask goes through.
     w.db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = 'loc'", []))
         .unwrap();
@@ -1162,6 +1317,33 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
         (EsRenderState::Ready, Some("Hola, gracias."))
     );
     assert_eq!(w.history(), history);
+}
+
+#[test]
+fn a_slot_is_free_when_one_is_idle_and_nothing_is_queued() {
+    let live = |slots: &[&str], queued: u64, waiting: u64| {
+        let slots: Vec<Value> = slots.iter().map(|s| json!({ "state": s })).collect();
+        json!({"live": {"parallel": 3, "slots": slots, "queued": queued, "waiting": waiting}})
+    };
+    for (name, metrics, want) in [
+        ("one idle", live(&["reading", "idle"], 0, 0), Some(1)),
+        (
+            "two idle",
+            live(&["idle", "reading", "idle"], 0, 0),
+            Some(2),
+        ),
+        ("all taken", live(&["reading", "generating"], 0, 0), Some(0)),
+        ("one queued", live(&["idle"], 1, 0), Some(0)),
+        ("one waiting its turn", live(&["idle"], 0, 1), Some(0)),
+        (
+            "no slots",
+            json!({"live": {"parallel": 0, "slots": []}}),
+            None,
+        ),
+        ("another server", json!({"status": "ok"}), None),
+    ] {
+        assert_eq!(super::translator::free_slots(&metrics), want, "{name}");
+    }
 }
 
 #[test]
@@ -1263,4 +1445,739 @@ fn selections_and_the_phone_ride_the_same_cache() {
         Some((false, None))
     );
     assert_eq!(w.history(), history);
+}
+
+#[test]
+fn a_finished_translation_prepares_its_marked_words_and_the_sentence_is_not_asked_twice() {
+    let w = world_with(true);
+    let id = w.msg("assistant", "The psychologist spoke.", w.t0 + 10);
+    let opts = RenderOpts::default();
+    assert_eq!(w.render(id, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let ready = w.render(id, opts);
+    assert_eq!(ready.state, EsRenderState::Ready);
+    let word = ready
+        .words
+        .iter()
+        .find(|x| x.key == "psicólogo")
+        .expect("a marked word below the known line");
+    // The preparation ran behind the translation, so the hover finds the answer already stored.
+    let asked = || {
+        w.script
+            .calls()
+            .iter()
+            .filter(|j| j["task"] == "word")
+            .count()
+    };
+    assert!(
+        asked() >= 1,
+        "the marked word's sentence was asked about once"
+    );
+    let got =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            std::slice::from_ref(&word.surface),
+            None,
+        )
+        .unwrap();
+    assert_eq!(got.state, EsRenderState::Ready);
+    assert_eq!(got.units.len(), 1);
+    assert_eq!(got.units[0].meaning, "meaning of psicólogo");
+    let again =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            std::slice::from_ref(&word.surface),
+            None,
+        )
+        .unwrap();
+    assert_eq!(again.state, EsRenderState::Ready);
+    assert_eq!(
+        asked(),
+        1,
+        "the stored answer means the sentence is never asked twice"
+    );
+    // A word the answer does not carry is asked about, and the stored entry stays.
+    let other =
+        w.r.word_meaning(&w.pid, "El psicólogo habló.", &["habló".to_owned()], None)
+            .unwrap();
+    assert_eq!(other.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let both =
+        w.r.word_meaning(
+            &w.pid,
+            "El psicólogo habló.",
+            &["psicólogo".to_owned(), "habló".to_owned()],
+            None,
+        )
+        .unwrap();
+    assert_eq!(both.state, EsRenderState::Ready);
+    assert_eq!(both.units.len(), 2, "the new entry joins the stored one");
+}
+
+#[test]
+fn sentences_are_cut_at_stops_that_end_a_sentence() {
+    let rows: [(&str, Vec<&str>); 6] = [
+        (
+            "Dos frases aquí. Otra después.",
+            vec!["Dos frases aquí.", "Otra después."],
+        ),
+        (
+            "El dr. García llegó. Luego comimos.",
+            vec!["El dr. García llegó.", "Luego comimos."],
+        ),
+        (
+            "Hay pan, agua, etc. Y más.",
+            vec!["Hay pan, agua, etc. Y más."],
+        ),
+        ("1. Uno. 2. Dos.", vec!["1. Uno.", "2. Dos."]),
+        (
+            "Ejecuta `cargo build. test` y listo.",
+            vec!["Ejecuta `cargo build. test` y listo."],
+        ),
+        (
+            "La casa y la casa son casas.",
+            vec!["La casa y la casa son casas."],
+        ),
+    ];
+    for (text, want) in rows {
+        let got = super::service::split_sentences(text);
+        assert_eq!(got, want, "{text}");
+    }
+    // A placeholder is not a sentence end, and the tail after a split keeps its own sentence.
+    assert_eq!(
+        super::service::split_sentences("Corre ⟦1⟧. Luego."),
+        vec!["Corre ⟦1⟧.", "Luego."]
+    );
+}
+
+// ---- The lesson ("Learn more") ----
+
+#[test]
+fn the_lesson_blocks_are_checked_before_they_are_shown() {
+    use super::types::EsLessonBlock;
+    // A good section: the meaning, a table whose forms are in the word list, and examples that
+    // use the selection.
+    let good = json!({"blocks": [
+        {"kind": "meaning", "text": "It slipped from you."},
+        {"kind": "table", "lemma": "casa", "forms": [
+            {"form": "casa", "marked": false},
+            {"form": "casas", "marked": true}
+        ]},
+        {"kind": "examples", "items": [
+            {"es": "Se me ha olvidado la llave.", "en": "I forgot the key."},
+            {"es": "Se me ha olvidado el coche.", "en": "I forgot the car."}
+        ]}
+    ]});
+    let check = super::lesson::parse_section(&good, "se me ha olvidado");
+    assert!(check.dropped.is_empty(), "{:?}", check.dropped);
+    assert_eq!(check.blocks.len(), 3);
+    assert!(check.blocks.iter().any(|b| b.drawn()), "the table draws");
+
+    // The meaning keeps the sentence's person; quoted words do not count, and an original with
+    // both persons says nothing.
+    for (meaning, english, kept) in [
+        ("You forgot the key.", "I forgot the key.", false),
+        ("I forgot the key, not \"you\".", "I forgot the key.", true),
+        ("I am to be told.", "You have to tell me.", true),
+        ("I have to tell.", "You have to tell us.", false),
+        ("That is not a word you say.", "I forgot the key.", true),
+    ] {
+        let one = json!({"blocks": [{"kind": "meaning", "text": meaning}]});
+        let mut check = super::lesson::parse_section(&one, "olvidar");
+        super::lesson::keep_person(&mut check, Some(english));
+        assert_eq!(check.blocks.len() == 1, kept, "{meaning} / {english}");
+        assert_eq!(check.dropped.is_empty(), kept, "{meaning} / {english}");
+    }
+
+    // A compare is kept where it shows something: another order, or a word with no partner. One
+    // that only goes word for word says nothing and is left out without complaint; one with
+    // Spanish from somewhere else is wrong.
+    let compare = |es: &[&str], en: &[(&str, &str)]| {
+        let en: Vec<Value> = en
+            .iter()
+            .map(|(en, of)| json!({"en": en, "of": of}))
+            .collect();
+        json!({"blocks": [{"kind": "compare", "es": es, "en": en}]})
+    };
+    for (name, es, en, sentence, left, told) in [
+        (
+            "another order",
+            ["casas", "grandes"],
+            vec![("big", "grandes"), ("houses", "casas")],
+            "Casas grandes.",
+            1,
+            0,
+        ),
+        (
+            "a word with no partner",
+            ["darme", "cuenta"],
+            vec![("realize", "darme"), ("it", "")],
+            "Darme cuenta.",
+            1,
+            0,
+        ),
+        (
+            "word for word",
+            ["casas", "rojas"],
+            vec![("houses", "casas"), ("red", "rojas")],
+            "Casas rojas.",
+            0,
+            0,
+        ),
+        (
+            "not the sentence's",
+            ["la", "mesa"],
+            vec![("table", "mesa"), ("the", "la")],
+            "Casas grandes.",
+            0,
+            1,
+        ),
+    ] {
+        let mut check = super::lesson::parse_section(&compare(&es, &en), "olvidar");
+        super::lesson::keep_to_text(&mut check, sentence, None);
+        assert_eq!(check.blocks.len(), left, "{name}");
+        assert_eq!(check.dropped.len(), told, "{name}");
+    }
+
+    // Several sentences are a part each and a short clause is its own, without asking; a longer
+    // single sentence is split by the model.
+    for (selection, parts) in [
+        ("cuando llegue", 1),
+        ("Me gustan los perros.", 1),
+        ("por el parque para comprar pan", 0),
+        ("Ven. Ya está lista la comida de hoy.", 2),
+    ] {
+        let got = super::lesson::own_parts(selection).map_or(0, |p| p.len());
+        assert_eq!(got, parts, "{selection}");
+    }
+
+    // A bad section: a block nobody wrote, a table form outside the word list, and examples that
+    // never use the selection. All of them are dropped, each with its reason.
+    let bad = json!({"blocks": [
+        {"kind": "nonsense", "text": "x"},
+        {"kind": "table", "lemma": "zzqq", "forms": [
+            {"form": "zzqq", "marked": false},
+            {"form": "zzqqx", "marked": false}
+        ]},
+        {"kind": "examples", "items": [
+            {"es": "La casa es grande.", "en": "The house is big."},
+            {"es": "El coche es rojo.", "en": "The car is red."}
+        ]}
+    ]});
+    let check = super::lesson::parse_section(&bad, "se me ha olvidado");
+    assert!(check.blocks.is_empty());
+    assert_eq!(check.dropped.len(), 3);
+
+    // Half: the meaning stays, the bad table goes, and the reason names the word list.
+    let half = json!({"blocks": [
+        {"kind": "meaning", "text": "It slipped from you."},
+        {"kind": "table", "lemma": "zzqq", "forms": [
+            {"form": "zzqq", "marked": false},
+            {"form": "zzqqx", "marked": false}
+        ]}
+    ]});
+    let check = super::lesson::parse_section(&half, "olvidar");
+    assert_eq!(check.blocks.len(), 1);
+    assert!(matches!(&check.blocks[0], EsLessonBlock::Meaning { .. }));
+    assert_eq!(check.dropped.len(), 1);
+    assert!(
+        check.dropped[0].contains("word list"),
+        "{}",
+        check.dropped[0]
+    );
+
+    // The meaning goes first, always.
+    let order = json!({"blocks": [
+        {"kind": "examples", "items": [
+            {"es": "olvidar hoy.", "en": "to forget today."},
+            {"es": "olvidar siempre.", "en": "to forget always."}
+        ]},
+        {"kind": "meaning", "text": "It slipped from you."}
+    ]});
+    let check = super::lesson::parse_section(&order, "olvidar");
+    assert!(matches!(&check.blocks[0], EsLessonBlock::Meaning { .. }));
+
+    // The marked form is the one the part says, not the one the model picked.
+    let table = json!({"blocks": [{"kind": "table", "lemma": "casa", "forms": [
+        {"form": "casa", "marked": true},
+        {"form": "casas"}
+    ]}]});
+    let check = super::lesson::parse_section(&table, "casas grandes");
+    assert!(
+        matches!(&check.blocks[0], EsLessonBlock::Table { forms, .. }
+            if forms.iter().map(|f| f.marked).eq([false, true])),
+        "{:?}",
+        check.blocks
+    );
+
+    // A warning that rules out a correct way of saying "forget" goes; other warnings stay.
+    for (text, kept) in [
+        ("“Yo me he olvidado la llave” does not work.", false),
+        ("Never say “yo gusto los perros”.", true),
+        ("With several keys it is “se me han olvidado”.", true),
+    ] {
+        let one = json!({"blocks": [{"kind": "watch_out", "text": text}]});
+        let check = super::lesson::parse_section(&one, "olvidar");
+        assert_eq!(check.blocks.len() == 1, kept, "{text}");
+    }
+
+    // A Spanish word that slips into an English sentence is wrong; a quoted one is not.
+    for (meaning, kept) in [
+        (
+            "The me stays: sin it the phrase means something else.",
+            false,
+        ),
+        ("Here “sin” means without.", true),
+    ] {
+        let one = json!({"blocks": [{"kind": "meaning", "text": meaning}]});
+        let check = super::lesson::parse_section(&one, "olvidar");
+        assert_eq!(check.blocks.len() == 1, kept, "{meaning}");
+    }
+
+    // Too long is never a reason to ask again: it is cut down, the drawings and the spare
+    // examples first, never the meaning, the watch-out or the last example.
+    let long = json!({"blocks": [
+        {"kind": "meaning", "text": "palabra ".repeat(60)},
+        {"kind": "pieces", "parts": [
+            {"es": "a b c d e", "en": "f g h i"},
+            {"es": "j k l m n", "en": "o p q r"}
+        ]},
+        {"kind": "scene", "icons": ["🏠"]},
+        {"kind": "watch_out", "text": "palabra ".repeat(60)},
+        {"kind": "examples", "items": [
+            {"es": "olvidar uno.", "en": "one."},
+            {"es": "olvidar dos.", "en": "two."},
+            {"es": "olvidar tres.", "en": "three."}
+        ]}
+    ]});
+    let check = super::lesson::parse_section(&long, "olvidar");
+    assert!(check.dropped.is_empty(), "{:?}", check.dropped);
+    assert!(!check.needs_another());
+    let trimmed = super::lesson::trim_too_long(check.blocks, 110);
+    assert!(
+        matches!(
+            trimmed.as_slice(),
+            [
+                EsLessonBlock::Meaning { .. },
+                EsLessonBlock::WatchOut { .. },
+                EsLessonBlock::Examples { items },
+            ] if items.len() == 1
+        ),
+        "{trimmed:?}"
+    );
+
+    // A picture outside the bundled set is dropped.
+    let scene = json!({"blocks": [{"kind": "scene", "icons": ["🏠", "🐉"]}]});
+    assert!(super::lesson::parse_section(&scene, "casa")
+        .blocks
+        .is_empty());
+    let scene_ok = json!({"blocks": [{"kind": "scene", "icons": ["🏠", "🚗"]}]});
+    assert_eq!(
+        super::lesson::parse_section(&scene_ok, "casa").blocks.len(),
+        1
+    );
+
+    // A compare with nothing matched does not compare; an answer with no blocks is no answer.
+    let compare = json!({"blocks": [{"kind": "compare", "es": ["a", "b"], "en": [
+        {"en": "a", "of": ""}
+    ]}]});
+    assert!(super::lesson::parse_section(&compare, "casa")
+        .blocks
+        .is_empty());
+    let none = json!({"blocks": []});
+    let check = super::lesson::parse_section(&none, "casa");
+    assert!(check.blocks.is_empty());
+    assert_eq!(
+        check.dropped.len(),
+        0,
+        "an empty list is not a dropped block"
+    );
+}
+
+#[test]
+fn the_examples_must_use_the_phrase_or_a_form_of_it() {
+    use super::types::EsLessonBlock;
+    // The phrase as written, and inflected forms of it.
+    let ex = |es: &str| {
+        json!({"blocks": [{"kind": "examples", "items": [
+            {"es": es, "en": "x"},
+            {"es": format!("{es} hoy."), "en": "y"}
+        ]}]})
+    };
+    let carried = [
+        "Se me ha olvidado la llave.",
+        "Olvidé la llave.",
+        "Se te había olvidado.",
+    ];
+    for e in carried {
+        let check = super::lesson::parse_section(&ex(e), "se me ha olvidado");
+        assert!(check.blocks.len() == 1, "{e}: {:?}", check.dropped);
+    }
+    // A sentence that never uses the phrase goes.
+    let check = super::lesson::parse_section(&ex("La casa es grande."), "se me ha olvidado");
+    assert!(check.blocks.is_empty(), "{:?}", check.dropped);
+    // With none that passes, the one nearest the part is taken rather than showing none.
+    let near = super::lesson::nearest_example(&ex("Voy a comprar leche."), "para comprar pan");
+    assert!(near.is_some());
+    assert!(super::lesson::nearest_example(&ex("La casa."), "para comprar pan").is_none());
+    // A single word: its dictionary form carries it, in any of its forms.
+    let one = json!({"blocks": [{"kind": "examples", "items": [
+        {"es": "Las casas son grandes.", "en": "x"},
+        {"es": "La casa es grande.", "en": "y"}
+    ]}]});
+    assert_eq!(super::lesson::parse_section(&one, "casa").blocks.len(), 1);
+    // The placeholder marks the model sometimes echoes are not drawn.
+    let marked = json!({"blocks": [
+        {"kind": "meaning", "text": "⟦It⟧ slipped from you."}
+    ]});
+    let check = super::lesson::parse_section(&marked, "olvidar");
+    assert!(
+        matches!(&check.blocks[0], EsLessonBlock::Meaning { text } if text == "It slipped from you.")
+    );
+}
+
+#[test]
+fn the_parts_are_the_selection_split_into_what_is_worth_explaining() {
+    use super::types::{EsLessonPart, EsLessonPartKind};
+    // A single word is its own part, whatever the model answered.
+    let one = json!({"parts": [
+        {"text": "olvi", "kind": "word"},
+        {"text": "dado", "kind": "word"}
+    ]});
+    assert_eq!(
+        super::lesson::parse_parts(&one, "olvidado").unwrap(),
+        vec![EsLessonPart {
+            text: "olvidado".into(),
+            kind: EsLessonPartKind::Word
+        }]
+    );
+    // Several sentences: the parts in order, a repeat dropped, one that is not in the selection
+    // dropped, and a kind nobody wrote becoming a phrase.
+    let many = json!({"parts": [
+        {"text": "me gustan", "kind": "verb"},
+        {"text": "ME GUSTAN", "kind": "unit"},
+        {"text": "los perros", "kind": "phrase"},
+        {"text": "no está aquí", "kind": "phrase"}
+    ]});
+    let got = super::lesson::parse_parts(&many, "me gustan los perros").unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].text, "me gustan");
+    assert!(matches!(got[0].kind, EsLessonPartKind::Phrase));
+    assert_eq!(got[1].text, "los perros");
+    // At most six parts: the rest is not explained.
+    let sel = "uno dos tres cuatro cinco seis siete ocho";
+    let eight: Vec<Value> = [
+        "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho",
+    ]
+    .iter()
+    .map(|w| json!({"text": w, "kind": "word"}))
+    .collect();
+    let capped = json!({"parts": eight});
+    assert_eq!(
+        super::lesson::parse_parts(&capped, sel).unwrap().len(),
+        super::lesson::MAX_PARTS
+    );
+    // A joining word is not a part of its own.
+    let joined = json!({"parts": [
+        {"text": "me gustan", "kind": "unit"},
+        {"text": "pero", "kind": "word"}
+    ]});
+    let got = super::lesson::parse_parts(&joined, "me gustan pero no").unwrap();
+    assert_eq!(got.len(), 1);
+    // Nothing left is no answer. (A single word is its own part whatever the model answered,
+    // so these are several words.)
+    assert!(super::lesson::parse_parts(&json!({"parts": []}), "me gustan").is_none());
+    assert!(super::lesson::parse_parts(&json!({"nope": 1}), "me gustan").is_none());
+}
+
+#[test]
+fn the_grammar_guide_is_picked_by_simple_matching() {
+    assert_eq!(super::lesson::guide_version(), "3");
+    let topics = super::lesson::guide_topics("se me ha olvidado", None);
+    assert!(topics.contains(&"se"), "{topics:?}");
+    assert!(super::lesson::guide_entries(&topics).contains("## se"));
+    let gustar = super::lesson::guide_topics("me gustan los perros", None);
+    assert!(gustar.contains(&"gustar-type verbs"), "{gustar:?}");
+    // An ending matches the past tenses, accents and all: "olvidó".
+    assert!(super::lesson::guide_topics("se me olvidó la llave", None).contains(&"past tenses"));
+    // At most three topics, however much matches.
+    assert!(
+        super::lesson::guide_topics(
+            "se me ha olvidado la llave porque no la encuentro por nada",
+            None
+        )
+        .len()
+            <= 3
+    );
+    // The extra guidance is the file beside the built-in one, with its version.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(super::lesson::extra_guidance(dir.path()).is_none());
+    std::fs::write(
+        dir.path().join(super::lesson::GUIDANCE_FILE),
+        "version: 3\n\nSay the things first.\n",
+    )
+    .unwrap();
+    let (text, version) = super::lesson::extra_guidance(dir.path()).unwrap();
+    assert_eq!(version, "3");
+    assert!(text.contains("Say the things first."));
+    assert_eq!(
+        super::lesson::guide_version_with(Some("3")),
+        format!("{}+3", super::lesson::guide_version())
+    );
+}
+
+#[test]
+fn a_lesson_is_made_stored_and_asked_for_again() {
+    let w = world();
+    let ask = |again: bool| {
+        w.r.lesson(
+            &w.pid,
+            "Se me ha olvidado la llave.",
+            Some("Se me ha olvidado la llave."),
+            Some("I forgot the key."),
+            again,
+        )
+        .unwrap()
+    };
+    // A lesson is pending at once and made behind the scenes: the chips, then a section per part.
+    let first = ask(false);
+    assert_eq!(first.state, EsRenderState::Pending);
+    assert!(first.sections.is_empty());
+    assert!(w.wait());
+    let after = ask(false);
+    assert_eq!(after.state, EsRenderState::Ready, "{:?}", after.reason);
+    assert_eq!(after.parts.len(), 2, "the selection split in two");
+    assert_eq!(after.parts_total, 2);
+    assert_eq!(after.sections.len(), 2, "one section per part");
+    assert!(after.sections.iter().all(|s| !s.blocks.is_empty()));
+    assert!(after.model.is_some());
+    assert!(after.guide_version.is_some());
+    // The events say it moved: the chips, a section, and done.
+    let evs = w.events_of("lesson");
+    assert!(evs.iter().any(|e| e["stage"] == "chips"), "{evs:?}");
+    assert!(evs.iter().any(|e| e["stage"] == "section"));
+    assert!(evs.iter().any(|e| e["stage"] == "done"));
+    // Opening it again is instant: no new call to the model.
+    let calls = w.script.calls().len();
+    assert_eq!(ask(false).state, EsRenderState::Ready);
+    assert_eq!(w.script.calls().len(), calls);
+    // "Make it again" leaves the stored lesson behind and makes it anew, two sections at a time
+    // where the server has room, still in the order of the parts.
+    *w.script.free.lock().unwrap() = Some(3);
+    let made = ask(true);
+    assert_eq!(made.state, EsRenderState::Pending);
+    assert!(made.sections.is_empty());
+    assert!(w.wait());
+    let done = ask(false);
+    assert_eq!(done.state, EsRenderState::Ready);
+    assert_eq!(done.sections.len(), 2);
+    assert!(done
+        .sections
+        .iter()
+        .zip(&done.parts)
+        .all(|(s, p)| s.heading == p.text));
+    assert!(w.script.calls().len() > calls);
+    // A single word is its own lesson: one part, no chips.
+    let one = w.r.lesson(&w.pid, "olvidado", None, None, false).unwrap();
+    assert_eq!(one.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let one = w.r.lesson(&w.pid, "olvidado", None, None, false).unwrap();
+    assert_eq!(one.state, EsRenderState::Ready);
+    assert_eq!(one.parts.len(), 1);
+    assert_eq!(one.sections.len(), 1);
+}
+
+#[test]
+fn a_bad_block_is_dropped_and_a_missing_one_is_asked_for_again() {
+    let w = world();
+    // The table's word is not in the word list: it is left out, and one bad block asks nothing.
+    let first =
+        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false)
+            .unwrap();
+    assert_eq!(first.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let after =
+        w.r.lesson(&w.pid, "BADTABLE favor", None, None, false)
+            .unwrap();
+    assert_eq!(after.state, EsRenderState::Ready, "{:?}", after.reason);
+    let section = &after.sections[0];
+    assert!(
+        section
+            .blocks
+            .iter()
+            .all(|b| !matches!(b, super::types::EsLessonBlock::Table { .. })),
+        "the bad table is not shown"
+    );
+    let sections = |w: &World| {
+        let calls = w.script.calls();
+        calls
+            .into_iter()
+            .filter(|c| c["task"] == "lesson_section")
+            .collect::<Vec<Value>>()
+    };
+    assert_eq!(sections(&w).len(), 1);
+
+    // Parts that never come leave the selection as one part, not a failed lesson.
+    let sel = "NOPARTS por favor y gracias";
+    w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    assert!(w.wait());
+    let whole = w.r.lesson(&w.pid, sel, None, None, false).unwrap();
+    assert_eq!(whole.state, EsRenderState::Ready, "{:?}", whole.reason);
+    assert_eq!(whole.parts.len(), 1);
+    assert_eq!(sections(&w).len(), 2);
+
+    // Examples that never use the phrase: asked once more with the reasons, then the block goes
+    // and the meaning stays.
+    let noex = w.r.lesson(&w.pid, "NOEX favor", None, None, false).unwrap();
+    assert_eq!(noex.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let noex = w.r.lesson(&w.pid, "NOEX favor", None, None, false).unwrap();
+    assert_eq!(noex.state, EsRenderState::Ready, "{:?}", noex.reason);
+    assert!(noex.sections[0]
+        .blocks
+        .iter()
+        .all(|b| !matches!(b, super::types::EsLessonBlock::Examples { .. })));
+    assert!(noex.sections[0]
+        .blocks
+        .iter()
+        .any(|b| matches!(b, super::types::EsLessonBlock::Meaning { .. })));
+    let asked = sections(&w);
+    assert_eq!(asked.len(), 4, "one try, and one retry");
+    assert!(asked[2].get("feedback").is_none());
+    assert!(asked[3].get("feedback").is_some());
+}
+
+#[test]
+fn the_votes_are_stored_with_everything_an_agent_reads() {
+    let w = world();
+    let lesson =
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+            .unwrap();
+    assert_eq!(lesson.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let lesson =
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+            .unwrap();
+    assert_eq!(lesson.state, EsRenderState::Ready);
+    let id = lesson.id;
+
+    // A vote on the first section, then changed to a down with reasons and their own words.
+    w.r.vote(&w.pid, id, 0, true, &[], None).unwrap();
+    let votes =
+        w.db.snapshot(|tx| super::schema::lesson_votes(tx, id))
+            .unwrap();
+    assert_eq!(votes, vec![(0, true)]);
+    w.r.vote(
+        &w.pid,
+        id,
+        0,
+        false,
+        &["wrong".to_owned(), "too_long".to_owned()],
+        Some("the table was wrong"),
+    )
+    .unwrap();
+    let rows =
+        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10, true))
+            .unwrap();
+    assert_eq!(rows.len(), 1, "a changed vote is one row");
+    let v = &rows[0];
+    assert!(!v.up);
+    assert_eq!(v.reasons, vec!["wrong", "too_long"]);
+    assert_eq!(v.note.as_deref(), Some("the table was wrong"));
+    assert_eq!(v.selection, "me gustan los perros");
+    assert!(v.sentence.is_none());
+    assert!(!v.section.blocks.is_empty(), "the whole section is stored");
+    assert!(v.model.is_some());
+    assert!(v.guide_version.is_some());
+    assert!(!v.handled);
+    // The section as plain text, for the review to read.
+    let text = super::lesson::section_text(&v.section.heading, &v.section.blocks);
+    assert!(text.contains(&v.section.heading));
+    // Marked handled, and only the ones named.
+    let n =
+        w.db.write(|tx| super::schema::votes_mark_handled(tx, &w.pid, &[v.id]))
+            .unwrap();
+    assert_eq!(n, 1);
+    let rows =
+        w.db.snapshot(|tx| super::schema::votes_since(tx, &w.pid, 0, 10, true))
+            .unwrap();
+    assert!(rows[0].handled);
+    // The review's own tool leaves the handled ones out, unless asked for them.
+    let mut services = helm_ipc::Services::new();
+    services.insert(w.db.clone());
+    let ctx = helm_hosttools::ToolCtx {
+        caller_chat_id: "c1".into(),
+        is_child: false,
+        tool_call_id: None,
+        origin: helm_hosttools::CallOrigin::Agent,
+        services: Arc::new(services),
+        events: Arc::new(RecordingSink::default()),
+        ops: None,
+    };
+    let mut tools = helm_hosttools::HostToolRegistry::new();
+    crate::tools::register_host_tools(&mut tools);
+    let helm_hosttools::ToolHandler::Blocking(read) =
+        tools.get("app_spanish_votes").unwrap().handler.clone()
+    else {
+        panic!("blocking tool")
+    };
+    assert_eq!(read(&ctx, json!({})).unwrap()["count"], 0);
+    assert_eq!(
+        read(&ctx, json!({"includeHandled": true})).unwrap()["count"],
+        1
+    );
+    // Changing a handled vote makes it new again.
+    w.r.vote(&w.pid, id, 0, false, &["wrong".to_owned()], None)
+        .unwrap();
+    let again = read(&ctx, json!({})).unwrap();
+    assert_eq!(again["count"], 1);
+    assert_eq!(again["votes"][0]["handled"], false);
+    // The votes are those of the chat's own person, whoever the sidebar shows.
+    w.db.write(|tx| {
+        let other = helm_profiles::store::create(tx, "Other", None, None, 0).unwrap();
+        helm_profiles::store::set_active(tx, Some(&other.id)).unwrap();
+        tx.execute("UPDATE chats SET profile_id = ?1 WHERE id = 'c1'", [&w.pid])
+    })
+    .unwrap();
+    assert_eq!(read(&ctx, json!({})).unwrap()["count"], 1);
+    // A reason nobody wrote, a missing section and a missing lesson are refused.
+    assert!(w
+        .r
+        .vote(&w.pid, id, 0, false, &["nope".to_owned()], None)
+        .is_err());
+    assert!(w.r.vote(&w.pid, id, 9, true, &[], None).is_err());
+    assert!(w.r.vote(&w.pid, id + 999, 0, true, &[], None).is_err());
+    // The answer carries the vote, so the dialog draws it.
+    let answer =
+        w.r.lesson(&w.pid, "me gustan los perros", None, None, false)
+            .unwrap();
+    assert_eq!(
+        answer.votes,
+        vec![super::types::EsLessonVote {
+            section: 0,
+            up: false
+        }]
+    );
+}
+
+#[test]
+fn the_lesson_model_is_a_setting_of_its_own() {
+    let w = world();
+    // The record takes it, and the bad ones are refused.
+    assert!(settings::parse_strict(&json!({"lessonModel": "https://elsewhere.example"})).is_err());
+    assert!(settings::parse_strict(&json!({"lessonModel": 3})).is_err());
+    let s = settings::parse_strict(&json!({"lessonModel": "local/s/m"})).unwrap();
+    assert_eq!(s.lesson_model.as_deref(), Some("local/s/m"));
+    w.set(json!({"enabled": true, "window": null, "lessonModel": "local/s/m"}));
+    let loaded =
+        w.db.snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &w.pid)))
+            .unwrap();
+    assert_eq!(loaded.lesson_model.as_deref(), Some("local/s/m"));
+    // The default is automatic: the same pick as the renderings.
+    assert!(settings::parse_strict(&json!({}))
+        .unwrap()
+        .lesson_model
+        .is_none());
 }

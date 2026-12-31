@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { checkPrompt, renderPrompt, spanPrompt } from "../src/prompt.ts";
-import { parseCheck, parseRender, parseSpan, translate, type TranslateJob } from "../src/translate.ts";
+import { checkPrompt, lessonPartsPrompt, lessonSectionPrompt, renderPrompt, SCENE_ICONS, spanPrompt, wordPrompt } from "../src/prompt.ts";
+import { answerWord, disagrees, parseCheck, parseLessonParts, parseLessonSection, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
 
 /** A stand-in claude: answers each run with the next entry of a script (the last one repeats). */
 function fakeClaude(answers: string[]): { command: string; commandArgs: string[]; runs: () => number } {
@@ -163,4 +163,216 @@ test("a job with no local model server is refused, and nothing is started", asyn
     assert.ok("error" in r, JSON.stringify(over));
   }
   assert.equal(f.runs(), 0);
+});
+
+test("the word answer keeps the entries asked about, with a unit that carries the word", () => {
+  const good = JSON.stringify({
+    words: [
+      { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." },
+      { key: "viento", unit: "hace viento", meaning: "it is windy", other: [], en: "It ⟦is windy⟧ in autumn." },
+    ],
+  });
+  const got = parseWord(good, ["olvidado", "viento"]);
+  assert.equal(got?.words.length, 2);
+  assert.deepEqual(got?.words[0], { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." });
+  // A word it did not answer simply has no line; an answer left with nothing is no answer.
+  assert.equal(parseWord(good, ["llave"]), null);
+  const wrong = JSON.stringify({ words: [{ key: "viento", unit: "hace", meaning: "it makes", other: [], en: null }] });
+  assert.equal(parseWord(wrong, ["viento"]), null, "a unit that does not carry the word is no answer");
+  // Chatter around the JSON, a repeated word, an unasked word and a meaning equal to another.
+  const messy = `<think>hmm</think>\n` + JSON.stringify({
+    words: [
+      { key: "Olvidado", unit: "se me ha olvidado", meaning: "I forgot", other: ["I forgot", "it slipped"], en: "" },
+      { key: "casa", unit: "casa", meaning: "house", other: [], en: "the ⟦house⟧" },
+    ],
+  });
+  const kept = parseWord(messy, ["olvidado"]);
+  assert.deepEqual(kept?.words.map((w) => w.key), ["olvidado"], "the key is the word as it was asked");
+  assert.deepEqual(kept?.words[0].other, ["it slipped"], "the repeated meaning goes, and so does a word not asked about");
+  assert.equal(kept?.words[0].en, null, "an empty English is no English");
+  // Bad JSON and nothing useful are no answers.
+  assert.equal(parseWord("{words:", ["casa"]), null);
+  assert.equal(parseWord("I think it means house", ["casa"]), null);
+  assert.equal(parseWord('{"words": "not a list"}', ["casa"]), null);
+  // The unit check reads the words, not the letters: "casa" is not carried by "casas".
+  assert.equal(unitCarries("las casas blancas", "casa"), false);
+  assert.equal(unitCarries("HACE … viento", "viento"), true);
+});
+
+test("a phrase keeps two other wordings at most, a single word none, and no note in brackets", () => {
+  const answer = (unit: string, meaning: string, other: string[]) => JSON.stringify({ words: [{ key: unit, unit, meaning, other, en: null }] });
+  const rows: { unit: string; meaning: string; other: string[]; want: [string, string[]] }[] = [
+    { unit: "se me ha olvidado", meaning: "I forgot (it slipped my mind)", other: [], want: ["I forgot", []] },
+    { unit: "se me ha olvidado", meaning: "it slipped my mind", other: ["slipped my mind", "I forgot", "it got away from me", "it escaped me"], want: ["it slipped my mind", ["I forgot", "it got away from me"]] },
+    { unit: "hace viento", meaning: "it is windy", other: ["it's windy", "windy", "there is wind"], want: ["it is windy", ["there is wind"]] },
+    { unit: "acabo de terminar", meaning: "have just finished", other: ["have only just finished", "just finished up"], want: ["have just finished", ["just finished up"]] },
+    { unit: "no hace falta", meaning: "there is no need; you don't have to", other: [], want: ["there is no need", ["you don't have to"]] },
+    { unit: "lista", meaning: "clever", other: ["tall", "a shopping list"], want: ["clever", []] },
+  ];
+  for (const r of rows) {
+    const got = parseWord(answer(r.unit, r.meaning, r.other), [r.unit])?.words[0];
+    assert.deepEqual([got?.meaning, got?.other], r.want, r.unit);
+  }
+  assert.equal(unitCarries("se me ha olvidado", "me ha"), true, "a selection of several words is carried word by word");
+});
+
+test("unit, meaning and marked English must cover the same thing", () => {
+  const rows: [string, string, string | null, string, boolean][] = [
+    ["hace falta que", "it is necessary that", "You ⟦don't need to⟧ change it.", "No hace falta que lo cambies.", true],
+    ["no hace falta", "there is no need", "You ⟦don't need to⟧ change it.", "No hace falta que lo cambies.", false],
+    ["hace falta que", "you need to", null, "No hace falta que lo cambies.", true],
+    ["aún no lo he publicado", "have not … yet", "I ⟦have not published it yet⟧.", "Aún no lo he publicado.", true],
+    ["aún", "yet", "I have not published it ⟦yet⟧.", "Aún no lo he publicado.", false],
+    ["hace", "it makes", "It ⟦is windy⟧.", "Hace viento.", true],
+    ["llevo … esperando", "I have been", "⟦I have been⟧ waiting.", "Llevo dos horas esperando.", true],
+    ["llevo … esperando", "I have been waiting", "⟦I have been waiting⟧.", "Llevo dos horas esperando.", false],
+    ["he publicado", "have not published", "I ⟦have not published⟧ it yet.", "Aún no lo he publicado.", true],
+    ["no lo he publicado", "I have not published it", "⟦I have not published it⟧ yet.", "Aún no lo he publicado.", false],
+    ["se me ha olvidado", "I forgot", "⟦I've already forgotten⟧ how.", "Se me ha olvidado cómo.", false],
+    ["vuelve a intentarlo", "try it again", "⟦Try⟧ again later.", "Vuelve a intentarlo.", true],
+    ["se hacía", "how it was done", null, "Cómo se hacía.", true],
+    ["cómo se hacía", "how it was done", null, "Cómo se hacía.", false],
+    ["me falta probar", "I still need to", null, "Me falta probar la pantalla.", true],
+  ];
+  for (const [unit, meaning, en, sentence, want] of rows) assert.equal(disagrees(unit, meaning, en, sentence), want, `${unit} = ${meaning}`);
+  const made = JSON.stringify({ words: [{ key: "viento", unit: "hace un viento", meaning: "it is windy", other: [], en: null }] });
+  assert.equal(parseWord(made, ["viento"], "Hace viento."), null, "a unit with words the sentence has not is no answer");
+  const gap = JSON.stringify({ words: [{ key: "subido", unit: "He … subido", meaning: "I pushed", other: ["the changes went up to it", "I put them up"], en: "⟦I pushed⟧ the changes to it." }] });
+  const read = parseWord(gap, ["subido"], "He subido los cambios.")?.words[0];
+  assert.equal(read?.unit, "He subido", "neighbours have no gap between them");
+  const not = JSON.stringify({ words: [{ key: "dado", unit: "me ha dado", meaning: "I have not had", other: [], en: null }] });
+  assert.equal(parseWord(not, ["dado"], "No me ha dado tiempo.")?.words[0]?.unit, "no me ha dado");
+  assert.deepEqual(read?.other, ["I put them up"], "one that brings in the rest of the sentence says too much");
+});
+
+test("an answer whose parts disagree is asked once more; still unsure, its English loses the mark", async () => {
+  const say = (unit: string, meaning: string) => JSON.stringify({ words: [{ key: "falta", unit, meaning, other: [], en: "You ⟦don't need to⟧ change it." }] });
+  const run = async (answers: string[]) => {
+    const prompts: string[] = [];
+    const got = await answerWord({ text: "No hace falta que lo cambies.", words: ["falta"] }, async (p) => {
+      prompts.push(p);
+      const a = answers[prompts.length - 1];
+      if (a === undefined) throw new Error("timed out");
+      return a;
+    });
+    assert.ok("words" in got);
+    return { prompts, word: got.words[0] };
+  };
+  const good = await run([say("hace falta que", "it is necessary"), say("no hace falta", "you don't need to")]);
+  assert.match(good.prompts[1] ?? "", /did not cover the same words for: falta/);
+  assert.deepEqual([good.word?.unit, good.word?.en], ["no hace falta", "You ⟦don't need to⟧ change it."]);
+  for (const answers of [[say("hace falta que", "it is necessary"), say("hace falta que", "it is necessary")], [say("hace falta que", "it is necessary")]]) {
+    const still = await run(answers);
+    assert.equal(still.word?.en, "You don't need to change it.");
+  }
+});
+
+test("the word prompt says the unit must carry the word and gives examples", () => {
+  const p = wordPrompt("Hace viento en otoño.", "It is windy in autumn.", ["viento"], false);
+  assert.match(p, /must contain the word asked about/);
+  assert.match(p, /hace … calor/);
+  assert.match(p, /<sentence>\nHace viento en otoño\.\n<\/sentence>/);
+  assert.match(p, /<english_original>\nIt is windy in autumn\.\n<\/english_original>/);
+  assert.match(wordPrompt("x.", null, ["x"], true), /only the JSON/);
+  assert.equal(wordPrompt("x.", null, ["x"], false).includes("<english_original>"), false);
+});
+
+test("the lesson parts and section answers are read leniently", () => {
+  const parts = parseLessonParts(
+    JSON.stringify({
+      parts: [
+        { text: "se me ha olvidado", kind: "unit" },
+        { text: "Se me ha olvidado", kind: "word" },
+        { text: "  ", kind: "word" },
+        { text: "la llave", kind: "nonsense" },
+      ],
+    }),
+  );
+  assert.deepEqual(parts, {
+    parts: [
+      { text: "se me ha olvidado", kind: "unit" },
+      { text: "la llave", kind: "phrase" },
+    ],
+  });
+  assert.equal(parseLessonParts('{"parts": "no"}'), null);
+  assert.equal(parseLessonParts("nothing here"), null);
+  // Chatter around the JSON is dropped; an answer with no blocks is no answer.
+  assert.deepEqual(parseLessonSection('chatter {"en":"hi","blocks":[{"kind":"meaning","text":"x"}]} trailing'), {
+    en: "hi",
+    blocks: [{ kind: "meaning", text: "x" }],
+  });
+  assert.equal(parseLessonSection('{"blocks":[]}'), null);
+  assert.equal(parseLessonSection("no json"), null);
+});
+
+test("a lesson job runs through the lesson tasks", async () => {
+  const parts = fakeClaude(['{"parts":[{"text":"se me ha olvidado","kind":"unit"}]}']);
+  const r = await translate(
+    job({
+      task: "lesson_parts",
+      text: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      english: "I forgot the key.",
+      command: parts.command,
+      commandArgs: parts.commandArgs,
+    }),
+  );
+  assert.deepEqual(r, { parts: [{ text: "se me ha olvidado", kind: "unit" }] });
+  assert.equal(parts.runs(), 1);
+
+  const sec = fakeClaude(['{"blocks":[{"kind":"meaning","text":"It slipped your mind."}]}']);
+  const s = await translate(
+    job({
+      task: "lesson_section",
+      text: "se me ha olvidado",
+      selection: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      dictionary: "olvidar — olvidar, verb: to forget",
+      grammar: "## se\n- one unit with the verb.",
+      band: "A1",
+      dialectRules: "Spain Spanish",
+      maxWords: 85,
+      command: sec.command,
+      commandArgs: sec.commandArgs,
+    }),
+  );
+  assert.deepEqual(s, { blocks: [{ kind: "meaning", text: "It slipped your mind." }] });
+  assert.equal(sec.runs(), 1);
+});
+
+test("the lesson prompts carry the blocks, the pictures and the retry reasons", () => {
+  const p = lessonPartsPrompt("Se me ha olvidado la llave.", "Se me ha olvidado la llave.", "I forgot the key.", false);
+  assert.match(p, /<selection>\nSe me ha olvidado la llave\.\n<\/selection>/);
+  assert.match(p, /At most 6 parts/);
+  assert.match(lessonPartsPrompt("casa", null, null, true), /only the JSON/);
+
+  const s = lessonSectionPrompt(
+    {
+      part: "se me ha olvidado",
+      selection: "Se me ha olvidado la llave.",
+      sentence: "Se me ha olvidado la llave.",
+      english: "I forgot the key.",
+      dictionary: "olvidar — olvidar, verb: to forget",
+      grammar: "## se\n- one unit with the verb.",
+      band: "A1",
+      dialectRules: "Spain Spanish",
+      maxWords: 85,
+    },
+    null,
+    false,
+  );
+  assert.match(s, /meaning first, always/);
+  assert.match(s, /Keep the person of the sentence/);
+  assert.match(s, /"kind":"table"/);
+  for (const icon of SCENE_ICONS) assert.ok(s.includes(icon), `the scene set names ${icon}`);
+  assert.match(s, /Keep the whole section under 85 words/);
+  assert.match(s, /Grammar guide entries that match/);
+
+  const retry = lessonSectionPrompt(
+    { part: "x", selection: "x", sentence: null, english: null, dictionary: "", grammar: "", band: "A1", dialectRules: "Spain Spanish", maxWords: 60 },
+    { dropped: ["A form of the table is not in the word list."] },
+    true,
+  );
+  assert.match(retry, /dropped or missing: A form of the table is not in the word list\./);
+  assert.match(retry, /only the JSON/);
 });

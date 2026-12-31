@@ -41,7 +41,8 @@ export type RowMenuId = 'show-original' | 'show-spanish' | 'translate-again' | '
 export function rowMenuIds(state: EsActive | undefined, r: EsRendering | undefined, flags: RowFlags): RowMenuId[] {
   if (!state || state.reason === 'remote') return [];
   // Asked for and refused: not a message the layer puts into Spanish (code only, a note, a page).
-  if (r?.state === 'off' && wantsRendering(state, flags)) return [];
+  // One that merely arrived while the view was off is still worth asking for by hand.
+  if (r?.state === 'off' && wantsRendering(state, flags)) return r.askable ? ['show-spanish'] : [];
   if (showsSpanish(state, r, flags)) {
     return ['show-original', 'translate-again', 'copy-spanish', ...(r?.mode === 'summary' ? (['translate-all'] as const) : [])];
   }
@@ -103,16 +104,10 @@ export function chipModel(settings: EsSettings | null, state: EsActive | undefin
   return { visible: true, on: state.active, tooltip: why[state.reason], pausedToday };
 }
 
-/** The lines the hover card shows for a marked word. */
-export function wordLines(w: Pick<EsWord, 'gloss' | 'strength' | 'variant'>, dialectLabel = 'Latin America'): string[] {
-  const parts: string[] = [];
-  if (w.gloss) {
-    parts.push(w.gloss);
-    parts.push(`strength ${Math.round(w.strength)}`);
-    if (w.variant) parts.push(`${dialectLabel}: ${w.variant}`);
-    return [parts.join(' · ')];
-  }
-  return ['Select it to translate'];
+/** The lines the hover card shows for a marked word: its meaning and nothing else. The strength
+ * lives on the Progress page, and the other dialect's word is not shown. */
+export function wordLines(w: Pick<EsWord, 'gloss'>): string[] {
+  return w.gloss ? [w.gloss] : ['Select it to translate'];
 }
 
 /** The hover card for a word of the reader's own Spanish that was put right. */
@@ -124,3 +119,272 @@ export function fixLines(f: EsFix): string[] {
 export function wordForKey(words: readonly EsWord[], key: string): EsWord | undefined {
   return words.find((w) => w.key === key);
 }
+
+// ---- The word card ----
+
+/** A sentence of a text, with where it sits in it: the card needs the sentence a selection is in. */
+export interface SentenceSpan {
+  text: string;
+  start: number;
+  end: number;
+}
+
+const ABBREV = new Set(['etc', 'sr', 'sra', 'dr', 'dra', 'ej', 'ejem', 'aprox', 'art', 'núm']);
+
+/** Cut a text into its sentences: a stop mark followed by a space or the end. Not inside code or a
+ * placeholder, not after an abbreviation, and not a list marker ("1." at the start of a line). The
+ * same rules as the host's splitter, so a prepared answer and a hover agree on the sentence. */
+export function splitSentences(text: string): SentenceSpan[] {
+  const out: SentenceSpan[] = [];
+  let start = 0;
+  let lineStart = 0;
+  let inCode = false;
+  let inPh = false;
+  let word = '';
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i] ?? '';
+    if (c === '\n') {
+      lineStart = i + 1;
+      word = '';
+    }
+    if (c === '`') inCode = !inCode;
+    else if (c === '⟦') inPh = true;
+    else if (c === '⟧') inPh = false;
+    else if (/[\p{L}\p{M}]/u.test(c)) {
+      word += c;
+      continue;
+    } else if (/[\s\-—("',]/u.test(c)) word = '';
+    if (!'.!?…'.includes(c) || inCode || inPh) continue;
+    const next = chars[i + 1];
+    if (next !== undefined && !/\s/.test(next)) continue;
+    const between = chars.slice(lineStart, i).join('').trim();
+    if (between && /^[0-9]+$/.test(between)) continue;
+    if (ABBREV.has(word.toLowerCase())) continue;
+    const piece = chars.slice(start, i + 1).join('').trim();
+    if (piece) out.push({ text: piece, start, end: i + 1 });
+    start = i + 1;
+    while (start < chars.length && /\s/.test(chars[start] ?? '')) start += 1;
+    lineStart = start;
+    word = '';
+  }
+  const tail = chars.slice(start).join('').trim();
+  if (tail) out.push({ text: tail, start, end: chars.length });
+  return out;
+}
+
+/** Extend a selection to whole words: a word even partly covered counts. */
+export function snapOffsets(text: string, start: number, end: number): [number, number] {
+  const is = (i: number) => i >= 0 && i < text.length && /[\p{L}\p{M}ñ]/u.test(text[i] ?? '');
+  let s = start;
+  while (s > 0 && is(s - 1)) s -= 1;
+  let e = end;
+  while (e < text.length && is(e)) e += 1;
+  return [s, e];
+}
+
+/** The sentence a selection sits in. */
+export function sentenceAt(spans: SentenceSpan[], start: number, end: number): SentenceSpan | undefined {
+  return spans.find((s) => s.start <= start && end <= s.end);
+}
+
+/** The words of a unit ("hace … viento"), the ellipsis marking where a gap is. */
+export function unitParts(unit: string): string[] {
+  return unit
+    .split(/[^\p{L}\p{M}ñ']+/u)
+    .map((w) => w.trim())
+    .filter(Boolean);
+}
+
+/** The English of a sentence with the part standing for the unit, when the answer pointed at it. */
+export function enParts(en: string): { before: string; marked: string; after: string } | null {
+  const open = en.indexOf('⟦');
+  const close = en.indexOf('⟧', open + 1);
+  if (open < 0 || close < 0) return null;
+  return { before: en.slice(0, open), marked: en.slice(open + 1, close), after: en.slice(close + 1) };
+}
+
+/** The sentences of a message as it is drawn: each line (a paragraph, a list item) is cut on its
+ * own, and the offsets are into the whole text, so a selection's place can be looked up. */
+export function sentencesOf(text: string): SentenceSpan[] {
+  const out: SentenceSpan[] = [];
+  let line = 0;
+  for (const part of text.split('\n')) {
+    const chars = [...part];
+    for (const s of splitSentences(part)) {
+      const at = (n: number) => line + chars.slice(0, n).join('').length;
+      out.push({ text: s.text, start: at(s.start), end: at(s.end) });
+    }
+    line += part.length + 1;
+  }
+  return out;
+}
+
+/** The letters of a text, lower case: two writings of one sentence (Markdown and drawn) agree. */
+export function lettersOf(text: string): string {
+  return (text.toLowerCase().match(/[\p{L}\p{M}ñ]+/gu) ?? []).join(' ');
+}
+
+/** Which words of a sentence are the unit's, by their place among its words: the unit where it
+ * stands together, else its words in order with gaps ("hace … viento"). */
+export function unitAt(sentence: string, unit: string): Set<number> {
+  const words = lettersOf(sentence).split(' ');
+  const parts = lettersOf(unit).split(' ').filter(Boolean);
+  const out = new Set<number>();
+  if (parts.length === 0) return out;
+  const together = words.findIndex((_, i) => parts.every((p, j) => words[i + j] === p));
+  if (together >= 0) {
+    parts.forEach((_, j) => out.add(together + j));
+    return out;
+  }
+  let next = 0;
+  words.forEach((w, i) => {
+    if (w === parts[next]) {
+      out.add(i);
+      next += 1;
+    }
+  });
+  return next === parts.length ? out : new Set();
+}
+
+/** One reading of a word in the bundled table: a form can be more than one word. */
+export interface Reading {
+  lemma: string;
+  pos: string;
+  gender: string;
+  senses: string[];
+  formDesc: string;
+}
+
+const POS_NAMES: Record<string, string> = {
+  noun: 'noun',
+  verb: 'verb',
+  adj: 'adjective',
+  adv: 'adverb',
+  prep: 'preposition',
+  pron: 'pronoun',
+  conj: 'conjunction',
+  det: 'determiner',
+  article: 'article',
+  num: 'number',
+  contraction: 'contraction',
+  particle: 'particle',
+};
+
+/** The quiet line under the heading of a single word: what the form is and what part of speech it
+ * is. The table's "interjection" is left out: it is what it says of words like "listo" first. */
+export function formLine(info: Pick<Reading, 'lemma' | 'pos' | 'gender' | 'formDesc'> | undefined, surface: string): string {
+  if (!info) return '';
+  const parts: string[] = [];
+  if (info.formDesc && info.lemma.toLowerCase() !== surface.toLowerCase()) parts.push(info.formDesc);
+  const pos = POS_NAMES[info.pos];
+  if (pos) parts.push(pos);
+  if (info.pos === 'noun' && info.gender) parts.push(info.gender);
+  return parts.join(' · ');
+}
+
+const SMALL = new Set(['a', 'an', 'the', 'to', 'of', 'i', 'you', 'he', 'she', 'we', 'they', 'it']);
+/** The common English verbs whose past is another word: "broke" says "to break" again. */
+const IRREGULAR: Record<string, string> = Object.fromEntries(
+  'break broke broken|forget forgot forgotten|fall fell fallen|give gave given|take took taken|see saw seen|go went gone|come came|get got gotten|make made|find found|leave left|keep kept|tell told|say said|run ran|write wrote written|know knew known|think thought|bring brought|buy bought|lose lost|send sent|feel felt|hold held|put put|be was were been is am are|have has had|do did done'
+    .split('|')
+    .flatMap((row) => {
+      const [base = '', ...forms] = row.split(' ');
+      return forms.map((f) => [f, base]);
+    }),
+);
+const stems = (text: string): string[] =>
+  (text.toLowerCase().replace(/[’']s\b/g, ' is').match(/[\p{L}\p{N}]+/gu) ?? []).map((w) => (Object.hasOwn(IRREGULAR, w) ? IRREGULAR[w]! : w).slice(0, 4));
+
+/** Whether `part` says nothing `whole` does not: a run of its words, or the whole of it with
+ * something added ("have only just finished" beside "have just finished"). */
+function repeats(part: string, whole: string): boolean {
+  const norm = (t: string) => stems(t.replace(/^\s*(to|a|an|the)\s+/i, ''));
+  const [a, b] = [norm(part), norm(whole)];
+  const run = (x: string[]) => ` ${x.join(' ')} `;
+  if (a.length === 0 || run(a).includes(run(b)) || run(b).includes(run(a))) return true;
+  let next = 0;
+  for (const w of a) if (w === b[next]) next += 1;
+  return b.length > 1 && next === b.length;
+}
+
+/** A dictionary sense as a card shows it: no notes in brackets, no notes on usage, and nothing
+ * that only says the meaning again. Empty when nothing is left. */
+function senseText(sense: string, meaning: string): string {
+  const bare = sense.replace(/\s*[([][^()[\]]*[)\]]?/g, '').trim();
+  if (!bare || /^in |\b(article|pronoun|used|indicat\w*|express\w*|form of|adverbial|translated|analy[sz]\w*|construed)\b/i.test(bare)) return '';
+  return bare
+    .split(/\s*,\s*/)
+    .map((x) => x.replace(/^(or|and)\s+/i, ''))
+    .filter((x) => x && (!meaning || !repeats(x, meaning)))
+    .slice(0, 3)
+    .join(', ');
+}
+
+/** Which reading of a word the sentence's meaning is about: the one whose senses share a word with
+ * it. A meaning none of them share means the table has not got this sense of the word, and its
+ * others would mislead ("informe": a report, listed only as "shapeless"). With no meaning yet, only
+ * a word that can be read one way is sure. */
+export function readingFor<R extends Reading>(readings: readonly R[], meaning: string | null): R | undefined {
+  const said = new Set(stems(meaning ?? '').filter((w) => !SMALL.has(w)));
+  let best: R | undefined;
+  let score = 0;
+  for (const r of readings) {
+    const n = new Set(r.senses.flatMap(stems).filter((w) => said.has(w))).size;
+    if (n > score) [best, score] = [r, n];
+  }
+  if (best || meaning) return best;
+  const withSenses = readings.filter((r) => r.senses.length > 0);
+  return new Set(withSenses.map((r) => r.lemma)).size === 1 ? withSenses[0] : undefined;
+}
+
+export interface Others {
+  title: string;
+  rows: string[];
+}
+
+/** The other translations under the answer. For a unit of several words: other ways to say it in
+ * this sentence, from the model. For one word: the bundled dictionary's meanings, never the
+ * model's, and none when it is not sure which word this is. */
+export function otherTranslations(unit: string, meaning: string | null, modelOther: readonly string[], readings: readonly Reading[]): Others | null {
+  const distinct = (rows: string[]) => rows.filter((r, i) => r && rows.findIndex((x) => x.toLowerCase() === r.toLowerCase()) === i);
+  if (unitParts(unit).length > 1) {
+    const rows = distinct(modelOther.map((o) => o.trim()).filter((o) => !meaning || !repeats(o, meaning))).slice(0, 2);
+    return rows.length ? { title: 'Also', rows } : null;
+  }
+  const reading = readingFor(readings, meaning);
+  if (!reading) return null;
+  // A word said in one row is not said again in the next.
+  const said = new Set<string>();
+  const fresh = (row: string) =>
+    row
+      .split(', ')
+      .filter((x) => x && !said.has(x.toLowerCase()) && said.add(x.toLowerCase()))
+      .join(', ');
+  const rows = reading.senses
+    .map((s) => fresh(senseText(s, meaning ?? '')))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (rows.length === 0) return null;
+  const base = reading.lemma.toLowerCase() !== unit.trim().toLowerCase();
+  return { title: base ? `${reading.lemma} can also mean` : 'Can also mean', rows };
+}
+
+// ---- The lesson ----
+
+/** A table form split at its changing ending: the part it shares with the dictionary form, and
+ * the part that changes (the interface highlights the second). Case and accents aside. */
+export function endingSplit(lemma: string, form: string): [string, string] {
+  const l = lemma.toLocaleLowerCase('es');
+  const f = form.toLocaleLowerCase('es');
+  let i = 0;
+  while (i < l.length && i < f.length && l[i] === f[i]) i += 1;
+  return [form.slice(0, i), form.slice(i)];
+}
+
+/** The vote reasons a thumbs down offers, all optional. */
+export const VOTE_REASONS: Array<{ value: string; label: string }> = [
+  { value: 'wrong', label: 'Wrong' },
+  { value: 'confusing', label: 'Confusing' },
+  { value: 'too_long', label: 'Too long' },
+];

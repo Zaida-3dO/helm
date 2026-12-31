@@ -10,6 +10,7 @@
 //! | `es_stats` | `{}` | `EsStats`: the Progress page |
 //! | `es_words` | `{filter?, query?, limit?, offset?}` | `{rows: EsWordRow[], total}`; `filter` is `all`, `starter` or `learned` |
 //! | `es_word_mark` | `{lemma, known}` | the reader says they know a word, or do not; answers with the dictionary form used |
+//! | `es_word_info` | `{words}` | `{rows}`: the bundled word table's entries for those forms — the dictionary form, what the form is in plain words, the part of speech, a noun's gender and up to three meanings |
 //! | `es_import_candidates` | `{}` | `{candidates: EsImportCandidate[]}`: word files found among the person's own files |
 //! | `es_import` | `{text?, path?, basics?}` | `EsImportResult`; `path` must be one of the candidates |
 //!
@@ -116,6 +117,30 @@ pub fn register_ops(reg: &mut OpRegistry) {
         ctx.events
             .emit(AppEvent::new("spanish").with("what", "words"));
         Ok(json!({ "lemma": lemma }))
+    })
+    .blocking("es_word_info", OpClass::Blocking, |_ctx, args| {
+        let a: WordInfoArgs = parse(args)?;
+        let table = crate::lexicon::word_table();
+        let rows: Vec<Value> = a
+            .words
+            .iter()
+            .take(60)
+            .flat_map(|w| {
+                let w = w.trim();
+                table.readings(w).into_iter().map(move |i| {
+                    json!({
+                        "word": w,
+                        "lemma": i.lemma,
+                        "rank": i.rank,
+                        "pos": i.pos,
+                        "gender": i.gender,
+                        "senses": i.senses,
+                        "formDesc": i.form_desc,
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({ "rows": rows }))
     })
     .blocking("es_import_candidates", OpClass::Blocking, |ctx, _| {
         let sp = svc(ctx)?;
@@ -276,6 +301,12 @@ struct WordsArgs {
 struct MarkArgs {
     lemma: String,
     known: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WordInfoArgs {
+    words: Vec<String>,
 }
 
 #[derive(Deserialize)]

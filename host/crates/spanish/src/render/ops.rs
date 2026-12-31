@@ -6,11 +6,17 @@
 //! | `es_events` | `{chatId, messageId, seen, hovered, spans, source?}` | `{}`; what the reader did with one message: `hovered` are dictionary forms, `spans` the selected texts |
 //! | `es_span` | `{chatId?, text, to}` | `EsSpanAnswer`; `to` is `en` or `es` |
 //! | `es_span_get` | `{id}` | `EsSpanAnswer` |
+//! | `es_word` | `{sentence, words, english?}` | `EsWordMeaning`: the stored entries when every word is there, else `pending`; `again` asks past a refusal |
+//! | `es_lesson` | `{selection, sentence?, english?, again?}` | `EsLessonAnswer`: the stored lesson when it is ready, else `pending` and a job is queued; `again` is "Make it again" |
+//! | `es_lesson_vote` | `{lessonId, section, up, reasons?, note?}` | `{}`; the reader's up or down on one section, stored with the selection, the sentence, the section, the model and the guide version |
 //!
 //! Events are `spanish` with a `what`: `rendering` (`chatId`, `ids`: these rows have an answer
-//! now, read them again) and `span` (`id`: a selection has its answer).
+//! now, read them again), `span` (`id`: a selection has its answer), `word` (`sha`: a
+//! sentence's word answers moved) and `lesson` (`id`, `sha`, `stage`: `chips`, `section`,
+//! `done` or `failed` — a lesson moved, read it again).
 
-use super::service::{RenderOpts, Renderer};
+use super::plan;
+use super::service::{word_key, RenderOpts, Renderer};
 use super::types::EsRenderAnswer;
 use crate::learner::types::Source;
 use crate::learner::viewer_of;
@@ -81,7 +87,82 @@ pub fn register_ops(reg: &mut OpRegistry) {
         let (r, who) = reader(ctx)?;
         let answer = r.span_get(&who, a.id).map_err(ApiError::bad_args)?;
         to_value(&answer)
+    })
+    .blocking("es_speech_state", OpClass::Blocking, |ctx, _| {
+        let (r, who) = reader(ctx)?;
+        let dialect = dialect_of(&r, &who);
+        to_value(&super::speech::state(dialect.as_deref()))
+    })
+    .blocking("es_speak", OpClass::Blocking, |ctx, args| {
+        let a: SpeakArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        let dialect = dialect_of(&r, &who);
+        let st = super::speech::state(dialect.as_deref());
+        if !st.available {
+            return Err(ApiError::new(
+                "unavailable",
+                "There is no voice service on this computer.",
+            ));
+        }
+        use base64::Engine as _;
+        match super::speech::speak(&a.text, &st.voice) {
+            Ok(bytes) => {
+                Ok(json!({ "bytes": base64::engine::general_purpose::STANDARD.encode(bytes) }))
+            }
+            Err(e) => Err(ApiError::new("unavailable", e)),
+        }
+    })
+    .blocking("es_word", OpClass::Blocking, |ctx, args| {
+        let a: WordArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        if a.again.unwrap_or(false) {
+            // Past a refusal: drop the pause so the sentence is asked about again.
+            let sha = plan::sha_of(a.sentence.trim());
+            r.unpause_word(&word_key(&sha));
+        }
+        let words: Vec<String> = a.words.iter().take(40).cloned().collect();
+        let answer = r
+            .word_meaning(&who, &a.sentence, &words, a.english.as_deref())
+            .map_err(ApiError::bad_args)?;
+        to_value(&answer)
+    })
+    .blocking("es_lesson", OpClass::Blocking, |ctx, args| {
+        let a: LessonArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        let answer = r
+            .lesson(
+                &who,
+                &a.selection,
+                a.sentence.as_deref(),
+                a.english.as_deref(),
+                a.again.unwrap_or(false),
+            )
+            .map_err(ApiError::bad_args)?;
+        to_value(&answer)
+    })
+    .blocking("es_lesson_vote", OpClass::Blocking, |ctx, args| {
+        let a: LessonVoteArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        r.vote(
+            &who,
+            a.lesson_id,
+            a.section,
+            a.up,
+            &a.reasons,
+            a.note.as_deref(),
+        )
+        .map_err(ApiError::bad_args)?;
+        Ok(json!({}))
     });
+}
+
+/// The reader's dialect, for the voice the card asks for.
+fn dialect_of(r: &Renderer, who: &str) -> Option<String> {
+    r.db()
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>(crate::settings::load(tx, who).dialect.as_str().to_owned())
+        })
+        .ok()
 }
 
 /// The renderer and the profile that is reading on this computer.
@@ -132,6 +213,23 @@ struct EventsArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpeakArgs {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WordArgs {
+    sentence: String,
+    words: Vec<String>,
+    #[serde(default)]
+    english: Option<String>,
+    #[serde(default)]
+    again: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpanArgs {
     #[serde(default)]
     #[allow(dead_code)]
@@ -144,4 +242,28 @@ struct SpanArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpanGetArgs {
     id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LessonArgs {
+    selection: String,
+    #[serde(default)]
+    sentence: Option<String>,
+    #[serde(default)]
+    english: Option<String>,
+    #[serde(default)]
+    again: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LessonVoteArgs {
+    lesson_id: i64,
+    section: i64,
+    up: bool,
+    #[serde(default)]
+    reasons: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
 }

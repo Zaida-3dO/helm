@@ -29,6 +29,7 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   longReplies: 'summary',
   phone: true,
   model: null,
+  lessonModel: null,
   ...over,
 });
 

@@ -4,7 +4,7 @@
 
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
-import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type SpanishEvent } from './api.ts';
+import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type EsWordInfoRow, type EsWordMeaning, type SpanishEvent } from './api.ts';
 import { NO_FLAGS, nextFourAm, wantsRendering, type RowFlags } from './model.ts';
 import { ViewTracker, runTracker } from './views.ts';
 
@@ -14,6 +14,9 @@ export const BATCH_MS = 150;
 export const BATCH_MAX = 20;
 /** After a word crosses the known line, the drawn rows are asked again at most this often. */
 export const WORDS_MS = 1000;
+/** While a row is still pending, it is asked again at this pace: a missed `spanish` event must
+ * not leave its wheel spinning for ever (the host answers with the state it is in now). */
+export const PENDING_POLL_MS = 4_000;
 
 /** What one batch of ids is asked with: the options go to the host as given. */
 export interface AskOptions {
@@ -94,12 +97,19 @@ export class SpanishStore {
   private readonly mounted = new Map<number, number>();
   private readonly original = new Set<number>();
   private readonly forcedRows = new Set<number>();
+  /** The bundled word table's entries, and what sentences' words mean in them: the word card's
+   * memory, so a hover is instant and the same sentence is never asked twice. */
+  private readonly infos = new Map<string, EsWordInfoRow[]>();
+  private readonly infosPending = new Set<string>();
+  private readonly meanings = new Map<string, EsWordMeaning>();
+  private readonly rowEnglish = new Map<number, string>();
   private readonly rowRevs = new Map<number, number>();
   private readonly chatRevs = new Map<string, number>();
   private readonly listeners = new Set<Listener>();
   private readonly batcher: RequestBatcher;
   private readonly timers: Timers;
   private wordsPending = false;
+  private pollHandle: unknown = null;
   private started = false;
   private stopTracker: (() => void) | null = null;
   /** Bumped on every change so a React snapshot read sees a new value. */
@@ -286,7 +296,7 @@ export class SpanishStore {
       .catch((err: unknown) => {
         console.error('the Spanish layer could not be asked', err);
         // Remember "no answer" so the rows do not ask again in a loop.
-        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
+        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
       });
   }
 
@@ -299,6 +309,21 @@ export class SpanishStore {
       this.bumpRow(r.messageId);
     }
     this.bump();
+    if ([...this.renderings.values()].some((r) => r.state === 'pending')) this.schedulePoll();
+  }
+
+  /** Look again at the drawn pending rows now and then, so a row whose event never arrives is
+   * not left with its wheel for ever. */
+  private schedulePoll(): void {
+    if (this.pollHandle !== null) return;
+    this.pollHandle = this.timers.set(() => {
+      this.pollHandle = null;
+      for (const [id, r] of this.renderings) {
+        if (r.state !== 'pending') continue;
+        const chat = this.rowChat.get(id);
+        if (chat && this.mounted.has(id)) this.batcher.add(chat, id, this.forcedRows.has(id) ? { force: true } : {});
+      }
+    }, PENDING_POLL_MS);
   }
 
   // ---- The reader's choices ----
@@ -318,12 +343,13 @@ export class SpanishStore {
     this.bump();
   }
 
-  /** "Show in Spanish": back from the original, or a one-off when the view is off for the chat. */
+  /** "Show in Spanish": back from the original, or a one-off when the view is off for the chat,
+   * or when the layer left the row in English because it arrived while the view was off. */
   showSpanish(rowId: number, chatId: string, windowChatId: string): void {
     this.original.delete(rowId);
-    if (!wantsRendering(this.states.get(windowChatId), NO_FLAGS)) {
+    const r = this.renderings.get(rowId);
+    if (!wantsRendering(this.states.get(windowChatId), NO_FLAGS) || r?.state === 'off') {
       this.forcedRows.add(rowId);
-      const r = this.renderings.get(rowId);
       if (r?.state === 'off') this.renderings.delete(rowId);
     }
     this.bumpRow(rowId);
@@ -338,7 +364,7 @@ export class SpanishStore {
     if (forced) this.forcedRows.add(rowId);
     const r = this.renderings.get(rowId);
     if (r?.state !== 'ready') {
-      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
+      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
     }
     this.rowChat.set(rowId, chatId);
     this.windowChat.set(rowId, windowChatId);
@@ -352,6 +378,96 @@ export class SpanishStore {
   /** "Translate all": the whole reply rather than the summary. */
   translateAll(rowId: number, chatId: string, windowChatId: string): void {
     this.again(rowId, chatId, windowChatId, { mode: 'full' });
+  }
+
+  // ---- The word card ----
+
+  /** The English original of a row, as the model's context for a word's meaning in its sentence. */
+  noteEnglish(rowId: number, english: string): void {
+    this.rowEnglish.set(rowId, english);
+  }
+
+  englishFor(rowId: number): string | undefined {
+    return this.rowEnglish.get(rowId);
+  }
+
+  /** The bundled word table's entries for words not yet cached: one call for all of them. A word
+   * the table does not know stays uncached, and the card falls back to the rendering's gloss. */
+  wordInfoFor(words: string[]): void {
+    const missing = [...new Set(words.map((w) => w.trim().toLowerCase()))].filter(
+      (w) => w !== '' && !this.infos.has(w) && !this.infosPending.has(w),
+    );
+    if (missing.length === 0) return;
+    for (const w of missing) this.infosPending.add(w);
+    void this.ops
+      .wordInfo(missing)
+      .then((rows) => {
+        for (const w of missing) this.infosPending.delete(w);
+        // A form can be more than one word: its readings, the commonest first.
+        for (const w of missing) {
+          const mine = rows.filter((r) => r.word.toLowerCase() === w);
+          if (mine.length) this.infos.set(w, mine);
+        }
+        this.bump();
+      })
+      .catch(() => {
+        for (const w of missing) this.infosPending.delete(w);
+      });
+  }
+
+  readingsFor(word: string): EsWordInfoRow[] {
+    return this.infos.get(word.trim().toLowerCase()) ?? [];
+  }
+
+  /** What a sentence's words mean in it: the stored answer when every word is there, else a call.
+   * The card looks again while it is open, so a `pending` answer fills in without a button. */
+  askWord(sentence: string, words: string[], english?: string | null, again?: boolean): Promise<EsWordMeaning | null> {
+    const cached = this.meanings.get(sentence);
+    if (cached && !again) {
+      const missing = words.filter((w) => !cached.units.some((u) => u.key.toLowerCase() === w.trim().toLowerCase()));
+      if (missing.length === 0) return Promise.resolve(cached);
+    }
+    return this.ops
+      .word({ sentence, words, english: english ?? null, ...(again ? { again: true } : {}) })
+      .then((m) => {
+        this.meanings.set(sentence, m);
+        this.bump();
+        return m;
+      })
+      .catch(() => null);
+  }
+
+  meaningFor(sentence: string): EsWordMeaning | undefined {
+    return this.meanings.get(sentence);
+  }
+
+  /** The unit a word belongs to in this sentence, when the answer says so. */
+  unitFor(sentence: string, key: string): string | null {
+    const u = this.meanings.get(sentence)?.units.find((u) => u.key.toLowerCase() === key.trim().toLowerCase());
+    return u?.unit ?? null;
+  }
+
+  /** The card open now: its head and the sentence it sits in, so the text can mark the unit's
+   * words lightly while the card is open. */
+  private cardHead: { head: string; sentence: string | null } | null = null;
+
+  noteCard(head: string, sentence: string | null): void {
+    this.cardHead = { head, sentence };
+    this.bump();
+  }
+
+  clearCard(): void {
+    this.cardHead = null;
+    this.bump();
+  }
+
+  cardState(): { head: string; sentence: string | null } | null {
+    return this.cardHead;
+  }
+
+  cardStateKey(): string {
+    const c = this.cardHead;
+    return `${c ? `${c.head}\u0000${c.sentence ?? ''}` : ''}\u0000${this.version}`;
   }
 
   copySpanish(rowId: number): void {
@@ -399,6 +515,8 @@ export class SpanishStore {
   dispose(): void {
     this.stopTracker?.();
     this.stopTracker = null;
+    if (this.pollHandle !== null) this.timers.clear(this.pollHandle);
+    this.pollHandle = null;
   }
 }
 

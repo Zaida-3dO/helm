@@ -11,11 +11,14 @@
 //! | [`translator`] | the seam to the translate helper, and how a job finds its local model |
 //! | `service` | the renderer: answers asks from the cache, runs the jobs, scores what the reader wrote |
 //! | [`phone`] | the hooks the relay line calls for the phone, and what it carries back |
+//! | [`speech`] | the word card's speaker: the voice service on this computer, and nothing else |
+//! | [`lesson`] | the "Learn more" lesson: the grammar guide, the parts, the blocks and their checks |
 //!
 //! Nothing here changes a chat row, a session log or an agent's context: a rendering lives only in
 //! the tables of [`schema`], and the translator is only ever a local model server.
 
 pub mod check;
+pub mod lesson;
 mod ops;
 pub mod phone;
 pub mod plan;
@@ -23,6 +26,7 @@ pub mod protect;
 pub mod queue;
 pub mod schema;
 mod service;
+mod speech;
 pub mod translator;
 pub mod types;
 
@@ -63,6 +67,11 @@ pub fn register_services(services: &mut Services, _events: &Arc<dyn EventSink>) 
         spanish.zone().clone(),
         translator,
     );
+    // The extra lesson guidance lives in the reader's profile folder, where an agent may change
+    // it without a release.
+    if let Some(profile) = services.get::<helm_core::profile::Profile>() {
+        renderer.set_guidance_dir(profile.dir.clone());
+    }
     renderer.install(&spanish);
     services.insert(renderer);
 }

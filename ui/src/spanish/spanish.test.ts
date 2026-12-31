@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, nextFourAm, noteFor, NO_FLAGS, rowMenuIds, showsSpanish, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -25,6 +25,7 @@ const rendering = (over: Partial<EsRendering> = {}): EsRendering => ({
   messageId: 1,
   state: 'ready',
   reason: null,
+  askable: false,
   mode: 'full',
   spanish: 'Hola.',
   words: [],
@@ -46,6 +47,7 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   longReplies: 'summary',
   phone: true,
   model: null,
+  lessonModel: null,
   ...over,
 });
 
@@ -174,6 +176,7 @@ test('what a row shows and what its menu offers, by state', () => {
     { name: 'on and no model', state: active(), r: rendering({ state: 'waiting', spanish: null, reason: 'No local model is reachable.' }), flags: NO_FLAGS, spanish: false, menu: ['translate-again'] },
     { name: 'on and failed', state: active(), r: rendering({ state: 'failed', spanish: null }), flags: NO_FLAGS, spanish: false, menu: ['translate-again'] },
     { name: 'on, not a message the layer renders', state: active(), r: rendering({ state: 'off', spanish: null }), flags: NO_FLAGS, spanish: false, menu: [] },
+    { name: 'on, arrived while the view was off', state: active(), r: rendering({ state: 'off', spanish: null, askable: true }), flags: NO_FLAGS, spanish: false, menu: ['show-spanish'] },
     { name: 'a chat on another computer', state: active({ active: false, reason: 'remote' }), r: undefined, flags: NO_FLAGS, spanish: false, menu: [] },
     { name: 'state not read yet', state: undefined, r: undefined, flags: NO_FLAGS, spanish: false, menu: [] },
   ];
@@ -219,9 +222,8 @@ test('small rules: the next 04:00, clock text, the hover card lines, the selecti
   assert.equal(nextFourAm(evening), new Date(2026, 11, 8, 4, 0).getTime());
   assert.equal(nextFourAm(small), new Date(2026, 11, 8, 4, 0).getTime(), 'a late night still counts as the same evening');
   assert.equal(clockText(new Date(2026, 11, 8, 4, 5).getTime()), '04:05');
-  assert.deepEqual(wordLines({ gloss: 'juice', strength: 33.6, variant: 'jugo' }), ['juice · strength 34 · Latin America: jugo']);
-  assert.deepEqual(wordLines({ gloss: 'juice', strength: 10, variant: 'zumo' }, 'Spain'), ['juice · strength 10 · Spain: zumo']);
-  assert.deepEqual(wordLines({ gloss: null, strength: 10, variant: null }), ['Select it to translate']);
+  assert.deepEqual(wordLines({ gloss: 'juice' }), ['juice'], 'the meaning and nothing else');
+  assert.deepEqual(wordLines({ gloss: null }), ['Select it to translate']);
   const rows: [string, boolean, object][] = [
     ['the sky is blue', false, { ok: true, to: 'es', text: 'the sky is blue' }],
     ['el cielo\n  es azul', true, { ok: true, to: 'en', text: 'el cielo es azul' }],
@@ -287,7 +289,8 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   assert.equal(store.rendering(1)?.spanish, 'Hola 1.');
   // The host says row 2 has its answer: it is asked again, and the old answer is replaced.
   store.bus.dispatch({ kind: 'spanish', what: 'rendering', chatId: 'c1', ids: [2] });
-  assert.equal(timers.length, 1);
+  assert.equal(timers.length, 2, 'the batch, and the poll that guards a missed event while it is pending');
+  timers.shift()!(); // the poll asks row 2 again; the ask joins the batch below
   timers.shift()!();
   await settle();
   assert.equal(store.rendering(2)?.state, 'ready');
@@ -315,4 +318,131 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   assert.equal(store.flags(2).showOriginal, false);
   assert.equal(store.rendering(1), undefined);
   assert.equal(store.rendering(2)?.state, 'ready');
+});
+
+test('the other translations: a phrase takes the model\'s wordings, one word only the dictionary\'s', () => {
+  const reading = (lemma: string, ...senses: string[]) => ({ lemma, pos: 'verb', gender: '', senses, formDesc: '' });
+  const tener = reading('tener', 'to have', 'to hold', 'to contain');
+  const listo = reading('listo', 'clever, smart', 'ready, set, all set, prepared', 'alert');
+  const lista = reading('lista', 'list, roll', 'stripe', 'roster');
+  const forms = reading('listar', 'to list');
+  assert.deepEqual(otherTranslations('tengas', 'you have', ['you had'], [tener]), { title: 'tener can also mean', rows: ['to hold', 'to contain'] });
+  // Which "lista" this is shows in the meaning; with no sign, a word that reads two ways shows none.
+  assert.equal(readingFor([listo, lista, forms], 'ready'), listo);
+  assert.equal(readingFor([listo, lista, forms], 'list'), lista);
+  assert.equal(otherTranslations('lista', 'nimble', ['a shopping list'], [listo, lista]), null);
+  assert.deepEqual(otherTranslations('lista', 'ready', [], [listo, lista])?.rows, ['clever, smart', 'set, all set, prepared', 'alert']);
+  assert.deepEqual(otherTranslations('viento', 'wind', [], [reading('viento', 'wind (movement of air)', 'woodwind section', 'in various expressions about the weather')])?.rows, ['woodwind section']);
+  assert.deepEqual(otherTranslations('gustan', 'like', [], [reading('gustar', 'translated as "to like", analyzable in', 'to want, to please', 'to like, to enjoy')])?.rows, ['to want, to please', 'to enjoy']);
+  assert.deepEqual(otherTranslations('rompió', 'broke', [], [reading('romper', 'to break', 'to break up, terminate')])?.rows, ['terminate']);
+  assert.deepEqual(otherTranslations('prueba', 'test', [], [reading('prueba', 'proof', 'an examination, test, or quiz')])?.rows, ['proof', 'an examination, quiz']);
+  assert.deepEqual(otherTranslations('para', 'for', [], [reading('para', 'for, to', 'to, in order to', 'by, due')])?.rows, ['to', 'in order to', 'by, due']);
+  // A meaning the table's senses do not hold: its others are not shown. Before one, they are.
+  const informe = reading('informe', 'shapeless, formless', 'misshapen');
+  assert.equal(otherTranslations('informe', 'report', [], [informe]), null);
+  assert.deepEqual(otherTranslations('informe', null, [], [informe])?.rows, ['shapeless, formless', 'misshapen']);
+  // A phrase: at most two, none that says the answer again, and never the dictionary's.
+  assert.deepEqual(otherTranslations('hace viento', 'it is windy', ['it is windy', 'windy', 'there is wind', 'it blows', 'gusty'], [tener]), { title: 'Also', rows: ['there is wind', 'it blows'] });
+  assert.equal(otherTranslations('me ha olvidado', 'I forgot', [], [tener]), null);
+});
+
+test('the card cuts sentences, snaps selections and reads the answer', () => {
+  // The sentence cutting follows the host's rules: stops end a sentence, abbreviations, list
+  // markers, code and placeholders do not.
+  assert.deepEqual(splitSentences('El dr. García llegó. Luego comimos.').map((s) => s.text), ['El dr. García llegó.', 'Luego comimos.']);
+  assert.deepEqual(splitSentences('Hay pan, agua, etc. Y más.').map((s) => s.text), ['Hay pan, agua, etc. Y más.']);
+  assert.deepEqual(splitSentences('1. Uno. 2. Dos.').map((s) => s.text), ['1. Uno.', '2. Dos.']);
+  assert.deepEqual(splitSentences('Ejecuta `cargo build. test` y listo.').map((s) => s.text), ['Ejecuta `cargo build. test` y listo.']);
+  assert.deepEqual(splitSentences('Corre ⟦1⟧. Luego.').map((s) => s.text), ['Corre ⟦1⟧.', 'Luego.']);
+  assert.deepEqual(splitSentences('La casa y la casa son casas.').map((s) => s.text), ['La casa y la casa son casas.']);
+  // Snapping: a word even partly covered counts, wholly.
+  const text = 'Se me ha olvidado la llave.';
+  assert.deepEqual(snapOffsets(text, 8, 12), [6, 17], 'ha ol covers parts of "ha" and "olvidado"');
+  const at = sentenceAt(splitSentences(text), ...snapOffsets(text, 8, 12));
+  assert.equal(at?.text, text);
+  // The English with the marked part, and nothing when the answer pointed at no part.
+  assert.deepEqual(enParts('⟦I forgot⟧ the key.'), { before: '', marked: 'I forgot', after: ' the key.' });
+  assert.equal(enParts('I forgot the key.'), null);
+  // The unit's words, the quiet line, and the other meanings.
+  assert.deepEqual(unitParts('hace … viento'), ['hace', 'viento']);
+  assert.deepEqual(unitParts('se me ha olvidado'), ['se', 'me', 'ha', 'olvidado']);
+  assert.equal(formLine({ lemma: 'haber', pos: 'verb', gender: '', formDesc: 'we, present' }, 'hemos'), 'we, present · verb');
+  assert.equal(formLine({ lemma: 'casa', pos: 'noun', gender: 'feminine', formDesc: '' }, 'casas'), 'noun · feminine');
+  assert.equal(formLine(undefined, 'x'), '');
+  assert.equal(formLine({ lemma: 'listo', pos: 'intj', gender: 'feminine', formDesc: '' }, 'lista'), '', 'no "interjection" for an adjective');
+  // A message as drawn: each line cut on its own, the offsets into the whole.
+  const whole = 'Primero. Segundo sin punto\nTercero 🙂 aquí.';
+  assert.deepEqual(sentencesOf(whole).map((s) => whole.slice(s.start, s.end).trim()), ['Primero.', 'Segundo sin punto', 'Tercero 🙂 aquí.']);
+  assert.equal(lettersOf('**Hola**, mundo.'), lettersOf('Hola, mundo.'));
+  assert.deepEqual([...unitAt('Hoy se me ha olvidado, me temo.', 'se me ha olvidado')], [1, 2, 3, 4]);
+  assert.deepEqual([...unitAt('Hace mucho viento.', 'hace … viento')], [0, 2]);
+  // A unit word is its own piece, lightly marked, and a marked word still wins over it.
+  const pieces = splitWords('La casa y la casa son casas.', [], [], new Set(['casa']));
+  assert.deepEqual(pieces.filter((p) => p.unit).map((p) => p.text), ['casa', 'casa']);
+});
+
+test('the card store asks once and remembers the table and the sentence', async () => {
+  const calls: string[] = [];
+  const api = (async (op: string, args: Record<string, unknown> = {}) => {
+    calls.push(op);
+    if (op === 'es_word_info') {
+      return {
+        rows: [{ word: String((args.words as string[])[0] ?? ''), lemma: 'olvidar', rank: 1, pos: 'verb', gender: '', senses: ['house', 'home'], formDesc: 'we, present' }],
+      };
+    }
+    if (op === 'es_word') {
+      return {
+        sha: 's',
+        state: 'ready',
+        reason: null,
+        units: [{ key: String((args.words as string[])[0] ?? ''), unit: 'se me ha olvidado', meaning: 'I forgot', other: [], en: null }],
+      };
+    }
+    return {};
+  }) as never;
+  const store = new SpanishStore({ api, bus: new EventBus() });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  store.wordInfoFor(['olvidado']);
+  await settle();
+  assert.equal(store.readingsFor('olvidado')[0]?.formDesc, 'we, present');
+  store.wordInfoFor(['olvidado']);
+  await settle();
+  assert.equal(calls.filter((c) => c === 'es_word_info').length, 1, 'the table is asked once per word');
+  const first = await store.askWord('Se me ha olvidado.', ['olvidado']);
+  assert.equal(first?.units.length, 1);
+  const again = await store.askWord('Se me ha olvidado.', ['olvidado']);
+  assert.equal(again, first);
+  assert.equal(calls.filter((c) => c === 'es_word').length, 1, 'the stored answer means the sentence is never asked twice');
+  assert.equal(store.unitFor('Se me ha olvidado.', 'olvidado'), 'se me ha olvidado');
+  assert.equal(store.unitFor('Se me ha olvidado.', 'llave'), null);
+});
+
+test('a selection inside one sentence sends that sentence, one across two does not', () => {
+  const text = 'Se me ha olvidado la llave. Hace viento en otoño.';
+  const spans = splitSentences(text);
+  assert.equal(spans.length, 2);
+  // Inside one sentence: the sentence it sits in, even when the selection is part of a unit.
+  const inside = sentenceAt(spans, ...snapOffsets(text, 8, 12));
+  assert.equal(inside?.text, 'Se me ha olvidado la llave.');
+  assert.equal(inside?.text.includes('olvidado'), true, 'the selection is part of the unit the card will name');
+  // Across two sentences: no single sentence to send, and the translation stands on its own.
+  const across = sentenceAt(spans, 5, 40);
+  assert.equal(across, undefined);
+  // The whole selection is the sentence: snapping it back keeps exactly the sentence.
+  const last = spans[spans.length - 1];
+  assert.ok(last);
+  const [ws, we] = snapOffsets(text, last.start, last.end);
+  assert.equal(text.slice(ws, we).trim(), last.text.trim());
+});
+
+test('a table form splits at its changing ending', () => {
+  // The part the form shares with the dictionary form, and the part that changes.
+  assert.deepEqual(endingSplit('olvidar', 'olvidé'), ['olvid', 'é']);
+  assert.deepEqual(endingSplit('casa', 'casas'), ['casa', 's']);
+  assert.deepEqual(endingSplit('casa', 'casa'), ['casa', '']);
+  // Case and accents aside: the same letters, the form's own kept for drawing.
+  assert.deepEqual(endingSplit('Olvidar', 'OLVIDÓ'), ['OLVID', 'Ó']);
+  assert.deepEqual(endingSplit('hacer', 'haré'), ['ha', 'ré']);
+  // The vote reasons a thumbs down offers.
+  assert.deepEqual(VOTE_REASONS.map((r) => r.value), ['wrong', 'confusing', 'too_long']);
 });

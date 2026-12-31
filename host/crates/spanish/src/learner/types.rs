@@ -120,14 +120,6 @@ impl Dialect {
             Dialect::LatinAmerica => "Latin American Spanish: tú and ustedes, words such as computadora, celular, carro, jugo, papa",
         }
     }
-
-    /// How a gloss names the other dialect's word.
-    pub fn other_label(self) -> &'static str {
-        match self {
-            Dialect::Spain => "Latin America",
-            Dialect::LatinAmerica => "Spain",
-        }
-    }
 }
 
 /// How close to the reader's level the Spanish is pitched.
@@ -252,6 +244,9 @@ pub struct EsSettings {
     pub phone: bool,
     /// A local model id (`local/<server>/<model>`); `null`: picked automatically.
     pub model: Option<String>,
+    /// The local model that makes the lessons (`local/<server>/<model>`); `null`: the same
+    /// automatic pick as the renderings. Lessons think, so a person may prefer another model.
+    pub lesson_model: Option<String>,
 }
 
 impl Default for EsSettings {
@@ -269,6 +264,7 @@ impl Default for EsSettings {
             long_replies: LongReplies::Summary,
             phone: true,
             model: None,
+            lesson_model: None,
         }
     }
 }

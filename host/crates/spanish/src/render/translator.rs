@@ -24,6 +24,30 @@ pub trait Translator: Send + Sync {
 
     /// Run one translate job and answer the helper's JSON line. An `Err` is a plain sentence.
     fn run(&self, job: &Value) -> Result<Value, String>;
+
+    /// How many requests the server of this route can take now without anything waiting on them:
+    /// its idle slots, none while something is queued. `None` when the server does not say.
+    fn free_slots(&self, _route: &Value) -> Option<usize> {
+        None
+    }
+}
+
+/// Reads the live part of a server's `/metrics` answer: `parallel` slots, what each is doing, and
+/// the requests `queued` or `waiting` their turn.
+pub fn free_slots(metrics: &Value) -> Option<usize> {
+    let live = metrics.get("live")?;
+    if live.get("parallel")?.as_u64()? == 0 {
+        return None;
+    }
+    let slots = live.get("slots")?.as_array()?;
+    if slots.is_empty() {
+        return None;
+    }
+    let held = ["queued", "waiting"]
+        .iter()
+        .any(|k| live.get(k).and_then(Value::as_u64).unwrap_or(0) > 0);
+    let idle = slots.iter().filter(|s| s["state"] == "idle").count();
+    Some(if held { 0 } else { idle })
 }
 
 /// Runs the translate helper against a local model server.
@@ -80,6 +104,31 @@ impl Translator for HelperTranslator {
             Some(e) => Err(e.to_owned()),
             None => Ok(out),
         }
+    }
+
+    fn free_slots(&self, route: &Value) -> Option<usize> {
+        // The address the job would go to, from the model server's own settings.
+        let base = route.get("localBaseUrl")?.as_str()?.trim_end_matches('/');
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(std::time::Duration::from_millis(1_500)))
+            .user_agent("helm-spanish")
+            .build()
+            .new_agent();
+        let mut request = agent.get(format!("{base}/metrics"));
+        if let Some(key) = route["localKey"].as_str().filter(|k| !k.is_empty()) {
+            request = request.header("Authorization", format!("Bearer {key}"));
+        }
+        let text = request
+            .call()
+            .ok()?
+            .body_mut()
+            .with_config()
+            .limit(1024 * 1024)
+            .read_to_string()
+            .ok()?;
+        free_slots(&serde_json::from_str(&text).ok()?)
     }
 }
 

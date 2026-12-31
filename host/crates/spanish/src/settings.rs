@@ -112,7 +112,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
             Ok(d)
         };
     };
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "enabled",
         "window",
         "offUntil",
@@ -122,6 +122,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         "longReplies",
         "phone",
         "model",
+        "lessonModel",
     ];
     if strict {
         if let Some(k) = o.keys().find(|k| !FIELDS.contains(&k.as_str())) {
@@ -177,6 +178,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         })?,
         phone: field(o, "phone", strict, d.phone, |v| bool_of(v, "phone"))?,
         model: field(o, "model", strict, d.model.clone(), model_of)?,
+        lesson_model: field(o, "lessonModel", strict, d.lesson_model.clone(), model_of)?,
     })
 }
 
@@ -206,14 +208,62 @@ pub fn load(conn: &Connection, profile: &str) -> EsSettings {
     })
 }
 
-/// Store a person's record.
+/// Store a person's record, and write down that it is in force from now: the answer for a moment
+/// in the past is read back from these, so a message is judged by the state when it arrived.
 pub fn save(tx: &Transaction<'_>, profile: &str, s: &EsSettings) -> R<()> {
     tx.execute(
         "INSERT INTO es_settings (profile_id, value) VALUES (?1, ?2)
          ON CONFLICT(profile_id) DO UPDATE SET value = excluded.value",
         params![profile, to_value(s).to_string()],
     )?;
+    remember(tx, profile, s)?;
     Ok(())
+}
+
+/// Write a record into the history as in force from now.
+fn remember(tx: &Transaction<'_>, profile: &str, s: &EsSettings) -> R<()> {
+    tx.execute(
+        "INSERT INTO es_settings_hist (profile_id, at, value) VALUES (?1, ?2, ?3)",
+        params![profile, helm_core::now_ms(), to_value(s).to_string()],
+    )?;
+    Ok(())
+}
+
+/// The person's record in force at `at`: the newest save at or before it. None when nothing was
+/// saved yet then, so nothing that arrived then counts as on.
+fn settings_at(conn: &Connection, profile: &str, at: i64) -> Option<EsSettings> {
+    conn.query_row(
+        "SELECT value FROM es_settings_hist WHERE profile_id = ?1 AND at <= ?2
+         ORDER BY at DESC, rowid DESC LIMIT 1",
+        params![profile, at],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    .map(|v| parse(&v, false).unwrap_or_default())
+}
+
+/// A chat's switch in force at `at`: the newest change at or before it, follow when every change
+/// came later. A chat with no history at all (one that carried its switch over from the session or
+/// the PC before it) has had today's switch from its start.
+fn chat_mode_at(conn: &Connection, chat_id: &str, at: i64) -> EsChatMode {
+    conn.query_row(
+        "SELECT COALESCE(
+             (SELECT mode FROM es_chat_hist WHERE chat_id = ?1 AND at <= ?2
+              ORDER BY at DESC, rowid DESC LIMIT 1),
+             (SELECT mode FROM es_chat WHERE chat_id = ?1
+              AND NOT EXISTS (SELECT 1 FROM es_chat_hist WHERE chat_id = ?1)),
+             'follow')",
+        params![chat_id, at],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|m| EsChatMode::parse(&m))
+    .unwrap_or(EsChatMode::Follow)
 }
 
 /// A chat's own switch (`follow` when it has none).
@@ -242,16 +292,21 @@ pub fn set_chat_mode(tx: &Transaction<'_>, chat_id: &str, mode: EsChatMode) -> R
     if !exists {
         return Err("That chat does not exist.".into());
     }
-    match mode {
+    let written = match mode {
         EsChatMode::Follow => tx.execute("DELETE FROM es_chat WHERE chat_id = ?1", [chat_id]),
         m => tx.execute(
             "INSERT INTO es_chat (chat_id, mode) VALUES (?1, ?2)
              ON CONFLICT(chat_id) DO UPDATE SET mode = excluded.mode",
             params![chat_id, m.as_str()],
         ),
-    }
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    };
+    written.map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO es_chat_hist (chat_id, at, mode) VALUES (?1, ?2, ?3)",
+        params![chat_id, helm_core::now_ms(), mode.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Whether a chat runs on another computer than this one (its worker, and so its messages,
@@ -377,6 +432,40 @@ pub fn effective(
         Some(Standing::Outside { until }) => {
             answer(false, EsActiveReason::OutsideWindow, Some(until))
         }
+    }
+}
+
+/// Whether the layer was on for this person and chat when a message arrived: the records in force
+/// at that moment, not today's. A message that arrived before the first record is not on, so
+/// turning the layer on never translates what is already there.
+pub fn arrived_active(
+    conn: &Connection,
+    profile: &str,
+    chat_id: &str,
+    at: i64,
+    zone: &dyn Zone,
+) -> bool {
+    if chat_is_remote(conn, chat_id) {
+        return false;
+    }
+    match chat_mode_at(conn, chat_id, at) {
+        EsChatMode::Off => return false,
+        EsChatMode::On => return true,
+        EsChatMode::Follow => {}
+    }
+    let Some(s) = settings_at(conn, profile, at) else {
+        return false;
+    };
+    if !s.enabled {
+        return false;
+    }
+    if s.off_until.is_some_and(|u| u > at) {
+        return false;
+    }
+    match s.window.as_ref().and_then(|w| standing(w, at, zone)) {
+        None => true,
+        Some(Standing::Inside { .. }) => true,
+        Some(Standing::Outside { .. }) => false,
     }
 }
 
@@ -558,11 +647,58 @@ impl Spanish {
         }
     }
 
+    /// The first run with the layer already set: write down what is in force now, so the messages
+    /// that arrived before this moment are not translated (turning it on must not translate what
+    /// is already there), while the renderings already stored keep showing.
+    fn baseline_history(&self, now: i64) {
+        let _ = self.db.write(|tx| {
+            let mut st = tx.prepare("SELECT profile_id FROM es_settings")?;
+            let ids = st
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<R<Vec<_>>>()?;
+            for id in &ids {
+                let any: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM es_settings_hist WHERE profile_id = ?1)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if any {
+                    continue;
+                }
+                let s = load(tx, id);
+                tx.execute(
+                    "INSERT INTO es_settings_hist (profile_id, at, value) VALUES (?1, ?2, ?3)",
+                    params![id, now, to_value(&s).to_string()],
+                )?;
+            }
+            let mut st = tx.prepare("SELECT chat_id, mode FROM es_chat")?;
+            let chats = st
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<R<Vec<_>>>()?;
+            for (chat, mode) in &chats {
+                let any: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM es_chat_hist WHERE chat_id = ?1)",
+                    [chat],
+                    |r| r.get(0),
+                )?;
+                if any {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO es_chat_hist (chat_id, at, mode) VALUES (?1, ?2, ?3)",
+                    params![chat, now, mode],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        });
+    }
+
     /// Start the work that belongs to running: remove old events and keep one timer that wakes at
     /// the next moment any person's answer changes. Reads one small table; loads no word list.
     pub fn start(self: &Arc<Self>) {
         let now = helm_core::now_ms();
         let _ = self.db.write(|tx| schema::prune_events(tx, now));
+        self.baseline_history(now);
         let weak: Weak<Spanish> = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("spanish-timer".into())

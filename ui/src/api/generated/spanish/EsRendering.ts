@@ -13,7 +13,13 @@ export type EsRendering = { messageId: number, state: EsRenderState,
 /**
  * One plain sentence saying why, when there is no Spanish.
  */
-reason: string | null, mode: EsMode | null, 
+reason: string | null, 
+/**
+ * The reader may still ask for this one although the layer did not put it into Spanish on its
+ * own: true when it arrived while the view was off (an older message, or one from outside the
+ * hours). The interface then still offers "Show in Spanish" for it.
+ */
+askable: boolean, mode: EsMode | null, 
 /**
  * The Spanish, with code, paths and links exactly as written.
  */
