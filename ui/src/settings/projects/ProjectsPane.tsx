@@ -228,7 +228,7 @@ export function ProjectsPane() {
       </section>
       <section className="sp-section" aria-labelledby="sp-projects">
         <h3 id="sp-projects">Boards</h3>
-        <p className="sp-help">Where chats are shown. Each board has a folder its new chats start in.</p>
+        <p className="sp-help">Where chats are shown. Each board has one folder on this PC, and its chats work in it.</p>
         <div className="sp-actions">
           <Button onClick={() => openNewProject({ noChat: true })} data-testid="settings-new-project">
             New project…

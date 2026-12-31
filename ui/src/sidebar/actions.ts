@@ -19,6 +19,8 @@ export interface ActionDeps {
   data: SidebarData;
   undo: UndoStack;
   onError: (message: string) => void;
+  /** Ask for a project's folder: a chat moves there only once it has one. */
+  chooseFolder?: (projectId: string) => void;
 }
 
 function message(e: unknown): string {
@@ -74,7 +76,14 @@ export class SidebarActions {
   async move(row: SidebarRow, a: ChatOrganizeArgs, label: string): Promise<void> {
     const back = this.placement(row);
     const leavesFolder = !!a.groupProjectId && a.groupProjectId !== row.groupProjectId && !this.fromBoard(row);
-    const ok = await this.run(() => this.organize(a).then(() => true));
+    const moved = this.organize(a).then(
+      () => true,
+      (e: unknown) => {
+        if (a.groupProjectId && (e as { code?: string }).code === 'needs_folder') this.d.chooseFolder?.(a.groupProjectId);
+        throw e;
+      },
+    );
+    const ok = await this.run(() => moved);
     if (!ok || leavesFolder) return;
     this.d.undo.push({
       label,

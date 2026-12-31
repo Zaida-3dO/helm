@@ -289,7 +289,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const queueStore = useMemo(() => new QueueStore(queueOps(api)), [api]);
   const queueSnap = useSyncExternalStore(queueStore.subscribe, queueStore.getSnapshot);
   const undo = sidebarUndo;
-  const act = useMemo(() => new SidebarActions({ api, pops, ops, data, undo, onError: setError }), [api, pops, ops, data, undo]);
+  const act = useMemo(() => new SidebarActions({ api, pops, ops, data, undo, onError: setError, chooseFolder: openPrimaryFolder }), [api, pops, ops, data, undo]);
   const now = useNow();
 
   useEffect(() => data.connect(bus), [data, bus]);
