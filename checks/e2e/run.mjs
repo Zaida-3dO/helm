@@ -63,7 +63,12 @@ const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
 const target = process.env.CARGO_TARGET_DIR ? path.resolve(process.env.CARGO_TARGET_DIR) : path.join(repo, "target");
 env.HELM_EXE ??= path.join(target, "debug", exe("helm"));
 env.HELM_E2E_LAUNCHER_EXE ??= path.join(target, "debug", exe("helm-launcher"));
-env.HELM_E2E_HUB_EXE ??= path.join(repo, "hub", "target", "debug", exe("helm-hub"));
+// The hub is its own workspace: a build made with CARGO_TARGET_DIR set lands beside the rest,
+// and one made without it lands in the hub's own folder. Take whichever build is there.
+const hubSpots = process.env.CARGO_TARGET_DIR
+  ? [path.join(target, "debug", exe("helm-hub")), path.join(repo, "hub", "target", "debug", exe("helm-hub"))]
+  : [path.join(repo, "hub", "target", "debug", exe("helm-hub"))];
+env.HELM_E2E_HUB_EXE ??= hubSpots.find((p) => fs.existsSync(p)) ?? hubSpots[0];
 
 const HUB = [env.HELM_E2E_HUB_EXE, "`cargo build` in hub/"];
 const NEEDS = {
