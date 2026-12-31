@@ -328,11 +328,11 @@ export class SpanishStore {
 
   // ---- The reader's choices ----
 
-  /** The reader translated a selection that touches these rows: their views carry it. */
   chatOfRow(rowId: number): string | undefined {
     return this.rowChat.get(rowId);
   }
 
+  /** The reader translated a selection that touches these rows: their views carry it. */
   noteSpan(rowIds: number[], text: string): void {
     for (const id of rowIds) {
       const chat = this.rowChat.get(id);

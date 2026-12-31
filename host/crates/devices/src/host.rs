@@ -2164,7 +2164,19 @@ impl ChatPort for HostPort {
                 let seen = match out.get_mut("paths").and_then(Value::as_array_mut) {
                     Some(paths) => {
                         paths.retain(|p| p.as_str().is_some_and(may_see));
-                        !paths.is_empty()
+                        // One match left is the answer, not a list to pick from.
+                        if let [only] = paths.as_slice() {
+                            let path = only.as_str().unwrap_or_default().to_owned();
+                            let kind = if std::path::Path::new(&path).is_dir() {
+                                "dir"
+                            } else {
+                                "file"
+                            };
+                            out = serde_json::json!({"path": path, "kind": kind});
+                            true
+                        } else {
+                            !paths.is_empty()
+                        }
                     }
                     None => may_see(out.get("path").and_then(Value::as_str).unwrap_or_default()),
                 };

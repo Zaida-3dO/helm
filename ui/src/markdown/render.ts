@@ -30,8 +30,8 @@ export interface RenderOptions {
 }
 
 interface RenderState extends Required<RenderOptions> {
-  /** The absolute folders the text names (see scanFolders): they ride a bare-name `path` link, so
-   *  the name clicked in the same message is looked for under them before the chat's own folder. */
+  /** The absolute folders the text names (see scanFolders): they ride a relative `path` link, so
+   *  a name the chat's own folder does not hold is looked for near them. */
   folders: string[];
 }
 
@@ -113,9 +113,9 @@ const FOLDER_RUN = /(?<![A-Za-z0-9_:/\\])(?:[A-Za-z]:[\\/]|~[\\/]|\/[A-Za-z]\/)[
 const MAX_FOLDERS = 8;
 
 /**
- * The absolute folders the message text names. A bare file name written in the same message is
- * looked for under each of them before the chat's own folder, so a reply that says "in
- * C:\reports there is the file report.md" opens the right one when the bare name is clicked.
+ * The absolute paths the message text names. A relative path written in the same message that the
+ * chat's own folder does not hold is looked for near them, so a reply that says "in C:\reports
+ * there is the file report.md" opens the right one when the bare name is clicked.
  * Line suffixes are dropped and trailing separators trimmed; a run too short to be a path, or one
  * inside a longer word, never counts.
  */

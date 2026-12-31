@@ -148,15 +148,20 @@ const MAX_PATHS: usize = 300;
 /// tools were given (files read and written, commands run) and the files its commands changed.
 pub fn chat_paths(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<String>> {
     // A Bash call's changes are logged beside it, under `s:` where the call itself is `t:`.
+    // The newest rows are picked by id first: joined before the cut, a long chat's whole log
+    // would be read and sorted on every click.
     let mut st = tx.prepare(
-        "SELECT m.tool_name IS NOT NULL, m.text, e.raw, s.raw FROM messages m
+        "SELECT m.tool_name IS NOT NULL, m.text, e.raw, s.raw
+         FROM (SELECT id FROM messages
+               WHERE chat_id = ?1 AND active = 1
+                 AND (tool_name IS NOT NULL OR role IN ('user', 'assistant'))
+               ORDER BY sequence DESC, id DESC LIMIT ?2) pick
+         JOIN messages m ON m.id = pick.id
          LEFT JOIN entries e ON e.chat_id = m.chat_id AND e.entry_id = m.entry_id
            AND m.tool_name IS NOT NULL
          LEFT JOIN entries s ON s.chat_id = m.chat_id AND m.tool_name = 'Bash'
            AND s.entry_id = 's:' || substr(m.entry_id, 3)
-         WHERE m.chat_id = ?1 AND m.active = 1
-           AND (m.tool_name IS NOT NULL OR m.role IN ('user', 'assistant'))
-         ORDER BY m.sequence DESC, m.id DESC LIMIT ?2",
+         ORDER BY m.sequence DESC, m.id DESC",
     )?;
     let mut rows = st.query(params![chat_id, PATH_ROWS as i64])?;
     let mut out = Paths::default();

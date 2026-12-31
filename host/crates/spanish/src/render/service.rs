@@ -1902,8 +1902,9 @@ impl Renderer {
                 .is_ok_and(|route| {
                     self.wait_quiet_or(&route, || lock(&self.looked_at).contains(&key))
                 });
-            lock(&self.looked_at).remove(&key);
-            if !quiet {
+            // Switched off during the wait, or no room: left out.
+            if !quiet || chat.is_some_and(|c| !self.still_on(&job.profile, std::iter::once(c))) {
+                lock(&self.looked_at).remove(&key);
                 return;
             }
         }
@@ -1966,6 +1967,7 @@ impl Renderer {
                 self.pause(&key, state, &why, helm_core::now_ms(), PAUSE_MS);
             }
         }
+        lock(&self.looked_at).remove(&key);
         // The card looks again (it polls while it is open), so the event only names the sentence.
         self.events.emit(
             AppEvent::new("spanish")

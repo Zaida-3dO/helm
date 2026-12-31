@@ -12,7 +12,7 @@
 //! explained rather than silently ignored.
 
 use crate::private::PrivateRoots;
-use crate::viewer::{admit, ReadError};
+use crate::viewer::{admit, ReadError, PRIVATE_MESSAGE};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -173,13 +173,19 @@ fn search(
     };
     let above = |p: &String| {
         let p = p.replace('/', "\\");
+        // Git Bash's `/c/…` keeps its leading slash, or it would read as relative.
+        let lead = if p.starts_with('\\') && !p.starts_with("\\\\") {
+            "\\"
+        } else {
+            ""
+        };
         let mut parts: Vec<&str> = p.split('\\').filter(|s| !s.is_empty()).collect();
         let mut out = Vec::new();
         parts.pop();
         // Never the drive itself: a name found there says nothing about this chat.
         while parts.len() > 2 {
             parts.pop();
-            out.push(format!("{}\\{rel}", parts.join("\\")));
+            out.push(format!("{lead}{}\\{rel}", parts.join("\\")));
         }
         out
     };
@@ -189,16 +195,28 @@ fn search(
 }
 
 /// The words for a relative path found nowhere: what was asked for and where Helm looked.
-fn looked_in(raw: &str, folder: Option<&Path>, known: &[&String]) -> String {
+fn looked_in(
+    raw: &str,
+    home: Option<&Path>,
+    folder: Option<&Path>,
+    known: &[&String],
+    roots: &PrivateRoots,
+) -> String {
     let mut dirs: Vec<String> = Vec::new();
+    // Only folders that are there are named: a path read out of a sentence may have run on into
+    // the next words. A share is refused before the disk is touched.
+    let there = |p: &str| {
+        let abs = to_absolute(p, home, None).ok()?;
+        let path = admit(&abs.to_string_lossy(), roots).ok()?;
+        path.is_dir()
+            .then(|| path.to_string_lossy().replace('/', "\\"))
+    };
     let chat = folder.map(|f| f.to_string_lossy().replace('/', "\\"));
-    let used = known.iter().map(|p| {
+    let used = known.iter().filter_map(|p| {
         let p = p.replace('/', "\\");
+        let p = p.trim_end_matches('\\');
         // A path that names a file stands for its folder.
-        match p.rsplit_once('\\') {
-            Some((parent, name)) if name.contains('.') => parent.to_owned(),
-            _ => p,
-        }
+        there(p).or_else(|| there(p.rsplit_once('\\')?.0))
     });
     for d in chat.into_iter().chain(used) {
         if !dirs.iter().any(|o| o.eq_ignore_ascii_case(&d)) {
@@ -209,6 +227,7 @@ fn looked_in(raw: &str, folder: Option<&Path>, known: &[&String]) -> String {
     dirs.truncate(3);
     let rest = match more {
         0 => String::new(),
+        1 => " and 1 other folder this chat has used".to_owned(),
         n => format!(" and {n} other folders this chat has used"),
     };
     format!(
@@ -231,6 +250,8 @@ pub fn resolve(
     roots: &PrivateRoots,
 ) -> Result<Resolved, String> {
     if is_relative(raw) {
+        // Why the chat's own folder could not be read, said when the name is found nowhere else.
+        let mut refused = None;
         if folder.is_some() {
             let abs = to_absolute(raw, home, folder)?;
             match admit(&abs.to_string_lossy(), roots) {
@@ -240,16 +261,21 @@ pub fn resolve(
                     Err(_) => {}
                 },
                 Err(ReadError::NotFound) => {}
-                Err(other) => return Err(other.message()),
+                Err(ReadError::Refused(m)) if m == PRIVATE_MESSAGE => return Err(m),
+                // A folder behind a link, say: the same name may be somewhere it can be read.
+                Err(other) => refused = Some(other.message()),
             }
         }
         let places = places();
         if let Some(found) = search(raw, home, hints, &places, roots) {
             return Ok(found);
         }
+        if let Some(why) = refused {
+            return Err(why);
+        }
         let known: Vec<&String> = hints.iter().chain(&places).collect();
         if folder.is_some() || !known.is_empty() {
-            return Err(looked_in(raw, folder, &known));
+            return Err(looked_in(raw, home, folder, &known, roots));
         }
     }
     let abs = to_absolute(raw, home, folder)?;
@@ -400,6 +426,15 @@ mod tests {
             assert_eq!(got.unwrap(), want, "{raw}");
         }
 
+        // Above a path written Git Bash's way.
+        let c = text("tree/ui/src/links.ts");
+        let bash = [format!("/{}{}", &c[..1], c[2..].replace('\\', "/"))];
+        std::fs::write(at("tree/README.md"), "x").unwrap();
+        assert_eq!(
+            resolve("README.md", None, Some(&f), &[], || bash.to_vec(), &roots).unwrap(),
+            file("tree/README.md")
+        );
+
         // Found nowhere: the name and where Helm looked, the chat's folder first.
         let missing = resolve(
             "gone.ts",
@@ -417,6 +452,14 @@ mod tests {
         assert!(
             missing.ends_with("other folders this chat has used."),
             "{missing}"
+        );
+        // Two paths read as one out of a sentence name no folder.
+        let glued = [format!("{} and {}", text("work/index.html"), text("one"))];
+        let missing =
+            resolve("gone.ts", None, Some(&f), &[], || glued.to_vec(), &roots).unwrap_err();
+        assert_eq!(
+            missing,
+            format!("Not found: gone.ts. Looked in {}.", text("chat"))
         );
 
         // A hint the gate refuses is skipped, and a chat with no folder still finds by name.
