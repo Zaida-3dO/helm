@@ -3,7 +3,7 @@
 // (sender.ts); the hover text says it in words. The time sits in the row's hover actions. Helm's own words are quiet lines instead: no bubble.
 
 import { useEffect, useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from 'react';
-import type { MessageRow } from '../api/types.ts';
+import type { MessageRow, TelegramSent } from '../api/types.ts';
 import type { Run } from '../schedules/api.ts';
 import { dateTimeText, nextRunWords, scheduleCardFacts } from '../schedules/model.ts';
 import { scheduleStoreFor } from '../schedules/store.ts';
@@ -16,6 +16,7 @@ import { IconBell, IconChat, IconMic, IconMonitor, IconPage, IconPaperPlane, Ico
 import type { sentRef } from './cards.ts';
 import { Glyph } from './icons.tsx';
 import { Markdown } from './Markdown.tsx';
+import { MessageRefs } from './MessageRefs.tsx';
 import type { RowContext } from './Rows.tsx';
 import { messageTimeFull, messageTimeLabel } from './rowMeta.ts';
 import { helmLine, isLong, summaryOf, type Sender, type SenderKind } from './sender.ts';
@@ -350,6 +351,33 @@ export function SentBubble({ sent, row, ctx }: { sent: NonNullable<ReturnType<ty
             <Name onClick={() => openChat(ctx, sent.chatId)}>{sent.title}</Name>
           </Line>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** A message that went to the person's phone on Telegram, as their Telegram chat shows it: the
+ * whole text as it was written for Telegram — its bold, italics and folded quotes render here —
+ * the sending chat's title a link back to it, and the file as a chip. Rows written before the
+ * message was carried whole show the old muted line instead. */
+export function TelegramSentBubble({ sent, row, ctx }: { sent: TelegramSent; row: MessageRow; ctx: RowContext }) {
+  const fromChat = sent.fromChat;
+  const refs = sent.file
+    ? [{ kind: 'file', name: sent.file.name, target: sent.file.path }]
+    : undefined;
+  return (
+    <div className="said-stack">
+      <Line kind="telegram" tip="Sent to the person's phone on Telegram" timestamp={row.timestamp}>
+        <span>Sent to you on Telegram by</span>
+        {fromChat ? (
+          <Name onClick={() => openChat(ctx, fromChat)}>{sent.from}</Name>
+        ) : (
+          <b>{sent.from}</b>
+        )}
+      </Line>
+      <div className="bubble" data-testid="telegram-sent-bubble" title={messageTimeLabel(row.timestamp, Date.now())}>
+        <Markdown text={sent.text} onLink={(t) => ctx.onLink(t, row.chatId)} />
+        <MessageRefs refs={refs} />
       </div>
     </div>
   );

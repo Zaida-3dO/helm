@@ -8,8 +8,9 @@
 //!   Telegram has accepted the file. A send with an attachment never waits in the queue. It goes
 //!   to the person the chat belongs to, or to the one `to` names, by that person's own switches
 //!   and hourly limits. Text alone is refused from a person's Telegram chat to that same person
-//!   (its answers already go there), and every send is refused while the line is down ("nothing was sent"), and past
-//!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
+//!   when that turn itself came from their phone (its answer already goes there); a turn set off
+//!   in Helm sends as any other. Every send is refused while the line is down ("nothing was sent"),
+//!   and past [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
 //!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
 //!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
 //! - **Away alerts.** While the user is away (AFK) and the line is up, a chat that newly needs
@@ -44,7 +45,7 @@ use crate::tg_ledger;
 use crate::tg_quiet;
 use base64::Engine as _;
 use helm_afk::monitor::Source;
-use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
+use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
@@ -278,15 +279,18 @@ pub(crate) fn owner_channel(
     Ok(channel_of(profile, profile_dir))
 }
 
-/// Write what was sent to the user on Telegram into that channel's Telegram chat: a line in its
-/// transcript, and a note for its agent with the next message. Not for the Telegram chat's own
-/// sends.
+/// Write what was sent to the user on Telegram into that channel's Telegram chat: the message
+/// itself, whole and as it was written for Telegram, so the chat shows it as a message rather
+/// than a cut-off line, and a note for its agent with the next message. Not for the Telegram
+/// chat's own sends. `file` is the file that went with it, when there was one: its name and size
+/// ride the note to the agent, and the row shows it as an attachment.
 pub(crate) fn record_sent(
     rt: Option<&ChatRuntime>,
     ch: &Channel,
     from: &str,
     text: &str,
     caller: Option<&str>,
+    file: Option<(&Path, u64)>,
 ) {
     let Some(tag) = &ch.tg_chat else {
         return;
@@ -294,17 +298,38 @@ pub(crate) fn record_sent(
     if Some(tag.as_str()) == caller {
         return;
     }
+    let file_name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     if let Some(rt) = rt {
-        let line: String = text.chars().take(600).collect();
-        // With the sender's link, a reply to a long one can be followed back to it.
-        let link = caller.map_or_else(String::new, |id| format!(" (helm://chats/{id})"));
-        rt.add_context_row(
+        let line = text.trim();
+        let sent = helm_chats::types::TelegramSent {
+            from: from.to_owned(),
+            from_chat: caller.map(str::to_owned),
+            text: line.to_owned(),
+            file: file.map(|(path, bytes)| helm_chats::types::TelegramFile {
+                name: file_name(path),
+                bytes,
+                path: path.display().to_string(),
+            }),
+        };
+        let shown = match file {
+            Some((path, _)) => format!("{line} [file: {}]", file_name(path)),
+            None => line.to_owned(),
+        };
+        rt.add_telegram_row(
             tag,
-            ContextKind::Telegram,
-            &format!("Sent to you on Telegram by {from}{link}: {line}"),
+            &format!("Sent to you on Telegram by {from}: {shown}"),
+            sent,
         );
     }
-    if telegram::remember_sent(&ch.paths.sent, from, text).is_err() {
+    let note = match file {
+        Some((path, bytes)) => format!("{text} [file: {}, {bytes} bytes]", file_name(path)),
+        None => text.to_owned(),
+    };
+    if telegram::remember_sent(&ch.paths.sent, from, &note).is_err() {
         log::warn!("relay: the note of an alert sent could not be saved");
     }
 }
@@ -657,9 +682,17 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     let to = a.get("to").and_then(Value::as_str);
     let who = recipient(&db, &dir, &ctx.caller_chat_id, to)
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was sent.")))?;
-    if who.own_chat && attach.is_none() {
+    // The refusal is for the turn that came from the person's phone: its answer reaches them
+    // there, and a send would say the same thing twice. A turn set off in Helm — typed here, a
+    // schedule's run, another chat's message — reaches only this window, so a send from it is
+    // the only way to the phone, and it goes through like any other.
+    let on_the_phone = matches!(
+        asked::set_off_by(&db, &ctx.caller_chat_id, helm_core::now_ms()).as_deref(),
+        Some("telegram") | Some("voice") | Some("speaker")
+    );
+    if who.own_chat && attach.is_none() && on_the_phone {
         return Err(ToolError::refused(
-            "This is the person's own Telegram chat: write the text as your answer, which reaches them there. Nothing was sent. A file does go from here, as attachment.",
+            "This is the person's own Telegram chat and this turn came from there: write the text as your answer, which reaches them there. Nothing was sent. A file does go from here, as attachment.",
         ));
     }
     let quote = a.get("asked").and_then(Value::as_str);
@@ -779,7 +812,14 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             ));
         }
         let rt = ctx.services.get::<ChatRuntime>();
-        record_sent(rt.as_deref(), &ch, from, text, Some(&ctx.caller_chat_id));
+        record_sent(
+            rt.as_deref(),
+            &ch,
+            from,
+            text,
+            Some(&ctx.caller_chat_id),
+            None,
+        );
         spend(&asked);
         return Ok(json!({ "sent": true }));
     };
@@ -848,14 +888,16 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         out["note"] = json!(notes.join("; "));
     }
     let rt = ctx.services.get::<ChatRuntime>();
-    // The Telegram chat's note carries the text with the file's name and size, so a reply to it
-    // there makes sense even when the caption went on the phone. Never the file's content.
+    // The Telegram chat's row carries the whole text with the file as an attachment, and its note
+    // to the agent the file's name and size, so a reply to either makes sense even when the
+    // caption went on the phone. Never the file's content.
     record_sent(
         rt.as_deref(),
         &ch,
         from,
-        &format!("{text} [file: {name}, {size} bytes]"),
+        text,
         Some(&ctx.caller_chat_id),
+        Some((path.as_path(), size as u64)),
     );
     Ok(out)
 }
@@ -1034,6 +1076,7 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
         from,
         &format!("asked: {question}"),
         Some(&ctx.caller_chat_id),
+        None,
     );
     Ok(json!({ "asked": true, "askId": id }))
 }
@@ -1123,7 +1166,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         )
         .guidelines(concat!(
             telegram_markup!(),
-            "\nA message is headed by this chat's title when it goes straight to the phone rather than through the person's Telegram chat. One for another person goes by that person's own queue and says whose chat it came from.\nAttachments: images (.jpg .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, everything else, bigger images included, as a document. The title and text together, up to 1024 characters, go as the file's caption in one message; longer text arrives as a second message after the file. Never handed over: files in sign-in stores, ssh and key folders, .env files and browsers' saved passwords. A send with an attachment never waits in the queue: it goes straight to the hub, which uploads it and reports back, and a refusal, timeout or drop says so plainly. A person's own Telegram chat hands them a file this way too; its text is simply its answer. The path is refused when it is relative, not a plain local path (a network share, device path or alternate stream), missing, unreadable or over the cap."
+            "\nA message is headed by this chat's title when it goes straight to the phone rather than through the person's Telegram chat. One for another person goes by that person's own queue and says whose chat it came from.\nAttachments: images (.jpg .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, everything else, bigger images included, as a document. The title and text together, up to 1024 characters, go as the file's caption in one message; longer text arrives as a second message after the file. Never handed over: files in sign-in stores, ssh and key folders, .env files and browsers' saved passwords. A send with an attachment never waits in the queue: it goes straight to the hub, which uploads it and reports back, and a refusal, timeout or drop says so plainly. A person's own Telegram chat hands them a file this way too: a turn that came from their phone answers with its reply, and one set off in Helm sends from here as anywhere. The path is refused when it is relative, not a plain local path (a network share, device path or alternate stream), missing, unreadable or over the cap."
         ))
         .self_locking()
         .timeout_ms(135_000),
@@ -1652,7 +1695,14 @@ pub fn watch_away(
                         // Alerts share the chats' hourly cap; one not sent is tried again next look.
                         let (rt2, text, ch2) = (rt.clone(), alert.text.clone(), ch.clone());
                         let _ = tokio::task::spawn_blocking(move || {
-                            record_sent(Some(&rt2), &ch2, "Helm, while you were away", &text, None)
+                            record_sent(
+                                Some(&rt2),
+                                &ch2,
+                                "Helm, while you were away",
+                                &text,
+                                None,
+                                None,
+                            )
                         })
                         .await;
                         a.sent(alert.keys);
@@ -1976,5 +2026,114 @@ mod tests {
             anon.get("personId").is_none(),
             "an unlinked profile claims no person: {anon}"
         );
+    }
+
+    /// The refusal in a person's own Telegram chat is for the turn that came from their phone:
+    /// its answer reaches them there, and a send would say the same thing twice. A turn set off
+    /// in Helm — typed here, a schedule's run — reaches only this window, so its send goes
+    /// through like any other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_own_chat_refusal_reads_what_set_the_turn_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        helm_profiles::register_migrations(&mut reg);
+        let db = Arc::new(Database::open(&dir.path().join("t.db"), &reg).unwrap());
+        let home = db
+            .write(|tx| {
+                let home = helm_profiles::store::ensure_home(tx, 1).unwrap().id;
+                tx.execute(
+                    "UPDATE profiles SET name = 'Alex', hub_person_id = 'pa' WHERE id = ?1",
+                    [&home],
+                )?;
+                tx.execute(
+                    "INSERT INTO projects (id, name, created_at) VALUES ('p', 'P', 1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO chats (id, project_id, title, profile_id, created_at, updated_at)
+                     VALUES ('tg', 'p', 'Telegram chat', ?1, 1, 1)",
+                    [&home],
+                )?;
+                Ok::<_, rusqlite::Error>(home)
+            })
+            .unwrap();
+        let profile = helm_core::profile::Profile::open(&dir.path().join("prof")).unwrap();
+        let paths = crate::people::telegram_paths(&profile.dir, &home);
+        telegram::save_tag(
+            &paths.tag,
+            Some(&telegram::ActiveTag {
+                chat_id: "tg".into(),
+                started_at: 0,
+                tokens_at_start: 0,
+                gate_tokens: 0,
+            }),
+        )
+        .unwrap();
+        telegram::save_policy(
+            &paths.policy,
+            telegram::PolicyFile {
+                gate: false,
+                quiet: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (line, mut rx) = LineHandle::detached_for_tests();
+        line.set_online_for_tests();
+        let mut services = helm_ipc::Services::new();
+        services.insert(Arc::new(profile));
+        services.insert(db.clone());
+        services.insert(line.clone());
+        let services = Arc::new(services);
+        let ctx = || ToolCtx {
+            caller_chat_id: "tg".into(),
+            is_child: false,
+            tool_call_id: None,
+            origin: helm_hosttools::CallOrigin::Agent,
+            services: services.clone(),
+            events: Arc::new(helm_ipc::NullSink),
+            ops: None,
+        };
+        let say = |origin: &str, at: i64| {
+            db.write(|tx| {
+                tx.execute(
+                    "INSERT INTO submissions (id, chat_id, text, state, created_at)
+                     VALUES (?1, 'tg', 'a note', 'complete', ?2)",
+                    rusqlite::params![format!("s-{origin}"), at],
+                )?;
+                tx.execute(
+                    "INSERT INTO submission_meta (submission_id, origin) VALUES (?1, ?2)",
+                    rusqlite::params![format!("s-{origin}"), origin],
+                )
+            })
+            .unwrap();
+        };
+        let now = helm_core::now_ms();
+        // The turn came from their phone: its answer reaches them there, so the send is refused.
+        say("telegram", now - 3000);
+        let e = send(ctx(), json!({"text": "hello"}))
+            .await
+            .expect_err("the phone turn is refused")
+            .text();
+        assert!(e.contains("write the text as your answer"), "{e}");
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+        // The turn was typed in Helm: its words reach only this window, so the send goes through.
+        say("typed", now - 2000);
+        let out = send(ctx(), json!({"text": "hello"}))
+            .await
+            .expect("the typed turn sends");
+        assert_eq!(out["sent"], json!(true));
+        let (_, frame) = rx.try_recv().expect("the frame is on the line");
+        assert_eq!(frame["type"], "telegram_notify");
+        assert_eq!(frame["personId"], "pa");
+        assert_eq!(frame["text"], "Telegram chat: hello");
+        // A schedule's run reaches only this window too.
+        say("schedule", now - 1000);
+        send(ctx(), json!({"text": "hello"}))
+            .await
+            .expect("the schedule sends");
+        let (_, frame) = rx.try_recv().expect("the frame is on the line");
+        assert_eq!(frame["text"], "Telegram chat: hello");
     }
 }

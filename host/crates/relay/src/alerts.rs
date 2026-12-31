@@ -15,7 +15,7 @@ use crate::sink::Ctx;
 use crate::telegram::{self, SentNote};
 use crate::tg_ledger::{self, Kind, State};
 use crate::tg_sent::{self, SentKind};
-use helm_chats::types::ContextKind;
+use helm_chats::types::TelegramSent;
 
 /// What the pinned list and the digest are called in the note that goes with the person's next
 /// message.
@@ -76,11 +76,16 @@ fn noted(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
     })
     .map_err(|_| "it could not be noted".to_owned())?;
     if let Some(tag) = telegram::load_tag(&c.tag_path) {
-        let shown = telegram::cut_chars(&text, 600).0;
-        c.rt.add_context_row(
+        // The whole text, as it reached the phone: the row shows the alert as the message it was.
+        c.rt.add_telegram_row(
             &tag.chat_id,
-            ContextKind::Telegram,
-            &format!("Sent to you on Telegram: {shown}"),
+            &format!("Sent to you on Telegram: {text}"),
+            TelegramSent {
+                from: "Helm".to_owned(),
+                from_chat: None,
+                text,
+                file: None,
+            },
         );
     }
     Ok(())

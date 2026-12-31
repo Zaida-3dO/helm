@@ -48,6 +48,7 @@ export type {
   Submission,
   SubmissionActionKind as SubmissionAction,
   SubmissionState,
+  TelegramSent,
   ThreadState,
   TitleState,
   TranscriptPage,

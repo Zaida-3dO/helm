@@ -13,7 +13,7 @@ import { MessageRefs } from './MessageRefs.tsx';
 import { AskedCard } from './AskedCard.tsx';
 import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
-import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
+import { HelmLine, RolloverLine, RolloverNotice, SaidBubble, SenderLine, SentBubble, TelegramSentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
 import { accentOf, attributed, NOBODY, paletteFor, type People } from './people.ts';
 import { helmLine, isHere, senderOf } from './sender.ts';
@@ -344,6 +344,17 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       return (
         <div className={`row row-context row-rollover${place}`} {...common} role={noticeLive ? 'status' : undefined}>
           <RolloverNotice row={row} />
+        </div>
+      );
+    }
+    // A Telegram row carrying its message shows it as the message it was: a bubble with the whole
+    // text, the sending chat's title a link, and the file as a chip. Rows written before the
+    // message was carried whole keep the muted line below.
+    const telegram = kind === 'telegram' ? row.details?.telegram : undefined;
+    if (telegram) {
+      return (
+        <div className={`row row-user from-them named${place}`} {...common}>
+          <TelegramSentBubble sent={telegram} row={row} ctx={ctx} />
         </div>
       );
     }

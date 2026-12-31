@@ -751,6 +751,23 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
           await streamText(c, `You picked ${String(a.value ?? 'nothing')}. `, cancelled);
         }
       }
+      // "telegram": the row a send to the phone leaves in the person's own Telegram chat, as the
+      // message it was — the whole text, its marks, the sender and the file.
+      if (/telegram/i.test(text)) {
+        addRow(c, {
+          role: 'context',
+          text: 'Sent to you on Telegram by Weekend plan: <b>Done</b> — the shelves are full.',
+          details: {
+            contextKind: 'telegram',
+            telegram: {
+              from: 'Weekend plan',
+              fromChat: '11111111-2222-3333-4444-555555555555',
+              text: '<b>Done</b> — the shelves are full.\n• Milk\n• Bread\n<blockquote expandable>The full list is in the shared note, with the prices.</blockquote>',
+              file: { name: 'shopping-list.pdf', bytes: 20480, path: 'C:/Users/test/Documents/shopping-list.pdf' },
+            },
+          },
+        });
+      }
       // The working mode's stop check by eye: "stop" ends the turn with the quiet checking line,
       // then Helm's nudge arrives and the chat carries on with the default; "stop blocker" ends
       // on a Blocker row that counts in attention.

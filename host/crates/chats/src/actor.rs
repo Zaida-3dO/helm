@@ -145,6 +145,10 @@ pub(crate) enum Cmd {
         text: String,
         /// The roll-over numbers a notice row carries for its hover detail; absent otherwise.
         roll: Option<crate::types::RollInfo>,
+        /// The message a Telegram row records, so it shows as the message it was; absent
+        /// otherwise. Boxed as `GateVerdict` boxes its outcome: the enum travels back out of a
+        /// full channel, and a variant this size would make that trip heavy.
+        telegram: Option<Box<crate::types::TelegramSent>>,
     },
     /// Start the worker ahead of the first send ([`crate::runtime::ChatRuntime::prewarm`]):
     /// `get_state` only, so Claude Code's start-up runs while the user types.
@@ -1073,17 +1077,19 @@ impl Actor {
     }
 
     fn context_row(&mut self, kind: ContextKind, text: &str) {
-        self.context_row_with_roll(kind, text, None);
+        self.context_row_with_roll(kind, text, None, None);
     }
 
-    /// A context row carrying the roll-over numbers its hover detail reads.
+    /// A context row carrying the roll-over numbers its hover detail reads, and, for a Telegram
+    /// row, the message it records.
     fn context_row_with_roll(
         &mut self,
         kind: ContextKind,
         text: &str,
         roll: Option<crate::types::RollInfo>,
+        telegram: Option<Box<crate::types::TelegramSent>>,
     ) {
-        self.context_row_keyed("", kind, text, roll);
+        self.context_row_keyed("", kind, text, roll, telegram);
     }
 
     /// A context row with a chosen id: `key` when it is not empty, else a fresh uuid. A row
@@ -1095,6 +1101,7 @@ impl Actor {
         kind: ContextKind,
         text: &str,
         roll: Option<crate::types::RollInfo>,
+        telegram: Option<Box<crate::types::TelegramSent>>,
     ) {
         let id = if key.trim().is_empty() {
             format!("c:{}", uuid::Uuid::new_v4())
@@ -1109,6 +1116,7 @@ impl Actor {
             text: text.to_owned(),
             roll,
             asked: None,
+            telegram: telegram.map(|t| *t),
         }));
     }
 
@@ -1122,6 +1130,7 @@ impl Actor {
             text: asked.sentence(),
             roll: None,
             asked: Some(Box::new(asked)),
+            telegram: None,
         }));
     }
 
@@ -1204,7 +1213,12 @@ impl Actor {
             Cmd::Dispatch(sid) if self.others_wait(&sid) => self.hand_over(),
             Cmd::Dispatch(sid) => self.dispatch(&sid),
             Cmd::HandOver => self.hand_over(),
-            Cmd::ContextRow { kind, text, roll } => self.context_row_with_roll(kind, &text, roll),
+            Cmd::ContextRow {
+                kind,
+                text,
+                roll,
+                telegram,
+            } => self.context_row_with_roll(kind, &text, roll, telegram),
             Cmd::AfkSweep => {
                 let waiting: Vec<Interaction> =
                     self.live.lock().unwrap().thread.interactions.clone();
