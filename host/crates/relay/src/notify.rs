@@ -41,6 +41,7 @@ use crate::sink::ChatSink;
 use crate::telegram;
 use crate::tg_gate;
 use crate::tg_ledger;
+use crate::tg_quiet;
 use base64::Engine as _;
 use helm_afk::monitor::Source;
 use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
@@ -477,8 +478,9 @@ struct Recipient {
     name: String,
 }
 
-/// The request a message goes on, when it needs one: always for somebody else's phone, and for a
-/// person who gets only what was asked for. `Err` when it needs one and none was found.
+/// The request a message goes on. It needs one for somebody else's phone, and for a person who
+/// gets only what was asked for; for anyone else it is noted when there is one. `Err` when it needs
+/// one and none was found.
 fn request(
     db: &Database,
     dir: &Path,
@@ -487,8 +489,22 @@ fn request(
     quote: Option<&str>,
 ) -> Result<Option<Asked>, String> {
     let mine = r.from == r.ch.profile_id;
+    let parties = asked::Parties {
+        from: &r.from,
+        to: &r.ch.profile_id,
+        to_name: &r.name,
+    };
     if mine && !r.ch.policy.asked_only {
-        return Ok(None);
+        // Nothing has to be asked for here. What was goes with the message all the same: it is
+        // what lets one through in the quiet hours.
+        let now = helm_core::now_ms();
+        if let Some(quote) = quote {
+            let found = asked::find(db, dir, &parties, Some(quote), now).ok();
+            return Ok(found.map(Asked::Quoted));
+        }
+        let timed = asked::just_fired(db, chat, now)
+            .is_some_and(|at| tg_quiet::meant_for_them(&r.ch.policy, at));
+        return Ok(timed.then_some(Asked::Plain("a schedule of theirs, at its time")));
     }
     if mine {
         // They are talking to it on their phone, or set it to run: that is the request.
@@ -500,11 +516,6 @@ fn request(
             _ => {}
         }
     }
-    let parties = asked::Parties {
-        from: &r.from,
-        to: &r.ch.profile_id,
-        to_name: &r.name,
-    };
     asked::find(db, dir, &parties, quote, helm_core::now_ms()).map(|q| Some(Asked::Quoted(q)))
 }
 
@@ -660,6 +671,14 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         own_chat,
         ..
     } = who;
+    let quiet = tg_quiet::until(&ch.policy, helm_core::now_ms()).filter(|_| asked.is_none());
+    // A file does not wait in the queue, so in the quiet hours it would buzz the phone at once.
+    if let (Some(until), true, false) = (quiet, attach.is_some(), own_chat) {
+        let at = crate::tg_sent::clock_at(until);
+        return Err(ToolError::refused(format!(
+            "Nothing was sent: it is quiet until {at} on this person's phone, and a file cannot wait in the queue. Send the text without the file now (it is kept and told at {at}), and the file itself with app_schedule {{action: \"create\", timing: {{kind: \"once\"}}}} into this chat at {at}. If they asked for it now, send again with asked: their own words that ask for it."
+        )));
+    }
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
     // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
     // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
@@ -693,7 +712,10 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         return Ok(json!({
             "accepted": true,
             "delivered": false,
-            "note": "Queued for the person's Telegram chat, which decides whether and when it reaches them.",
+            "note": queued_note(
+                "Queued for the person's Telegram chat, which decides whether and when it reaches them.",
+                quiet,
+            ),
         }));
     }
     let line = ctx
@@ -838,6 +860,17 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     Ok(out)
 }
 
+/// The note on something queued, with what the quiet hours do to it while they hold it.
+fn queued_note(note: &str, quiet: Option<i64>) -> String {
+    match quiet {
+        None => note.to_owned(),
+        Some(until) => format!(
+            "{note} It is quiet until {} on their phone, so unless it is urgent it waits until then: carry on without it. If they asked for it now, send it again with asked: their own words that ask for it.",
+            crate::tg_sent::clock_at(until)
+        ),
+    }
+}
+
 fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
     let question = a
         .get("question")
@@ -955,12 +988,17 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
             )
         })
         .map_err(|_| ToolError::refused("The question could not be queued."))?;
+        let quiet = tg_quiet::until(&ch.policy, now)
+            .filter(|_| asked.is_none() && !tg_quiet::present(sink.seen.at(&ch.profile_id), now));
         spend(&asked);
         return Ok(json!({
             "asked": true,
             "askId": id,
             "delivered": false,
-            "note": "Queued for the person's Telegram chat, which decides when the question reaches their phone. Their answer comes back to you as usual.",
+            "note": queued_note(
+                "Queued for the person's Telegram chat, which decides when the question reaches their phone. Their answer comes back to you as usual.",
+                quiet,
+            ),
         }));
     }
     if !BUDGET.take(&ch.profile_id, helm_core::now_ms()) {
@@ -1016,9 +1054,9 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
              Telegram in Settings → Hub, and only where they are: Helm asks on Telegram while \
              their last activity was there or they are away from this PC, and refuses with \
              nothing asked while they work at the keys in Helm (ask it in this chat then), when \
-             approving is off, or when Helm's line to the hub is not connected. asked: only for a \
-             person who gets only what was asked for: their own words from the last day that ask \
-             to be asked this.",
+             approving is off, or when Helm's line to the hub is not connected. asked: their own words from \
+             the last day that ask to be asked this; needed for a person who gets only what was \
+             asked for, and what lets a question through in their quiet hours.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1054,7 +1092,9 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  leave it out for the person this chat belongs to. asked: needed with `to`, and \
                  for a person who gets only what was asked for: the words a person used to ask \
                  for this message, copied from what they wrote in the last day (\"send this to \
-                 Sam\", or Sam asking on their own Telegram). Helm checks that they wrote it. \
+                 Sam\", or Sam asking on their own Telegram). Helm checks that they wrote it. In a \
+                 person's quiet hours (usually 23:00 to 10:30) it is also what lets a message \
+                 through at once; without it the message is told when they end. \
                  Your own progress, questions and finished work are never a reason to write to \
                  someone else. attachment: path, the absolute path of a file on this PC (pictures \
                  up to 10 MiB, anything else up to 50 MiB; never a file where sign-in keys or \

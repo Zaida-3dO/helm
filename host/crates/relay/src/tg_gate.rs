@@ -22,6 +22,11 @@
 //! - **hold** — kept for the digest; questions and approvals cannot be held.
 //! - **drop** — gone, with a required reason; questions and approvals cannot be dropped.
 //!
+//! Several plain sends in one call go as one message ([`joined`]), and one that follows within
+//! [`APPEND_MS`] of the last joins that message by an edit, so a few small things buzz the phone
+//! once. In the person's quiet hours ([`crate::tg_quiet`]) a send that is neither urgent nor asked
+//! for is held, and all of it is told in one message when they end.
+//!
 //! A send that could not go out (the line is down) leaves the row pending for the fallback. A
 //! question whose buttons no longer wait is marked `dropped` "no longer open". Rows already
 //! decided answer "not open" and change nothing.
@@ -42,6 +47,7 @@ use crate::notify::{self, Channel};
 use crate::sink::{self, ChatSink};
 use crate::telegram;
 use crate::tg_ledger::{self, Kind, Row, State};
+use crate::tg_quiet;
 use crate::tg_sent::{self, OnPhone, SentKind, StandingStep};
 use chrono::{Local, TimeZone};
 use helm_chats::submit::{host_send, HostSend};
@@ -62,6 +68,11 @@ const MAX_OPTION: usize = 40;
 const MAX_REASON: usize = 300;
 /// Row ids are uuids; anything longer was not handed out by the ledger.
 const MAX_ID: usize = 64;
+
+/// The longest message several sends are joined into; what is over it goes as another one.
+const MAX_JOINED: usize = 3500;
+/// A plain send this soon after the last message joins it, as long as they have not written since.
+const APPEND_MS: i64 = 2 * 60_000;
 
 /// The mark in front of an urgent send.
 const URGENT_MARK: &str = "\u{26a0}\u{fe0f}";
@@ -371,10 +382,8 @@ fn mark_sent(
 ) -> rusqlite::Result<()> {
     tg_ledger::decide(tx, &row.id, State::Sent, Some(text), reason, None, now)?;
     if row.kind == Kind::Digest {
-        if let Some(digest) = &row.digest_id {
-            for r in tg_ledger::rows_in_digest(tx, digest)? {
-                tg_ledger::decide(tx, &r.id, State::Sent, Some(text), reason, None, now)?;
-            }
+        for r in tg_ledger::rows_in_digest(tx, &row.id)? {
+            tg_ledger::decide(tx, &r.id, State::Sent, Some(text), reason, None, now)?;
         }
     }
     Ok(())
@@ -671,6 +680,11 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
     // Whether a line went onto the standing message: the phone is brought up to date once, after
     // every decision is applied.
     let mut standing_changed = false;
+    // Plain sends wait until every decision is read, so that several go as one message. Each
+    // keeps its place in the answer.
+    let mut plain: Vec<Part<'_>> = Vec::new();
+    let quiet = tg_quiet::until(&ch.policy, now);
+    let there = tg_quiet::present(sink.as_ref().and_then(|s| s.seen.at(&ch.profile_id)), now);
     for d in decisions {
         let Some(row) = open.iter().find(|r| r.id == d.id) else {
             results.push(not_open(&d.id));
@@ -679,7 +693,9 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
         match plan_decision(row, &d) {
             Err(e) => results.push(json!({"id": &row.id, "state": row.state.as_str(), "note": e})),
             Ok(Action::Hold) => {
-                if mark(db, &row.id, State::Held, None, None, now) {
+                // Held in the quiet hours, it is told when they end, not at the digest's time.
+                let why = quiet.map(|_| tg_quiet::HELD);
+                if mark(db, &row.id, State::Held, None, why, now) {
                     results.push(json!({"id": &row.id, "state": "held"}));
                 } else {
                     results.push(not_open(&row.id));
@@ -706,6 +722,10 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                 reply_to,
                 urgent,
             }) => {
+                if let Some(until) = quiet.filter(|_| !urgent && tg_quiet::holds(row, there)) {
+                    results.push(keep_quiet(db, row, until, now));
+                    continue;
+                }
                 let html = line.as_ref().is_some_and(|l| l.has_feature(FEATURE_HTML));
                 let text = if urgent {
                     urgent_text(&text, html)
@@ -727,6 +747,17 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                         "state": row.state.as_str(),
                         "note": repeat_note(&e),
                     }));
+                    continue;
+                }
+                let news = matches!(row.kind, Kind::Message | Kind::Alert);
+                if news && !urgent && reply_to.is_none() && options.is_empty() {
+                    plain.push(Part {
+                        at: results.len(),
+                        row,
+                        text,
+                        reason: d.reason,
+                    });
+                    results.push(Value::Null);
                     continue;
                 }
                 if !notify::PHONE.take(&ch.profile_id, now) {
@@ -764,6 +795,11 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
             }
         }
     }
+    for parts in bundles(plain) {
+        for (at, answer) in send_plain(db, &ch, line.as_ref(), parts, now) {
+            results[at] = answer;
+        }
+    }
     let mut answer = json!({ "results": results });
     if standing_changed {
         if let Some(note) = standing_note(db, line.as_deref(), &ch, now) {
@@ -771,6 +807,179 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
         }
     }
     Ok(answer)
+}
+
+/// A send in the quiet hours that may not go yet. News is held, to be told with the rest when they
+/// end; a question stays open and is handed over again then, or as soon as the person is there.
+fn keep_quiet(db: &helm_core::db::Database, row: &Row, until: i64, now: i64) -> Value {
+    let at = tg_sent::clock_at(until);
+    let kept = if matches!(row.kind, Kind::Ask | Kind::Approval) {
+        db.write(|tx| tg_ledger::unmark_delivered(tx, &row.id))
+            .map(|_| row.state)
+    } else {
+        db.write(|tx| {
+            let why = Some(tg_quiet::HELD);
+            tg_ledger::decide(tx, &row.id, State::Held, None, why, None, now)
+        })
+        .map(|_| State::Held)
+    };
+    json!({
+        "id": &row.id,
+        "state": kept.unwrap_or(row.state).as_str(),
+        "note": format!("not sent: it is quiet until {at}, and it comes back to you then"),
+    })
+}
+
+/// One plain send of a call: where its answer goes, and what it says.
+struct Part<'a> {
+    at: usize,
+    row: &'a Row,
+    text: String,
+    reason: Option<String>,
+}
+
+/// The parts of one phone message, one under the other.
+fn joined<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    texts
+        .into_iter()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The plain sends as the messages they go in: all in one, unless that would be longer than
+/// [`MAX_JOINED`]. The same words twice are said once.
+fn bundles(parts: Vec<Part<'_>>) -> Vec<Vec<Part<'_>>> {
+    let mut out: Vec<Vec<Part<'_>>> = Vec::new();
+    let mut size = 0;
+    for p in parts {
+        let len = p.text.chars().count() + 2;
+        match out.last_mut() {
+            Some(last) if size + len <= MAX_JOINED => {
+                size += len;
+                last.push(p);
+            }
+            _ => {
+                size = len;
+                out.push(vec![p]);
+            }
+        }
+    }
+    out
+}
+
+/// Put plain sends on the phone as one message, or into the message that went a moment ago.
+fn send_plain(
+    db: &helm_core::db::Database,
+    ch: &notify::Channel,
+    line: Option<&Arc<LineHandle>>,
+    parts: Vec<Part<'_>>,
+    now: i64,
+) -> Vec<(usize, Value)> {
+    let every = |answer: &dyn Fn(&Part<'_>) -> Value| -> Vec<(usize, Value)> {
+        parts.iter().map(|p| (p.at, answer(p))).collect()
+    };
+    let Some(l) = line else {
+        return every(&|p| not_sent(p.row));
+    };
+    // As in [`send_row`]: open, sent and marked are one step.
+    let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let is_open = |p: &Part<'_>| {
+        matches!(
+            db.snapshot(|tx| tg_ledger::state_of(tx, &p.row.id)),
+            Ok(Some(State::Pending | State::Held))
+        )
+    };
+    let going: Vec<&Part<'_>> = parts.iter().filter(|p| is_open(p)).collect();
+    if going.is_empty() {
+        return every(&|p| not_open(&p.row.id));
+    }
+    let goes = |p: &Part<'_>| going.iter().any(|g| g.at == p.at);
+    let mut said: Vec<&str> = Vec::new();
+    for p in &going {
+        if !said.contains(&p.text.trim()) {
+            said.push(p.text.trim());
+        }
+    }
+    let text = joined(said);
+    let last = db
+        .snapshot(|tx| tg_sent::just_sent(tx, &ch.profile_id, now - APPEND_MS, now))
+        .ok()
+        .flatten()
+        .filter(|_| l.has_feature(FEATURE_TG_MESSAGE))
+        .filter(|(_, was)| was.chars().count() + text.chars().count() + 2 <= MAX_JOINED);
+    if let Some((number, was)) = last {
+        let whole = joined([was.as_str(), text.as_str()]);
+        let edit = TgMessageOp::Edit {
+            message_id: number,
+            text: &whole,
+        };
+        if on_line(l.tg_message(&ch.person, edit)).is_ok() {
+            let wrote = db.write(|tx| {
+                tg_sent::record_edit(tx, &ch.profile_id, number, &whole, now)?;
+                for p in &going {
+                    mark_sent(tx, p.row, &p.text, p.reason.as_deref(), now)?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            });
+            if wrote.is_err() {
+                log::warn!("relay: a send joined to the last message could not be noted");
+            }
+            return every(&|p| match goes(p) {
+                true => json!({"id": &p.row.id, "state": "sent", "messageId": number,
+                    "note": "added to the message that went a moment ago"}),
+                false => not_open(&p.row.id),
+            });
+        }
+        // The message is gone or cannot be changed: this goes as one of its own.
+    }
+    if !notify::PHONE.take(&ch.profile_id, now) {
+        // Too many for one hour: kept, not refused — the digest carries it.
+        let why = "the hourly limit for the phone is reached";
+        return every(&|p| {
+            if mark(db, &p.row.id, State::Held, None, Some(why), now) {
+                json!({"id": &p.row.id, "state": "held", "note": format!("held: {why}")})
+            } else {
+                not_open(&p.row.id)
+            }
+        });
+    }
+    let put = match put_message(l, &ch.person, &text, None) {
+        Ok(p) => p,
+        Err(e) => {
+            return every(&|p| {
+                json!({
+                    "id": &p.row.id,
+                    "state": p.row.state.as_str(),
+                    "note": format!("not sent: {}; it will fall back", clause(&e)),
+                })
+            })
+        }
+    };
+    let wrote = db.write(|tx| {
+        for p in &going {
+            mark_sent(tx, p.row, &p.text, p.reason.as_deref(), now)?;
+        }
+        let kind = SentKind::Message;
+        tg_sent::record_sent(tx, &ch.profile_id, put.number, kind, &text, false, now)
+    });
+    if wrote.is_err() {
+        // The phone has it; the ledger still shows it open and the fallback may send it again.
+        log::warn!("relay: a sent Telegram row could not be marked decided");
+    }
+    every(&|p| {
+        if !goes(p) {
+            return not_open(&p.row.id);
+        }
+        let mut answer = json!({"id": &p.row.id, "state": "sent"});
+        if let Some(n) = put.number {
+            answer["messageId"] = json!(n);
+        }
+        if going.len() > 1 {
+            answer["note"] = json!(format!("in one message with {} more", going.len() - 1));
+        }
+        answer
+    })
 }
 
 /// One `standing` decision, applied: the row's line goes onto the person's standing list under
@@ -1169,13 +1378,31 @@ impl GateLoop {
             if ch.policy.asked_only {
                 drop_unasked(env, ch, now);
             }
+            let quiet = Quiet {
+                until: tg_quiet::until(&ch.policy, now),
+                there: tg_quiet::present(env.sink.seen.at(&ch.profile_id), now),
+            };
             if env.line.state() == LineState::Online {
-                fallback(env, ch, now, scale);
+                fallback(env, ch, now, scale, &quiet);
             }
-            deliver(self, env, ch, now);
-            digest_look(self, env, ch, now);
+            deliver(self, env, ch, now, &quiet);
+            digest_look(self, env, ch, now, &quiet);
         }
         prune(self, env, now);
+    }
+}
+
+/// The quiet hours as one look finds them.
+struct Quiet {
+    /// When they end; `None` outside them.
+    until: Option<i64>,
+    /// Whether the person is on Telegram now.
+    there: bool,
+}
+
+impl Quiet {
+    fn holds(&self, row: &Row) -> bool {
+        self.until.is_some() && tg_quiet::holds(row, self.there)
     }
 }
 
@@ -1235,13 +1462,14 @@ fn drop_unasked(env: &StepEnv, ch: &Channel, now: i64) {
 
 /// Whether this row is due for the unfiltered fallback. Anything still waiting gets its turn; a
 /// question or approval kept back by the hourly limit is included as well, because a held question
-/// must never be lost — only a message or alert the chat chose to hold waits for the digest.
-fn falls_back(row: &Row, now: i64, scale: Option<i64>) -> bool {
+/// must never be lost — only a message or alert the chat chose to hold waits for the digest. The
+/// wait counts from `since` ([`tg_ledger::fallback_due`]).
+fn falls_back(row: &Row, since: i64, now: i64, scale: Option<i64>) -> bool {
     match row.state {
-        State::Pending => tg_ledger::fallback_due(row, now, scale),
+        State::Pending => tg_ledger::fallback_due(row, since, now, scale),
         State::Held if matches!(row.kind, Kind::Ask | Kind::Approval) => {
             let limit = scale.unwrap_or(tg_ledger::FALLBACK_ASK_MS);
-            now - row.created_at >= limit
+            now - since >= limit
         }
         _ => false,
     }
@@ -1250,8 +1478,9 @@ fn falls_back(row: &Row, now: i64, scale: Option<i64>) -> bool {
 /// Send what nobody decided in time to the phone as it came, marking the row so nothing sends it
 /// twice. Questions go through with their buttons — they always reach the person — and a question
 /// whose buttons are gone (a restart closed them) goes through as a plain message; an approval
-/// whose card is gone is closed, since its watcher asks again afresh.
-fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
+/// whose card is gone is closed, since its watcher asks again afresh. What the quiet hours hold
+/// waits, and several messages due at once go as one.
+fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>, quiet: &Quiet) {
     let rows = match env
         .db
         .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
@@ -1262,7 +1491,74 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
             return;
         }
     };
-    for row in rows.iter().filter(|r| falls_back(r, now, scale)) {
+    let due = |r: &&Row| {
+        // In the quiet hours whatever they do not hold keeps its usual wait.
+        let since = match r.wanted() || quiet.until.is_some() {
+            true => r.created_at,
+            false => tg_quiet::waiting_since(&ch.policy, r.created_at),
+        };
+        !quiet.holds(r) && falls_back(r, since, now, scale)
+    };
+    let (news, rest): (Vec<&Row>, Vec<&Row>) = rows
+        .iter()
+        .filter(due)
+        .partition(|r| matches!(r.kind, Kind::Message | Kind::Alert));
+    if news.len() > 1 {
+        fallback_news(env, ch, &news, now);
+    } else {
+        fallback_each(env, ch, &news, now);
+    }
+    fallback_each(env, ch, &rest, now);
+}
+
+/// Several messages or alerts whose wait ran out, as one message with a line for each.
+fn fallback_news(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
+    let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut text = UNFILTERED.to_owned();
+    let mut going: Vec<&Row> = Vec::new();
+    for row in rows {
+        let open = env.db.snapshot(|tx| tg_ledger::state_of(tx, &row.id));
+        if !matches!(open, Ok(Some(State::Pending | State::Held))) {
+            continue;
+        }
+        let line = format!("\n\u{2022} {}", row.text.trim());
+        // What does not fit goes with the next look.
+        if !going.is_empty() && text.chars().count() + line.chars().count() > MAX_JOINED {
+            break;
+        }
+        text.push_str(&line);
+        going.push(row);
+    }
+    if going.is_empty() {
+        return;
+    }
+    if !notify::PHONE.take(&ch.profile_id, now) {
+        let why = Some("the hourly limit for the phone is reached");
+        for row in going {
+            mark(&env.db, &row.id, State::Held, None, why, now);
+        }
+        return;
+    }
+    if !env.line.telegram_notify(&ch.person, &text) {
+        log::warn!("relay: undecided Telegram messages could not be sent unfiltered");
+        return;
+    }
+    let wrote = env.db.write(|tx| {
+        for row in &going {
+            tg_ledger::decide(tx, &row.id, State::Fallback, Some(&text), None, None, now)?;
+        }
+        let kind = SentKind::Message;
+        tg_sent::record_sent(tx, &ch.profile_id, None, kind, &text, false, now)
+    });
+    if let Err(e) = wrote {
+        log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
+    }
+    notify::record_sent(Some(&env.rt), ch, "Helm", &text, None);
+}
+
+/// Send each of these rows to the phone as it came.
+fn fallback_each(env: &StepEnv, ch: &Channel, rows: &[&Row], now: i64) {
+    for row in rows {
         // The rows were read before this loop; one may have been decided since, by the chat's
         // decide tool running on another thread. Re-read it under the one-sender lock: whatever
         // has already gone out or been settled here is passed by, not sent again.
@@ -1378,7 +1674,7 @@ fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str,
 /// Hand what waits to the person's Telegram chat as one message it decides with the gate tool. A
 /// conversation the person is having on their phone comes first; a fresh chat is handed everything
 /// still open, so nothing stays behind in an archived one.
-fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
+fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, quiet: &Quiet) {
     if let Some(tag) = ch.tg_chat.as_deref() {
         // The person wrote to Helm from their phone and that exchange is still going: wait.
         if env.sink.exchange_open(tag) {
@@ -1403,6 +1699,12 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
             return;
         }
     };
+    // News is handed over in the quiet hours too, since some of it may be urgent. A question can
+    // only be sent, so it stays here until it may be.
+    let all: Vec<Row> = all
+        .into_iter()
+        .filter(|r| !(matches!(r.kind, Kind::Ask | Kind::Approval) && quiet.holds(r)))
+        .collect();
     if all.is_empty() || !tg_ledger::flush_due(&all, now) {
         return;
     }
@@ -1436,7 +1738,7 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
             .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
             .unwrap_or_default()
             .into_iter()
-            .filter(|r| !shown.contains(r.id.as_str()))
+            .filter(|r| !shown.contains(r.id.as_str()) && !quiet.holds(r))
             .collect()
     } else {
         Vec::new()
@@ -1457,6 +1759,10 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
         .db
         .snapshot(|tx| tg_sent::standing_lines(tx, &ch.profile_id))
         .unwrap_or_default();
+    let presence = match quiet.until {
+        Some(until) => format!("{presence} {}", tg_quiet::line(until)),
+        None => presence,
+    };
     let text = batch_text(
         &listed,
         &presence,
@@ -1500,8 +1806,9 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
 
 /// One look at what is being held: retire a finished digest run, and start a new one when it is
 /// due — at the hour the person chose if their digest switch is on, or the moment they came back
-/// to this PC whatever that switch says.
-fn digest_look(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
+/// to this PC whatever that switch says. What the quiet hours held goes as a batch of its own as
+/// soon as they end, and in them coming back to the PC sends nothing.
+fn digest_look(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, quiet: &Quiet) {
     if let Some(id) = gate.open_digest.get(&ch.profile_id).cloned() {
         let still_open = env
             .db
@@ -1515,10 +1822,11 @@ fn digest_look(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
         gate.open_digest.remove(&ch.profile_id);
     }
     let day = ch.policy.digest.then(|| due_day(env, ch, now)).flatten();
-    if day.is_none() && !env.came_home {
-        return;
+    if day.is_some() || (env.came_home && quiet.until.is_none()) {
+        submit_digest(gate, env, ch, now, day.as_deref(), false);
+    } else if quiet.until.is_none() {
+        submit_digest(gate, env, ch, now, None, true);
     }
-    submit_digest(gate, env, ch, now, day.as_deref());
 }
 
 /// Has this PC's local clock reached today's digest time, with the day not stamped yet? Answers
@@ -1541,8 +1849,16 @@ fn due_day(env: &StepEnv, ch: &Channel, now: i64) -> Option<String> {
 /// own, every held row tied to it so that one `send` on that row carries them all ([`mark_sent`]),
 /// and the batch message. A day name stamps the scheduled run so the same day never digests
 /// twice; a return-to-the-keys run stamps nothing. If the hand-over fails its row still waits:
-/// five minutes later it sends the held list unfiltered, so nothing is lost.
-fn submit_digest(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, day: Option<&str>) {
+/// five minutes later it sends the held list unfiltered, so nothing is lost. `overnight` takes
+/// only what the quiet hours held; without it a run takes everything.
+fn submit_digest(
+    gate: &mut GateLoop,
+    env: &StepEnv,
+    ch: &Channel,
+    now: i64,
+    day: Option<&str>,
+    overnight: bool,
+) {
     // A digest interrupts a phone exchange no more than an ordinary batch does.
     if let Some(tag) = ch.tg_chat.as_deref() {
         if env.sink.exchange_open(tag) {
@@ -1566,6 +1882,10 @@ fn submit_digest(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, day
             return;
         }
     };
+    let held: Vec<Row> = held
+        .into_iter()
+        .filter(|r| !overnight || r.reason.as_deref() == Some(tg_quiet::HELD))
+        .collect();
     if held.is_empty() {
         return;
     }
@@ -1688,10 +2008,7 @@ pub(crate) fn digest_batch_text(
 /// each decided meanwhile the digest only closes; if the send could not go out the digest stays
 /// due and this look tries again.
 fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
-    let covered = match env
-        .db
-        .snapshot(|tx| tg_ledger::rows_in_digest(tx, row.digest_id.as_deref().unwrap_or("")))
-    {
+    let covered = match env.db.snapshot(|tx| tg_ledger::rows_in_digest(tx, &row.id)) {
         Ok(rows) => rows,
         Err(e) => {
             log::warn!("relay: a Telegram digest could not read the items it carried: {e}");
@@ -1946,7 +2263,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
              its first line stands out. The same text twice within a day is refused. Questions \
              and approvals are always sent as they are, never held, dropped, edited, pinned, \
              urgent or replies. A row already decided answers not open and changes nothing. \
-             Sends past 30 an hour go to held instead of reaching the phone. Answers {results: \
+             Sends past 30 an hour go to held instead of reaching the phone. Plain sends of one \
+             call arrive as one message, in the order given, so decide a whole batch in one call. \
+             In the person's quiet hours a send that is not urgent and that nobody asked for is \
+             held, and comes back when they end. Answers {results: \
              [{id, state, note, messageId}], standing} (messageId: the new message's number, \
              when the hub gave one; standing: why the pinned list on the phone was not updated, \
              when it was not). Only this person's Telegram chat may call it.",
@@ -2724,7 +3044,11 @@ mod tests {
         for (i, (what, kind, state, waited, want)) in cases.into_iter().enumerate() {
             let row = made(row(kind, "x", &[], None), "r", "Chat", state);
             let scale = if i + 1 == total { Some(30_000) } else { None };
-            assert_eq!(falls_back(&row, waited, scale), want, "{what}");
+            assert_eq!(
+                falls_back(&row, row.created_at, waited, scale),
+                want,
+                "{what}"
+            );
         }
         // The hook itself: a debug build reads it, a release build never does, and junk is no hook.
         assert_eq!(test_fallback_scale(true, Some(" 1000 ")), Some(1_000));

@@ -108,6 +108,9 @@ async function saveTelegram(s: Json): Promise<void> {
     gate: s.gate,
     digest: s.digest,
     digestAt: s.digestAt,
+    quiet: s.quiet,
+    quietFrom: s.quietFrom,
+    quietUntil: s.quietUntil,
     model: s.model,
     effort: s.effort,
     takeTelegram: s.takeTelegram,
@@ -303,7 +306,8 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     const page = app!.page;
     await page.keyboard.press("Escape");
     const saved = await telegramSettings();
-    await saveTelegram({ ...saved, gate: true });
+    // Quiet hours are off, so that the check runs the same at any time of day.
+    await saveTelegram({ ...saved, gate: true, quiet: false });
     try {
       const tagged = (await telegramSettings()).chat?.id as string | undefined;
       assert.ok(tagged, "the person already has a Telegram chat to screen through");

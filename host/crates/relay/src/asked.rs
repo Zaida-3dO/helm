@@ -274,6 +274,29 @@ pub(crate) fn set_off_by(db: &Database, chat: &str, now: i64) -> Option<String> 
     newest_of_all.map(|(origin, ..)| origin)
 }
 
+/// How long after a schedule fired what its chat sends still counts as sent at that time.
+const TIMED_MS: i64 = 30 * 60 * 1000;
+
+/// When the schedule of the person's fired whose run `chat` is on, if it only just did. What a long
+/// run says hours later is not said at the time they chose, so it has none.
+pub(crate) fn just_fired(db: &Database, chat: &str, now: i64) -> Option<i64> {
+    let fired = db
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT MAX(s.created_at) FROM submissions s
+                 JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND m.origin = 'schedule'",
+                [chat],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+        })
+        .ok()
+        .flatten();
+    fired
+        .filter(|at| now - at <= TIMED_MS)
+        .filter(|_| set_off_by(db, chat, now).as_deref() == Some("schedule"))
+}
+
 /// Whether the run that sent `submission` is of a schedule a chat made with nobody asking. Read
 /// from the scheduler's own tables; a run that is gone says nothing.
 fn unasked_run(db: &Database, submission: &str) -> bool {
@@ -492,6 +515,27 @@ mod tests {
         assert!(go("a", Some("Robin"), None).is_err());
         // To oneself by name is no message to someone else.
         assert_eq!(go("a", Some("alex"), None), Ok(None));
+        // A schedule of their own that has just run is noted as their request all the same, which
+        // is what lets it speak in the quiet hours, unless it ran in the small hours.
+        let quiet_since = |hours: i64| telegram::PolicyFile {
+            quiet_from: crate::tg_sent::clock_at(now - hours * 3_600_000),
+            quiet_until: crate::tg_sent::clock_at(now + 3_600_000),
+            ..Default::default()
+        };
+        let home = crate::people::telegram_paths(dir, &e.home);
+        e.say("a1", "a", "schedule", "the evening list", now - 4);
+        for (hours, back, noted) in [(0, 0, true), (3, 0, false), (0, TIMED_MS, false)] {
+            telegram::save_policy(&home.policy, quiet_since(hours)).unwrap();
+            e.db.write(|tx| {
+                tx.execute(
+                    "UPDATE submissions SET created_at = ?1 WHERE id = 'a1'",
+                    [now - 4 - back],
+                )
+            })
+            .unwrap();
+            let got = go("a", None, None).unwrap();
+            assert_eq!(got.is_some(), noted, "{hours} h in, {back} ms ago");
+        }
         // On: their own chats need it too.
         telegram::save_policy(&paths.policy, policy(true)).unwrap();
         assert!(go("r", None, None).is_err());

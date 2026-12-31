@@ -130,6 +130,7 @@ pub mod tg_gate;
 pub mod tg_groups;
 pub mod tg_ledger;
 pub mod tg_notes;
+mod tg_quiet;
 pub mod tg_sent;
 pub mod voice;
 pub mod voice_es;
@@ -571,7 +572,7 @@ fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let wanted = without_profile(&args);
     let mut f: telegram::PolicyFile = serde_json::from_value(wanted.clone()).map_err(|_| {
         ApiError::bad_args(
-            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, askedOnly, digest, digestAt, and optional model, effort and boardId.",
+            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, askedOnly, digest, digestAt, quiet, quietFrom, quietUntil, and optional model, effort and boardId.",
         )
     })?;
     let profile = ctx.services.need::<Profile>()?;
@@ -587,6 +588,15 @@ fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     // Likewise a window that does not know the switch must not turn it off.
     if wanted.get("askedOnly").is_none() {
         f.asked_only = before.asked_only;
+    }
+    if wanted.get("quiet").is_none() {
+        f.quiet = before.quiet;
+    }
+    if wanted.get("quietFrom").is_none() {
+        f.quiet_from = before.quiet_from.clone();
+    }
+    if wanted.get("quietUntil").is_none() {
+        f.quiet_until = before.quiet_until.clone();
     }
     f.check().map_err(ApiError::bad_args)?;
     let took = before.take_telegram;

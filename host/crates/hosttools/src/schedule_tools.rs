@@ -14,6 +14,8 @@
 //!   says there is something to do. Either program makes Helm start something, so a chat never sets
 //!   one directly: the answer names the exact app_stage_settings call and the user approves it on
 //!   one card. A schedule whose own program is not approved yet waits, and says so.
+//! - A prompt repeated every hour or two is mostly a model looking at nothing new. The answer to
+//!   one names the ways that look for free, and it is saved with a reason (see [`polls`]).
 //! - The prompt a schedule sends later is framed as not typed by the user, and goes in as a
 //!   schedule-origin send (see the schedules crate); it cannot spend the user's consent.
 
@@ -147,6 +149,48 @@ fn models(a: &Value) -> Result<Option<Value>, ToolError> {
         other => other.clone(),
     };
     Ok(Some(list.iter().map(entry).collect()))
+}
+
+/// A prompt that repeats sooner than this is taken for a poll.
+const POLL_SECONDS: u64 = 3 * 3600;
+/// So many runs in all are not worth a word.
+const FEW_RUNS: u64 = 5;
+
+const WHY_MODEL: &str = "For a prompt that repeats more often than every 3 hours: why each run needs a model, in a few words (each run does real work, or the user asked for exactly this). Without it such a schedule is not saved.";
+
+/// What a chat is told when the schedule it asks for would wake a model over and over to look at
+/// something: `None` when it would not, or when it said why. `d` is the schedule as it would be
+/// saved, with its timing as the op takes it.
+fn polls(d: &Value, why: Option<&str>) -> Option<ToolError> {
+    let every = d["timing"]["seconds"].as_u64()?;
+    let few = d["maxRuns"].as_u64().is_some_and(|n| n <= FEW_RUNS);
+    let free = d["models"].as_array().is_some_and(|m| {
+        let local = |m: &Value| {
+            m["model"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("local/"))
+        };
+        !m.is_empty() && m.iter().all(local)
+    });
+    let said = why.is_some_and(|w| !w.trim().is_empty());
+    if d["kind"].as_str().unwrap_or("prompt") != "prompt"
+        || every >= POLL_SECONDS
+        || few
+        || free
+        || said
+    {
+        return None;
+    }
+    Some(refuse(format!(
+        "Not saved: this would wake a model about {} times a day, and most of those runs find \
+         nothing new. To wait for a chat, a process, a file or a pull request, call app_wait_for: \
+         Helm watches it and wakes you once. To look for something, use kind: \"script\": a \
+         program looks for free, and the message is sent only when it finds something. If a model \
+         has to look, use destination: \"newChat\" with models that are all local, or run it \
+         less often. If every run does real work, or the user asked for exactly this, call this \
+         again with whyModel saying so.",
+        86_400 / every.max(1)
+    )))
 }
 
 fn refuse(m: impl Into<String>) -> ToolError {
@@ -367,6 +411,9 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     if kind != "reminder" && (new_chat || chat != ctx.caller_chat_id) {
         args["createdByChat"] = json!(ctx.caller_chat_id);
     }
+    if let Some(e) = polls(&args, str_of("whyModel")) {
+        return Err(e);
+    }
     let s = ctx.op("schedule_create", args).await?;
     let mut out = json!({"created": summary(&s)});
     if let (false, Some(id)) = (programs.is_empty(), s["id"].as_str()) {
@@ -430,6 +477,19 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
         return Err(refuse(
             "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, boardId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
+    }
+    // Only a change that could make it a poll is looked at: one that was saved stays editable.
+    if ["timing", "kind", "models", "maxRuns"]
+        .iter()
+        .any(|k| args.contains_key(*k))
+    {
+        let mut after = current["definition"].clone();
+        if let Some(o) = after.as_object_mut() {
+            o.extend(args.clone());
+        }
+        if let Some(e) = polls(&after, a.get("whyModel").and_then(Value::as_str)) {
+            return Err(e);
+        }
     }
     args.insert("madeInChat".into(), json!(ctx.caller_chat_id));
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
@@ -496,6 +556,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "endAt": {"type": ["string", "integer"], "description": "When the schedule finishes by itself: an ISO 8601 time with an offset, or Unix milliseconds. A run due after it does not happen."},
                     "maxRuns": {"type": "integer", "minimum": 1, "description": "Finish after this many runs have started."},
                     "endWords": {"type": "string", "description": "A condition in plain words. Each run's chat is told to judge it at the end of its turn and to call the end action when it is met. Not for reminders."},
+                    "whyModel": {"type": "string", "description": WHY_MODEL},
                     "endScript": {"type": "string", "description": "A program and its arguments that Helm runs before each due run and after each run; exit code 0 finishes the schedule. Staged for approval, as script is."}
                 },
                 "required": ["title", "timing"],
@@ -531,6 +592,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "endAt": {"type": ["string", "integer", "null"], "description": "When the schedule finishes by itself (ISO 8601 with an offset, or Unix milliseconds); null removes it."},
                     "maxRuns": {"type": ["integer", "null"], "minimum": 1, "description": "Finish after this many runs have started; null removes the limit."},
                     "endWords": {"type": ["string", "null"], "description": "A condition in plain words each run's chat judges; null removes it."},
+                    "whyModel": {"type": "string", "description": WHY_MODEL},
                     "endScript": {"type": ["string", "null"], "description": "A program Helm runs to check whether the schedule is done (exit code 0 finishes it). A new one is staged for the user to approve (the answer names the call); null removes it."}
                 },
                 "required": ["scheduleId"],
@@ -657,7 +719,7 @@ mod tests {
 
         // A prompt into another chat, or a fresh one, says which chat made it; a reminder does not.
         let make = |extra: Value| {
-            let mut a = json!({"title": "T", "message": "M", "timing": {"kind": "interval", "seconds": 60}});
+            let mut a = json!({"title": "T", "message": "M", "timing": {"kind": "interval", "seconds": 86400}});
             a.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
@@ -745,7 +807,7 @@ mod tests {
         let e = call(
             &fake,
             "app_create_schedule",
-            json!({"title": "bad", "message": "M", "timing": {"kind": "interval", "seconds": 60}}),
+            json!({"title": "bad", "message": "M", "timing": {"kind": "interval", "seconds": 86400}}),
         )
         .await
         .unwrap_err();
@@ -825,6 +887,45 @@ mod tests {
             assert!(call(&fake, "app_create_schedule", make(bad)).await.is_err());
         }
         // An update with only a program saves nothing; null removes an ending, and that is saved.
+        // A prompt repeated often is saved only with a reason, or when its runs cost nothing or
+        // are few; the answer names the calls that look for free.
+        let hourly = json!({"kind": "interval", "seconds": 3600});
+        for (extra, saved) in [
+            (json!({}), false),
+            (json!({"whyModel": " "}), false),
+            (
+                json!({"destination": "newChat", "projectId": "p", "models": ["local/box/small", "sonnet"]}),
+                false,
+            ),
+            (
+                json!({"destination": "newChat", "projectId": "p", "models": ["local/box/small"]}),
+                true,
+            ),
+            (json!({"whyModel": "they asked for an hourly one"}), true),
+            (json!({"maxRuns": 5}), true),
+            (json!({"kind": "reminder"}), true),
+            (
+                json!({"timing": {"kind": "interval", "seconds": 10_800}}),
+                true,
+            ),
+        ] {
+            let mut a = json!({"timing": hourly});
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            match call(&fake, "app_create_schedule", make(a)).await {
+                Ok(_) => assert!(saved, "{extra}"),
+                Err(e) => {
+                    assert!(!saved, "{extra}: {}", e.public);
+                    for way in ["app_wait_for", "\"script\"", "whyModel"] {
+                        assert!(e.public.contains(way), "{}", e.public);
+                    }
+                }
+            }
+        }
+        let change = json!({"scheduleId": "s1", "timing": hourly});
+        assert!(call(&fake, "app_update_schedule", change).await.is_err());
+
         let calls = fake.0.lock().unwrap().len();
         let only = call(
             &fake,

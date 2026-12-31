@@ -305,6 +305,14 @@ pub(crate) fn mark_delivered(
     Ok(())
 }
 
+/// The row is to be handed over again, as if it never was.
+pub(crate) fn unmark_delivered(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE tg_gate_rows SET delivered_at = NULL WHERE id = ?1",
+        [id],
+    )
+}
+
 /// The chat's decision. Only a pending or held row can be decided — `false` for anything else,
 /// leaving it as it stands.
 pub(crate) fn decide(
@@ -346,7 +354,7 @@ pub(crate) fn by_ask_id(tx: &Transaction<'_>, ask_id: &str) -> rusqlite::Result<
     .optional()
 }
 
-/// Tie rows to one digest run.
+/// Tie rows to one digest run. Why each was held is done with: it is being told now.
 pub(crate) fn link_digest(
     tx: &Transaction<'_>,
     ids: &[String],
@@ -354,7 +362,7 @@ pub(crate) fn link_digest(
 ) -> rusqlite::Result<()> {
     for id in ids {
         tx.execute(
-            "UPDATE tg_gate_rows SET digest_id = ?2 WHERE id = ?1",
+            "UPDATE tg_gate_rows SET digest_id = ?2, reason = NULL WHERE id = ?1",
             params![id, digest_id],
         )?;
     }
@@ -439,23 +447,12 @@ pub(crate) fn digest_due(
     if sent_today {
         return None;
     }
-    let (h, m) = parse_at(at)?;
+    let (h, m) = crate::telegram::hhmm(at)?;
     let secs = now_ms.div_euclid(1000).checked_add(offset_secs)?;
     if secs.rem_euclid(86_400) / 60 < i64::from(h * 60 + m) {
         return None;
     }
     chrono::DateTime::from_timestamp(secs, 0).map(|d| d.format("%Y-%m-%d").to_string())
-}
-
-/// A configured "HH:MM" as (hours, minutes), two digits each; anything else is no time at all.
-fn parse_at(at: &str) -> Option<(u32, u32)> {
-    let (h, m) = at.split_once(':')?;
-    let two_digits = |p: &str| p.len() == 2 && p.as_bytes().iter().all(u8::is_ascii_digit);
-    if !two_digits(h) || !two_digits(m) {
-        return None;
-    }
-    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
-    (h <= 23 && m <= 59).then_some((h, m))
 }
 
 /// Time to hand over a batch? A question or approval jumps the wait; otherwise it is due once
@@ -477,7 +474,9 @@ pub(crate) fn flush_due(undelivered: &[Row], now: i64) -> bool {
 /// Time to send a pending row to the phone unfiltered? Questions and approvals fall back after
 /// [`FALLBACK_ASK_MS`], everything else after [`FALLBACK_MESSAGE_MS`]. `scale` replaces both when
 /// set (a test hook). Only a still-pending row can come due.
-pub(crate) fn fallback_due(row: &Row, now: i64, scale: Option<i64>) -> bool {
+/// `since` is when the row could first have gone: when it was made, or the end of the quiet hours
+/// it was made in.
+pub(crate) fn fallback_due(row: &Row, since: i64, now: i64, scale: Option<i64>) -> bool {
     if row.state != State::Pending {
         return false;
     }
@@ -485,7 +484,7 @@ pub(crate) fn fallback_due(row: &Row, now: i64, scale: Option<i64>) -> bool {
         Kind::Ask | Kind::Approval => scale.unwrap_or(FALLBACK_ASK_MS),
         _ => scale.unwrap_or(FALLBACK_MESSAGE_MS),
     };
-    now - row.created_at >= limit
+    now - since >= limit
 }
 
 #[cfg(test)]
@@ -642,24 +641,24 @@ mod tests {
 
         // Fallback: messages wait five minutes, approvals one; a decided row never; `scale` shortens both.
         let msg = &all[0];
-        assert!(!fallback_due(msg, 100 + 240_000, None));
-        assert!(fallback_due(msg, 100 + 300_000, None));
+        assert!(!fallback_due(msg, 100, 100 + 240_000, None));
+        assert!(fallback_due(msg, 100, 100 + 300_000, None));
         let approval = &all[2];
-        assert!(!fallback_due(approval, 102 + 59_000, None));
-        assert!(fallback_due(approval, 102 + 60_000, None));
+        assert!(!fallback_due(approval, 102, 102 + 59_000, None));
+        assert!(fallback_due(approval, 102, 102 + 60_000, None));
         assert!(
-            fallback_due(msg, 100 + 240_000, Some(60_000)),
+            fallback_due(msg, 100, 100 + 240_000, Some(60_000)),
             "the debug scale"
         );
         let sent = db.snapshot(|tx| by_ask_id(tx, "ask-9")).unwrap().unwrap(); // still pending ask row
-        assert!(fallback_due(&sent, 102 + 60_000, None));
+        assert!(fallback_due(&sent, 102, 102 + 60_000, None));
         let decided: Row = {
             let mut r = all[0].clone();
             r.state = State::Sent;
             r
         };
         assert!(
-            !fallback_due(&decided, i64::MAX / 2, Some(1)),
+            !fallback_due(&decided, 100, i64::MAX / 2, Some(1)),
             "a decided row never falls back"
         );
 

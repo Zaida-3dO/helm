@@ -226,6 +226,19 @@ fn newest(tx: &Transaction<'_>, profile_id: &str) -> rusqlite::Result<Option<Sen
     .optional()
 }
 
+/// The newest message, as its number and text, when a plain send may still join it: sent since
+/// `since`, not urgent, and otherwise open to an edit.
+pub(crate) fn just_sent(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    since: i64,
+    now: i64,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    Ok(newest(tx, profile_id)?
+        .filter(|m| m.sent_at >= since && !m.urgent && edit_refusal(m, m.id, now).is_none())
+        .and_then(|m| Some((m.message_id?, m.text))))
+}
+
 /// Why `m` may not be edited now, given the newest message's row id; `None` when it may.
 fn edit_refusal(m: &SentMessage, newest_id: i64, now: i64) -> Option<&'static str> {
     if m.message_id.is_none() {

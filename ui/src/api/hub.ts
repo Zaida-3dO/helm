@@ -80,6 +80,11 @@ export interface TelegramSettings {
   digest: boolean;
   /** The local time of the daily digest, `HH:MM`. */
   digestAt: string;
+  /** From `quietFrom` to `quietUntil` (local, `HH:MM`) only what is urgent or was asked for
+   * reaches the phone; the rest comes in one message when they end. Needs `gate`. */
+  quiet: boolean;
+  quietFrom: string;
+  quietUntil: string;
   /** The model a new Telegram chat starts with; `null`: the same as any other new chat. */
   model: string | null;
   /** The effort a new Telegram chat starts with; `null`: the same as any other new chat. */
@@ -294,7 +299,7 @@ export function hubOps(api: Api) {
       api<LauncherState>('launcher_set', { startAtSignIn }),
     telegram: (s: ChannelScope = {}) => api<TelegramSettings>('relay_telegram_get', scope(s)),
     saveTelegram: (
-      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'gate' | 'askedOnly' | 'digest' | 'digestAt' | 'model' | 'effort' | 'boardId' | 'takeTelegram'> & ChannelScope,
+      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'gate' | 'askedOnly' | 'digest' | 'digestAt' | 'quiet' | 'quietFrom' | 'quietUntil' | 'model' | 'effort' | 'boardId' | 'takeTelegram'> & ChannelScope,
     ) =>
       api<TelegramSettings>('relay_telegram_save', {
         maxAgeHours: s.maxAgeHours,
@@ -306,6 +311,9 @@ export function hubOps(api: Api) {
         askedOnly: s.askedOnly,
         digest: s.digest,
         digestAt: s.digestAt,
+        quiet: s.quiet,
+        quietFrom: s.quietFrom,
+        quietUntil: s.quietUntil,
         model: s.model,
         effort: s.effort,
         boardId: s.boardId,

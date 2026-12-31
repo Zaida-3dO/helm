@@ -537,6 +537,34 @@ export function HubPane() {
           </label>
         </SettingRow>
       )}
+      {tg?.gate && (
+        <SettingRow
+          testId="hub-tg-quiet"
+          title={<>Quiet hours <Tooltip text="Reminders you set, and anything you ask for, still come."><IconInfo size={13} /></Tooltip></>}
+          description="Between these times only what is urgent or what you asked for reaches your phone. The rest comes in one message afterwards."
+        >
+          <Switch
+            checked={tg.quiet}
+            disabled={busy}
+            onChange={(on) => saveTelegram({ quiet: on })}
+            label="Quiet hours"
+            testId="hub-tg-quiet-box"
+          />
+          {(['quietFrom', 'quietUntil'] as const).map((key) => (
+            <label key={key} className="hub-limit">
+              {key === 'quietFrom' ? 'from' : 'to'}
+              <input
+                type="time"
+                aria-label={key === 'quietFrom' ? 'Quiet from' : 'Quiet until'}
+                data-testid={key === 'quietFrom' ? 'hub-tg-quiet-from' : 'hub-tg-quiet-until'}
+                value={tg[key]}
+                disabled={busy || !tg.quiet}
+                onChange={(e) => /^\d{2}:\d{2}$/.test(e.target.value) && saveTelegram({ [key]: e.target.value })}
+              />
+            </label>
+          ))}
+        </SettingRow>
+      )}
       {tg && (
         <SettingRow
           testId="hub-approvals"

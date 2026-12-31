@@ -586,6 +586,11 @@ pub struct TelegramView {
     pub digest: bool,
     /// The local time of the daily digest, `HH:MM`.
     pub digest_at: String,
+    /// From `quiet_from` to `quiet_until` (local, `HH:MM`) only what was asked for or is urgent
+    /// reaches the phone; the rest comes in one message when they end.
+    pub quiet: bool,
+    pub quiet_from: String,
+    pub quiet_until: String,
     /// The model a new Telegram chat opens with; `None`: the same as any other new chat.
     pub model: Option<String>,
     /// The effort a new Telegram chat opens with; `None`: the same as any other new chat.
@@ -652,6 +657,9 @@ pub fn telegram_view(
         asked_only: file.asked_only,
         digest: file.digest,
         digest_at: file.digest_at.clone(),
+        quiet: file.quiet,
+        quiet_from: file.quiet_from.clone(),
+        quiet_until: file.quiet_until.clone(),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         take_telegram: file.take_telegram,

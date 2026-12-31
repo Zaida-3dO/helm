@@ -2302,6 +2302,9 @@ async fn the_telegram_settings_view_shows_the_saved_model_and_effort() {
         asked_only: false,
         digest: true,
         digest_at: "18:00".into(),
+        quiet: false,
+        quiet_from: "23:00".into(),
+        quiet_until: "10:30".into(),
         take_telegram: None,
         model: None,
         effort: None,
@@ -2863,6 +2866,9 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             asked_only: false,
             digest: true,
             digest_at: "18:00".into(),
+            quiet: false,
+            quiet_from: "23:00".into(),
+            quiet_until: "10:30".into(),
             take_telegram: None,
             model: Some("model-a".into()),
             effort: Some("low".into()),
@@ -3112,6 +3118,236 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
             .any(|f| f.to_string().contains("Ship notes are ready.")),
         "a row already decided away must not be sent: {frames:?}"
     );
+}
+
+/// The quiet hours, walked from evening to morning: what nobody asked for is held whatever the
+/// Telegram chat decides, what was asked for goes, a question waits past its fallback, and when
+/// they end the held items come as one batch whose one send closes them all. By day, the plain
+/// sends of one call are one message, and one that follows at once joins it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_quiet_hours_hold_what_nobody_asked_for_and_the_morning_tells_it_once() {
+    use crate::tg_ledger::{Kind, State};
+    let e = env();
+    let prof = e.dir.path().join("prof");
+    e.db.write(|tx| tx.execute("UPDATE profiles SET hub_person_id = 'pe'", []))
+        .unwrap();
+    let pid = e.ctx.profile_id.clone();
+    // The tool reads the real clock, so the quiet hours are put around it.
+    let now = helm_core::now_ms();
+    let clock = |ms: i64| {
+        let at = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, ms).unwrap();
+        at.format("%H:%M").to_string()
+    };
+    let policy = |quiet: bool| {
+        telegram::save_policy(
+            &e.ctx.policy_path,
+            telegram::PolicyFile {
+                digest: false,
+                quiet,
+                quiet_from: clock(now - 3_600_000),
+                quiet_until: clock(now + 3_600_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    policy(true);
+    let sink = Arc::new(wired_sink(&e));
+    sink.attach_ops(e.ops.clone());
+    // A hub that takes every message and numbers it.
+    let (line, mut rx) = crate::client::LineHandle::detached_for_tests();
+    line.set_online_for_tests();
+    line.set_features(vec![crate::client::FEATURE_TG_MESSAGE.into()]);
+    let phone: Arc<Mutex<Vec<String>>> = Default::default();
+    let (hub, shown) = (line.clone(), phone.clone());
+    tokio::spawn(async move {
+        while let Some((_, f)) = rx.recv().await {
+            let text = f["text"].as_str().unwrap_or_default();
+            let op = f["op"].as_str().unwrap_or("notify");
+            shown.lock().unwrap().push(format!("{op}: {text}"));
+            if let Some(id) = f["id"].as_str() {
+                hub.resolve_peer(id, Ok(json!({"messageId": 7})));
+            }
+        }
+    });
+    // Some frames are not waited for: give them the time to arrive, so that none means none.
+    let on_phone = || async {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        std::mem::take(&mut *phone.lock().unwrap())
+    };
+
+    let row = |kind: Kind, text: &str, asked: Option<&str>, at: i64| {
+        e.db.write(|tx| {
+            let new = crate::tg_ledger::NewRow {
+                profile_id: &pid,
+                from_chat_id: "c1",
+                from_title: "Report chat",
+                kind,
+                text,
+                options: &[],
+                ask_id: (kind == Kind::Ask).then_some("ask-1"),
+                asked,
+            };
+            crate::tg_ledger::insert(tx, &new, at)
+        })
+        .unwrap()
+    };
+    let state = |id: &str| {
+        e.db.snapshot(|tx| crate::tg_ledger::state_of(tx, id))
+            .unwrap()
+            .unwrap()
+    };
+    let saved = || telegram::load_file(&e.ctx.policy_path);
+    let mut g = crate::tg_gate::GateLoop::default();
+    let mut look = |at: i64| {
+        let ch = crate::notify::Channel {
+            tg_chat: telegram::load_tag(&e.ctx.tag_path).map(|t| t.chat_id),
+            person: "pe".into(),
+            profile_id: pid.clone(),
+            paths: crate::people::telegram_paths(&prof, &pid),
+            policy: saved(),
+        };
+        let env = crate::tg_gate::StepEnv {
+            rt: e.ctx.rt.clone(),
+            db: e.db.clone(),
+            line: line.clone(),
+            sink: sink.clone(),
+            channels: vec![ch],
+            away: false,
+            came_home: false,
+        };
+        tokio::task::block_in_place(|| g.step(&env, at));
+    };
+
+    let news = row(Kind::Message, "The build passed.", None, now - 40_000);
+    let more = row(Kind::Message, "The report is ready.", None, now - 40_000);
+    let asked = row(
+        Kind::Message,
+        "The photos.",
+        Some("their words"),
+        now - 40_000,
+    );
+    let question = row(Kind::Ask, "Ship it?", None, now - 40_000);
+    // Made just before they began, with its wait running out inside them.
+    let late = row(Kind::Message, "Late news.", None, now - 3_720_000);
+    look(now);
+    assert_eq!(on_phone().await, [""; 0]);
+    let tag = telegram::load_tag(&e.ctx.tag_path).expect("urgent news may be among them");
+    let batches = || subs(&e.db, &tag.chat_id);
+    let first = batches()[0].4.clone();
+    assert!(first.contains("It is quiet until"), "{first}");
+    assert!(
+        first.contains(&news) && !first.contains(&question),
+        "news is offered, a question that may not go is not: {first}"
+    );
+
+    let mut services = helm_ipc::Services::new();
+    services.insert(Arc::new(helm_core::profile::Profile {
+        dir: prof.clone(),
+        hash: String::new(),
+    }));
+    services.insert(e.db.clone());
+    services.insert(line.clone());
+    services.insert(sink.clone());
+    let ctx = helm_hosttools::ToolCtx {
+        caller_chat_id: tag.chat_id.clone(),
+        is_child: false,
+        tool_call_id: None,
+        origin: helm_hosttools::CallOrigin::Agent,
+        services: Arc::new(services),
+        events: Arc::new(helm_ipc::NullSink),
+        ops: None,
+    };
+    let mut reg = helm_hosttools::HostToolRegistry::new();
+    crate::tg_gate::register_host_tools(&mut reg);
+    let helm_hosttools::ToolHandler::Blocking(gate) =
+        reg.get("app_telegram_gate").unwrap().handler.clone()
+    else {
+        panic!("blocking tool")
+    };
+    let send = |sends: Vec<(&String, &str)>| {
+        let d: Vec<Value> = sends
+            .iter()
+            .map(|(id, text)| json!({"id": id, "action": "send", "text": text}))
+            .collect();
+        let (gate, ctx) = (gate.clone(), ctx.clone());
+        async move {
+            tokio::task::spawn_blocking(move || gate(&ctx, json!({ "decisions": d })))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    send(vec![(&news, "Build passed."), (&asked, "Your photos.")]).await;
+    assert_eq!(on_phone().await, ["send: Your photos."]);
+    assert_eq!((state(&news), state(&asked)), (State::Held, State::Sent));
+
+    // Ten minutes on, every fallback wait is long over: still nothing.
+    look(now + 600_000);
+    assert_eq!(on_phone().await, [""; 0]);
+    assert_eq!(state(&more), State::Pending);
+
+    // They end: the held item comes back as a digest, whose one send closes what it carries.
+    let end = crate::tg_quiet::until(&saved(), now).unwrap();
+    let settled = || {
+        for t in [
+            "UPDATE submissions SET state = 'complete'",
+            "UPDATE chats SET status = 'idle'",
+        ] {
+            e.db.write(|tx| tx.execute(t, [])).unwrap();
+        }
+    };
+    until_deliveries_settled(&e, &tag.chat_id).await;
+    settled();
+    look(end + 1_000);
+    assert_eq!(
+        on_phone().await,
+        [""; 0],
+        "its wait starts again in the morning"
+    );
+    assert_eq!(state(&late), State::Pending);
+    assert!(
+        batches().last().unwrap().4.contains(&question),
+        "the question is offered as soon as it may go"
+    );
+    until_deliveries_settled(&e, &tag.chat_id).await;
+    settled();
+    look(end + 2_000);
+    let told = batches().last().unwrap().4.clone();
+    assert!(
+        told.contains("The build passed.") && !told.contains("The photos."),
+        "{told}"
+    );
+    let digest =
+        e.db.snapshot(|tx| crate::tg_ledger::rows(tx, &pid, &[State::Pending]))
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == Kind::Digest)
+            .expect("a batch of what was held");
+    send(vec![(&digest.id, "Overnight: the build passed.")]).await;
+    assert_eq!(on_phone().await, ["send: Overnight: the build passed."]);
+    assert_eq!(state(&news), State::Sent, "told once, so not again");
+
+    // By day. `more` and the next two are one message; the last joins it.
+    policy(false);
+    let b = row(Kind::Message, "b", None, now);
+    let c = row(Kind::Message, "c", None, now);
+    e.db.write(|tx| tx.execute("UPDATE tg_sent SET sent_at = 0", []))
+        .unwrap();
+    send(vec![
+        (&more, "The report is ready."),
+        (&b, "The oven is done."),
+    ])
+    .await;
+    send(vec![(&c, "So is the wash.")]).await;
+    assert_eq!(
+        on_phone().await,
+        [
+            "send: The report is ready.\n\nThe oven is done.",
+            "edit: The report is ready.\n\nThe oven is done.\n\nSo is the wash."
+        ]
+    );
+    assert!([&more, &b, &c].iter().all(|id| state(id) == State::Sent));
 }
 
 /// What went up to the phone as a note, in order.
@@ -4888,6 +5124,9 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
         asked_only: false,
         digest: true,
         digest_at: "18:00".into(),
+        quiet: false,
+        quiet_from: "23:00".into(),
+        quiet_until: "10:30".into(),
         take_telegram: None,
         model: model.map(str::to_owned),
         effort: None,

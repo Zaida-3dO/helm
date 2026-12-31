@@ -85,6 +85,15 @@ pub struct PolicyFile {
     /// The local time of the daily digest, `HH:MM`.
     #[serde(default = "digest_default")]
     pub digest_at: String,
+    /// From [`Self::quiet_from`] to [`Self::quiet_until`] nothing that nobody asked for reaches the
+    /// phone ([`crate::tg_quiet`]). On unless turned off; it needs [`Self::gate`].
+    #[serde(default = "on")]
+    pub quiet: bool,
+    /// The local times the quiet hours start and end, `HH:MM`.
+    #[serde(default = "quiet_from_default")]
+    pub quiet_from: String,
+    #[serde(default = "quiet_until_default")]
+    pub quiet_until: String,
     /// The model a new Telegram chat opens with. `None` (or blank): the same model as any other
     /// new chat, from the new-chat settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,17 +154,24 @@ fn digest_default() -> String {
     "18:00".to_owned()
 }
 
-/// `HH:MM`, 00:00 to 23:59.
-fn is_hhmm(s: &str) -> bool {
-    let Some((h, m)) = s.split_once(':') else {
-        return false;
-    };
-    h.len() == 2
-        && m.len() == 2
-        && matches!(
-            (h.parse::<u32>(), m.parse::<u32>()),
-            (Ok(h), Ok(m)) if h <= 23 && m <= 59
-        )
+/// The default quiet hours: late evening until mid-morning.
+fn quiet_from_default() -> String {
+    "23:00".to_owned()
+}
+
+fn quiet_until_default() -> String {
+    "10:30".to_owned()
+}
+
+/// `HH:MM`, 00:00 to 23:59, as hours and minutes.
+pub(crate) fn hhmm(s: &str) -> Option<(u32, u32)> {
+    let (h, m) = s.split_once(':')?;
+    let two = |p: &str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_digit());
+    if !two(h) || !two(m) {
+        return None;
+    }
+    let (h, m) = (h.parse().ok()?, m.parse().ok()?);
+    (h <= 23 && m <= 59).then_some((h, m))
 }
 
 impl Default for PolicyFile {
@@ -171,6 +187,9 @@ impl Default for PolicyFile {
             asked_only: false,
             digest: true,
             digest_at: digest_default(),
+            quiet: true,
+            quiet_from: quiet_from_default(),
+            quiet_until: quiet_until_default(),
             model: None,
             effort: None,
             take_telegram: None,
@@ -188,8 +207,11 @@ impl PolicyFile {
         if !TOKENS.contains(&self.max_tokens) {
             return Err("The token limit must be 10,000 to 5,000,000.".into());
         }
-        if !is_hhmm(&self.digest_at) {
+        if hhmm(&self.digest_at).is_none() {
             return Err("The digest time must be HH:MM, from 00:00 to 23:59.".into());
+        }
+        if hhmm(&self.quiet_from).is_none() || hhmm(&self.quiet_until).is_none() {
+            return Err("The quiet hours must be HH:MM, from 00:00 to 23:59.".into());
         }
         if self.board_id.as_deref().is_some_and(|b| !board_ok(b)) {
             return Err("The board must be a board id, or left unset.".into());
@@ -956,6 +978,9 @@ mod tests {
             asked_only: true,
             digest: true,
             digest_at: "07:30".into(),
+            quiet: false,
+            quiet_from: "22:00".into(),
+            quiet_until: "08:15".into(),
             take_telegram: Some(false),
             model: Some("model-one".into()),
             effort: Some("medium".into()),
@@ -1028,8 +1053,8 @@ mod tests {
             "a file from before the switch reads as off"
         );
         assert!(
-            old.gate && old.digest,
-            "a file from before the gatekeeper reads with it on"
+            old.gate && old.digest && old.quiet,
+            "a file from before the gatekeeper or the quiet hours reads with them on"
         );
         assert_eq!(old.digest_at, "18:00");
         for at in ["24:00", "9:00", "09:60", "noon", "18-00"] {
@@ -1038,6 +1063,11 @@ mod tests {
                 ..PolicyFile::default()
             };
             assert!(f.check().is_err(), "{at}: {:?}", f.check());
+            let f = PolicyFile {
+                quiet_until: at.into(),
+                ..PolicyFile::default()
+            };
+            assert!(f.check().is_err(), "quiet until {at}");
         }
         assert_eq!(old.new_chat(), (None, None));
         // A file that is there and does not read stays strict; none at all is the default.
