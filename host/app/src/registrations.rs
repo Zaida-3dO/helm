@@ -371,9 +371,26 @@ struct McpLaunchFlags {
 impl helm_hosttools::McpLaunchSource for McpLaunchFlags {
     fn for_launch(&self, _chat_id: &str, cwd: &std::path::Path) -> helm_hosttools::McpLaunch {
         let all_on = helm_mcp::repo_gate::all_on(&self.db);
-        let g = self
-            .gate
-            .for_launch(cwd, all_on && helm_mcp::repo_gate::native_on(&self.db));
+        // The servers Helm already provides, by the names a folder might give them: a repository
+        // file that defines one of them again must not load a second copy beside it.
+        let provided: std::collections::BTreeSet<String> = self
+            .store
+            .as_ref()
+            .and_then(|s| s.load().ok())
+            .map(|servers| {
+                servers
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .flat_map(|s| [s.id.clone(), s.name.clone()])
+                    .map(|n| helm_mcp::repo_gate::normalize(&n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let g = self.gate.for_launch_with(
+            cwd,
+            all_on && helm_mcp::repo_gate::native_on(&self.db),
+            &provided,
+        );
         let any_enabled = self
             .store
             .as_ref()
