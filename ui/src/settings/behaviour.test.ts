@@ -43,6 +43,8 @@ test('changes by chats are read leniently and described in plain words', () => {
     changeText(optIn({ nas: { url: 'http://10.0.0.2/mcp', unencrypted: true } }, { nas: { url: 'http://10.0.0.3/mcp', unencrypted: true } })),
     'Moved nas from http://10.0.0.2/mcp to http://10.0.0.3/mcp, still plain http',
   );
+  // A chat's turning a saved login off.
+  assert.equal(changeText({ ...optIn({}, { label: 'shop.example', on: false, removed: false }), key: 'savedLogins' }), 'Turned off the saved login for shop.example');
   assert.equal(list[0]!.name, 'compactSidebar', 'the key stands in where the host names nothing');
   assert.deepEqual(parseChanges(undefined), []);
   const chats = [{ id: 'c', title: 'Fix\u202e it\n' + 'x'.repeat(80) }, { id: 'd', title: ' ' }];

@@ -88,6 +88,7 @@ const MCP_CARD_TOOLS = [
   'app_save_rule',
   'app_save_memory',
   'app_add_skill',
+  'app_logins',
 ];
 
 /** The Allow request an `app_request_allow`, `app_stage_settings`, `app_project_startup` or MCP server change call filed: the id its result names, or null. */

@@ -11,6 +11,7 @@ import '../pet/settings.tsx';
 import { celebrate, type CompletionLike } from './celebrate.ts';
 import { Intro } from './Intro.tsx';
 import './celebrate.css';
+import { requestPasswordFill } from '../settings/passwords/fill.ts';
 
 export { celebrate } from './celebrate.ts';
 
@@ -28,8 +29,9 @@ export function Delight() {
   useEffect(() => {
     const offA = shell.bus.on('shell_open_attention', () => document.querySelector<HTMLElement>('[data-testid="nav-attention"]')?.click());
     const offS = shell.bus.on('shell_open_settings', (e) => {
-      const pane = (e as { pane?: unknown }).pane;
+      const { pane, site, username } = e as { pane?: unknown; site?: unknown; username?: unknown };
       if (typeof pane === 'string') requestPane(pane);
+      if (pane === 'passwords') requestPasswordFill({ site: typeof site === 'string' ? site : '', username: typeof username === 'string' ? username : '' });
       shell.openDialog(SETTINGS_DIALOG);
     });
     return () => {

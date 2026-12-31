@@ -19,6 +19,7 @@ test('a settings notice names what changed and to what; many are listed; malform
       'Allowed plain http for nas (http://10.0.0.2/mcp), set by a chat',
     ],
     [change('weekShare', 'Share of the week', { c: { weekPct: 80 } }), "A chat let some work use more of Claude's week"],
+    [change('savedLogins', 'Saved passwords', { label: 'shop.example', on: true, removed: true }), 'Removed the saved login for shop.example, by a chat'],
   ] as const) {
     assert.equal(said(c), text);
   }

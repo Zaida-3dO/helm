@@ -37,6 +37,15 @@ export function describeValue(v: unknown): string {
  *  a map from server id to `{ url, unencrypted }`. */
 export const UNENCRYPTED_SERVERS_KEY = 'mcpUnencryptedServers';
 
+/** The key a chat's turning off or removing a saved login is filed under, for Undo. */
+export const SAVED_LOGINS_KEY = 'savedLogins';
+
+/** "Removed the saved login for shop.example". */
+export function savedLoginText(c: { after?: unknown }): string {
+  const a = (c.after && typeof c.after === 'object' ? c.after : {}) as { label?: unknown; removed?: unknown };
+  return `${a.removed === true ? 'Removed' : 'Turned off'} the saved login for ${typeof a.label === 'string' ? a.label : 'a site'}`;
+}
+
 /** The key a chat's yes to more of Claude's week is filed under: each chat it covers and its share. */
 const WEEK_SHARE_KEY = 'weekShare';
 
@@ -59,6 +68,7 @@ export function unencryptedText(c: { before?: unknown; after?: unknown }): strin
 
 /** "was off, now on" */
 export function changeText(c: SettingChange): string {
+  if (c.key === SAVED_LOGINS_KEY) return savedLoginText(c);
   if (c.key === UNENCRYPTED_SERVERS_KEY) {
     const text = unencryptedText(c);
     if (text) return text;

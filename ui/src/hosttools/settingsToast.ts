@@ -1,4 +1,4 @@
-import { unencryptedText } from '../settings/changed/model.ts';
+import { SAVED_LOGINS_KEY, savedLoginText, unencryptedText } from '../settings/changed/model.ts';
 
 // What a notice says when a chat changed settings.
 
@@ -44,6 +44,7 @@ function sentence(changes: Change[]): string {
   if (changes.length > 1) return `A chat changed ${names.length} settings: ${few(names)}`;
   const { key, before, after } = changes[0]!;
   const name = names[0]!;
+  if (key === SAVED_LOGINS_KEY) return `${savedLoginText({ after })}, by a chat`;
   if (key === 'weekShare') return "A chat let some work use more of Claude's week";
   const optIn = key === 'mcpUnencryptedServers' ? unencryptedText({ before, after }) : null;
   if (optIn) return `${optIn}, set by a chat`;

@@ -34,6 +34,8 @@ import './settings/queue/index.tsx';
 import { RuntimeNotices } from './settings/runtime/index.tsx';
 import './settings/github/index.tsx';
 import './settings/websearch/index.tsx';
+import './settings/passwords/index.tsx';
+import { LoginNotices } from './settings/passwords/LoginNotices.tsx';
 import './settings/skills/index.tsx';
 import './settings/data/index.tsx';
 import './settings/localmodels/index.tsx';
@@ -347,6 +349,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
         <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.chooseChat} /> {/* a chat changed settings */}
+        <LoginNotices bus={shell.bus} onOpenChat={shell.chooseChat} /> {/* a saved login was used */}
       </main>
       <ShellShortcuts />
       <SettingsDialog />
