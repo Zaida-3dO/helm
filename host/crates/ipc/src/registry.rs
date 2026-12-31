@@ -92,6 +92,8 @@ pub(crate) struct Op {
 #[derive(Default, Clone)]
 pub struct OpRegistry {
     pub(crate) ops: BTreeMap<String, Op>,
+    /// Ops only a window may call: the host cannot run them for a tool.
+    pub(crate) window_only: std::collections::BTreeSet<String>,
 }
 
 impl OpRegistry {
@@ -118,6 +120,13 @@ impl OpRegistry {
                 handler: Handler::Blocking(Arc::new(f)),
             },
         )
+    }
+
+    /// Keep `name` to the app's windows: [`crate::Dispatcher::call_host`] refuses it, so no
+    /// tool can do it for a chat.
+    pub fn window_only(&mut self, name: &str) -> &mut Self {
+        self.window_only.insert(name.to_owned());
+        self
     }
 
     /// Add an op that runs on the async runtime.

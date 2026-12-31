@@ -222,6 +222,10 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("web", &["app_web_search"]),
+    (
+        "logins",
+        &["app_logins", "app_login_ticket", "app_login_result"],
+    ),
     ("help", &["app_help"]),
     ("waits", &["app_list_waiting", "app_answer_waiting"]),
 ];

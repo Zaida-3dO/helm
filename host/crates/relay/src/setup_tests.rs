@@ -874,6 +874,49 @@ fn a_chat_asks_for_a_secret_by_opening_the_page_never_by_carrying_it() {
         .find(|ev| ev.kind == "shell_open_settings")
         .expect("the page is opened");
     assert_eq!(open.fields["pane"], "localmodels");
+    // The passwords page opens with the site and the user name filled in; a password has no
+    // way through.
+    let staged = e
+        .stage(
+            "guest",
+            json!({"credentials": {"for": "passwords", "site": "https://www.shop.example/login", "username": "me@shop.example"}}),
+        )
+        .unwrap();
+    let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
+    assert_eq!(
+        lines,
+        [
+            "Passwords opens in Settings, for you to type a website password.",
+            "Site: shop.example",
+            "Email or user name: me@shop.example"
+        ]
+    );
+    let before = e.sink.kinds().len();
+    e.approve(staged["requestId"].as_str().unwrap());
+    let events = e.sink.events.lock().unwrap().clone();
+    let open = events
+        .iter()
+        .skip(before)
+        .find(|ev| ev.kind == "shell_open_settings")
+        .expect("the page is opened");
+    assert_eq!(
+        (
+            &open.fields["pane"],
+            &open.fields["site"],
+            &open.fields["username"]
+        ),
+        (
+            &json!("passwords"),
+            &json!("shop.example"),
+            &json!("me@shop.example")
+        )
+    );
+    for extra in ["password", "value"] {
+        let mut v = json!({"for": "passwords"});
+        v[extra] = json!("hunter2");
+        let no = e.stage("guest", json!({ "credentials": v })).unwrap_err();
+        assert!(format!("{no:?}").contains("never staged"), "{no:?}");
+    }
     // Nothing was stored.
     let changed: i64 =
         e.db.snapshot(|tx| tx.query_row("SELECT COUNT(*) FROM settings_changes", [], |r| r.get(0)))

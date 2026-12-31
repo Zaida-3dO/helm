@@ -60,6 +60,7 @@ helm-memindex = { path = "../crates/memindex" }
 helm-spanish = { path = "../crates/spanish" }
 helm-launcher = { path = "../crates/launcher" }
 helm-library = { path = "../crates/library" }
+helm-logins = { path = "../crates/logins" }
 serde_json.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true

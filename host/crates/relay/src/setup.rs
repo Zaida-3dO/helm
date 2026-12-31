@@ -100,11 +100,26 @@ struct Staged {
     /// The page of Settings to open for the user to type a secret; the id from `CREDENTIALS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credentials_page: Option<String>,
+    /// What the Passwords page opens with filled in. Never a password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fill: Option<Fill>,
     /// The person whose own copy of a setting that belongs to a person these changes are for
     /// (a profile id and its name), when the request named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     person: Option<(String, String)>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Fill {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    site: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    username: String,
+}
+
+/// The one page that takes something to fill in beside the secret the user types.
+const PASSWORDS: &str = "passwords";
 
 /// The page and what it holds, for one id of `CREDENTIALS`.
 fn credential_page(id: &str) -> Option<(&'static str, &'static str)> {
@@ -377,6 +392,13 @@ fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
             "{title} opens in Settings, for you to type {what}."
         ));
     }
+    if let Some(fill) = &s.fill {
+        for (label, value) in [("Site", &fill.site), ("Email or user name", &fill.username)] {
+            if !value.is_empty() {
+                lines.extend(wrapped(&visible(&format!("{label}: {value}")), WRAP));
+            }
+        }
+    }
     for (key, c) in &s.settings {
         if !c.lines.is_empty() {
             for l in &c.lines {
@@ -561,7 +583,7 @@ fn build_pairing(services: &Services, v: &Value) -> Result<Pairing, String> {
 
 /// The page a chat asks the user to open to type a secret: only an id from the table, never a
 /// value.
-fn build_credentials(v: &Value) -> Result<String, String> {
+fn build_credentials(v: &Value) -> Result<(String, Option<Fill>), String> {
     let ids = || {
         CREDENTIALS
             .iter()
@@ -569,17 +591,37 @@ fn build_credentials(v: &Value) -> Result<String, String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let id = v
-        .as_object()
-        .filter(|o| o.len() == 1)
-        .and_then(|o| o.get("for"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            format!("credentials takes {{\"for\": <one of {}>}} and nothing else: a secret is typed by the user, never staged.", ids())
-        })?;
-    credential_page(id)
-        .map(|_| id.to_owned())
-        .ok_or_else(|| format!("credentials for must be one of {}.", ids()))
+    let shape = || {
+        format!("credentials takes {{\"for\": <one of {}>}}, and for {PASSWORDS} also site and username, and nothing else: a secret is typed by the user, never staged.", ids())
+    };
+    let o = v.as_object().ok_or_else(shape)?;
+    let id = o.get("for").and_then(Value::as_str).ok_or_else(shape)?;
+    let extra: &[&str] = if id == PASSWORDS {
+        &["for", "site", "username"]
+    } else {
+        &["for"]
+    };
+    if o.keys().any(|k| !extra.contains(&k.as_str())) {
+        return Err(shape());
+    }
+    if credential_page(id).is_none() {
+        return Err(format!("credentials for must be one of {}.", ids()));
+    }
+    let text = |k: &str| match o.get(k) {
+        None => Ok(""),
+        Some(v) => v.as_str().map(str::trim).ok_or_else(shape),
+    };
+    let mut fill = Fill::default();
+    let typed = text("site")?;
+    if !typed.is_empty() {
+        fill.site = helm_logins::site::parse(typed)?.name;
+    }
+    let username = text("username")?;
+    if username.chars().count() > 254 || username.chars().any(char::is_control) {
+        return Err("username is an email or user name of at most 254 characters.".into());
+    }
+    fill.username = username.to_owned();
+    Ok((id.to_owned(), Some(fill).filter(|f| *f != Fill::default())))
 }
 
 /// Check what the chat asked for against this PC and build the target. Changes nothing: the
@@ -628,7 +670,9 @@ fn build(
         staged.hub_pairing = Some(build_pairing(services, v)?);
     }
     if let Some(v) = changes.get(CREDENTIALS_KEY) {
-        staged.credentials_page = Some(build_credentials(v)?);
+        let (page, fill) = build_credentials(v)?;
+        staged.credentials_page = Some(page);
+        staged.fill = fill;
     }
     let wanted: Vec<(String, Value)> = changes
         .iter()
@@ -730,7 +774,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
             TOOL,
-            "Stage the few changes that need the user's click, for Helm to apply when they Approve. This is the other half of app_update_settings: a setting is either changed there, or staged here. changes holds any settings that app_get_settings marks needsApproval (setting name: value, validated like app_update_settings; null restores a default), including a part of a key listed under needsApprovalParts (send the same value app_update_settings turned away); optionally hubPairing {address, fallback?, codeFile, person, machine}, which pairs this PC with the hub using the one-time code in codeFile (Helm reads it only when applying, and pairs only if the hub names that person and machine); and optionally credentials {for: <page>}, which carries no secret: on Approve Helm opens that page of Settings so the user types the secret there. Answers at once with pending; the user sees one Approve card listing every change, and the outcome reaches you as a note from Helm. Carry on with other work meanwhile. Use it only when the user asked for these changes.",
+            "Stage the few changes that need the user's click, for Helm to apply when they Approve. This is the other half of app_update_settings: a setting is either changed there, or staged here. changes holds any settings that app_get_settings marks needsApproval (setting name: value, validated like app_update_settings; null restores a default), including a part of a key listed under needsApprovalParts (send the same value app_update_settings turned away); optionally hubPairing {address, fallback?, codeFile, person, machine}, which pairs this PC with the hub using the one-time code in codeFile (Helm reads it only when applying, and pairs only if the hub names that person and machine); and optionally credentials {for: <page>} (with site and username too for passwords), which carries no secret: on Approve Helm opens that page of Settings so the user types the secret there. Answers at once with pending; the user sees one Approve card listing every change, and the outcome reaches you as a note from Helm. Carry on with other work meanwhile. Use it only when the user asked for these changes.",
             json!({
                 "type": "object",
                 "properties": {
@@ -740,7 +784,9 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                             "credentials": {
                                 "type": "object",
                                 "properties": {
-                                    "for": {"type": "string", "enum": CREDENTIALS.iter().map(|(id, ..)| *id).collect::<Vec<_>>()}
+                                    "for": {"type": "string", "enum": CREDENTIALS.iter().map(|(id, ..)| *id).collect::<Vec<_>>()},
+                                    "site": {"type": "string", "maxLength": 2000, "description": "For passwords only: the site, filled in on the page."},
+                                    "username": {"type": "string", "maxLength": 254, "description": "For passwords only: the email or user name, filled in on the page."}
                                 },
                                 "required": ["for"],
                                 "additionalProperties": false
@@ -949,7 +995,13 @@ fn apply_staged(
     }
     if let Some((title, what)) = s.credentials_page.as_deref().and_then(credential_page) {
         if let Some(id) = &s.credentials_page {
-            events.emit(AppEvent::new("shell_open_settings").with("pane", id.clone()));
+            let mut open = AppEvent::new("shell_open_settings").with("pane", id.clone());
+            if let Some(fill) = &s.fill {
+                open = open
+                    .with("site", fill.site.clone())
+                    .with("username", fill.username.clone());
+            }
+            events.emit(open);
         }
         done.push(format!(
             "Settings > {title} is open for the user to type {what}; it never comes back to this chat."

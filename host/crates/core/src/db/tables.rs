@@ -259,6 +259,9 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("library_state", Data),
     ("library_files", Data),
     ("library_undo", Data),
+    // Saved website logins: a chat turns one off or removes it only through app_logins.
+    ("saved_logins", Tool),
+    ("saved_login_uses", Data),
 ];
 
 /// The class of a table, or None when it is unclassified.

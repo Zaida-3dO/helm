@@ -148,6 +148,8 @@ const EVENTS_STAY: &[(&str, &str)] = &[
         "announced to other PCs as news of the device",
     ),
     ("project", "another PC's projects come with its chat list"),
+    ("login_notice", "the saved logins are this PC's"),
+    ("logins", "the saved logins are this PC's"),
     ("quitting", "this app is closing"),
     ("relay_speaker", "this PC's speaker"),
     (

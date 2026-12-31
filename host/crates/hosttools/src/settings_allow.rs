@@ -92,6 +92,8 @@ pub const NAMED: &[(&str, Access)] = &[
     ("weekShare", Access::Direct),
     ("spanish", Access::Direct),
     ("spanishChat", Access::Direct),
+    // Undo for a saved login a chat turned off or removed.
+    ("savedLogins", Access::Direct),
     // The few a chat stages for the user to approve.
     (
         "workmode",
@@ -139,6 +141,7 @@ pub const NAMED: &[(&str, Access)] = &[
 /// `credentials` change names one of the ids; on Approve Helm opens that page.
 pub const CREDENTIALS: &[(&str, &str, &str)] = &[
     ("mcp", "MCP", "an MCP server's secret or sign-in"),
+    ("passwords", "Passwords", "a website password"),
     ("localmodels", "Local models", "a local model server's key"),
     ("websearch", "Web search", "the web search key"),
     ("projects", "Projects", "the board's access token"),
@@ -162,6 +165,7 @@ const NAMES: &[(&str, &str)] = &[
     ("newChatPermissionMode", "Permissions in new chats"),
     ("rolloverTokens", "Roll over size"),
     ("rolloverTokensByModel", "Roll over size by model"),
+    ("savedLogins", "Saved passwords"),
     ("skipPermissions", "Chats run without permission checks"),
     ("stallMinutes", "Minutes before a chat may be stuck"),
     ("updateSource", "Update folder"),

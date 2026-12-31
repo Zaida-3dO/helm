@@ -187,7 +187,7 @@ fn credentials_options() -> Value {
         "type": "object",
         "fields": {"for": {"type": "enum", "allowed": CREDENTIALS.iter().map(|(id, _, _)| *id).collect::<Vec<_>>()}},
         "pages": pages,
-        "about": "Not a value: a secret must never pass through a chat. Stage {for: <page>} with app_stage_settings and, on Approve, Helm opens that page of Settings so the user types the secret there. Nothing is stored and nothing is sent back to you.",
+        "about": "Not a value: a secret must never pass through a chat. Stage {for: <page>} with app_stage_settings (passwords also takes site and username, filled in for the user) and, on Approve, Helm opens that page of Settings so the user types the secret there. Nothing is stored and nothing is sent back to you.",
     })
 }
 

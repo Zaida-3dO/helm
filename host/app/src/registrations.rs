@@ -35,6 +35,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_imagegen::register_ops(reg);
     helm_saved::register_ops(reg);
     helm_library::register_ops(reg);
+    helm_logins::register_ops(reg);
     helm_skills::register_ops(reg);
     helm_claudechats::register_ops(reg);
     helm_backup::register_ops(reg);
@@ -75,6 +76,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_imagegen::register_migrations(reg);
     helm_saved::register_migrations(reg);
     helm_library::register_migrations(reg);
+    helm_logins::register_migrations(reg);
     helm_profiles::register_migrations(reg);
     helm_pages::register_migrations(reg);
     helm_devices::register_migrations(reg);
@@ -93,6 +95,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_terminal::register_services(services, events);
     helm_panel::register_services(services, events);
     helm_mcp::register_services(services, events);
+    // Saved website logins: after the MCP store, which saving one adds its site to.
+    helm_logins::register_services(services, events);
     // Knowledge layers changing on this PC wake the knowledge sync (the relay hangs on it).
     services.insert(Arc::new(helm_skills::sync::Trigger::default()));
     helm_usage::register_services(services, events);
@@ -268,6 +272,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     extensions.push(helm_chats::end_check::settings_extension());
     extensions.push(helm_projects::fields::settings_extension());
     extensions.push(helm_mcp::settings_key::settings_extension());
+    extensions.push(helm_logins::settings_extension());
     if let Some(profile) = services.get::<helm_core::profile::Profile>() {
         let mut private = vec![profile.dir.clone()];
         if let Ok(d) = helm_core::profile::default_profile_dir() {
@@ -403,6 +408,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_gatekeeper::register_host_tools(&mut reg);
     helm_relay::register_host_tools(&mut reg);
     helm_library::register_host_tools(&mut reg);
+    helm_logins::register_host_tools(&mut reg);
     helm_waits::register_host_tools(&mut reg);
     helm_usage::register_host_tools(&mut reg);
     helm_localmodels::register_host_tools(&mut reg);
@@ -635,6 +641,7 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
     helm_mcp::owner_step::register_allow_kinds(&mut k);
     helm_mcp::server_change::register_allow_kinds(&mut k);
     helm_memindex::register_allow_kinds(&mut k);
+    helm_logins::register_allow_kinds(&mut k);
     k
 }
 
@@ -879,6 +886,7 @@ mod host_tool_tests {
             "app_create_library_album",
             "app_update_library_album",
             "app_show_library_items",
+            "app_logins",
             "app_wait_for",
             "app_background_result",
             "app_usage_summary",
@@ -1134,10 +1142,10 @@ mod surface_tests {
             // core, found on demand under library, its eight members aliases.
             // 500 characters more for app_roll_over, listed so that a chat sees it can do it itself.
             // One more listed by name since the two rating tools no longer sit behind one.
-            // One more for app_palettes: never core, read by the phone app. One more for
-            // app_health: never core, read by the phone app.
-            ("default", LaunchKeys::default(), 12_500, 60),
-            ("everything on", everything_on(), 13_500, 72),
+            // One more for app_palettes, one for app_health: never core, read by the phone app.
+            // One more for app_logins: never core, found on demand under logins.
+            ("default", LaunchKeys::default(), 12_500, 61),
+            ("everything on", everything_on(), 13_500, 73),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

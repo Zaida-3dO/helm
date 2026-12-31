@@ -71,9 +71,13 @@ impl Dispatcher {
     }
 
     /// Run `op` for the host itself (host tools acting for an agent), past the window check but
-    /// with the op's own class and locks. Never reachable from a window. A caller that already
+    /// with the op's own class and locks. Never reachable from a window, and never a
+    /// [`window_only`](OpRegistry::window_only) op. A caller that already
     /// holds the maintenance lock must not call a maintenance op this way (it is not reentrant).
     pub async fn call_host(&self, op: &str, args: Value) -> OpResult {
+        if self.registry.window_only.contains(op) {
+            return Err(ApiError::refused());
+        }
         self.run(op, args).await
     }
 
@@ -181,6 +185,18 @@ mod tests {
         let unknown = d.call(&main_caller(), "nope", json!(1)).await.unwrap_err();
         assert_eq!(unknown, ApiError::refused());
         assert!(!unknown.message.contains("nope"));
+    }
+
+    #[tokio::test]
+    async fn a_window_only_op_answers_a_window_and_never_the_host() {
+        let mut r = echo_registry();
+        r.window_only("echo");
+        let d = Dispatcher::new(r, ctx(), false);
+        assert!(d.call(&main_caller(), "echo", json!(1)).await.is_ok());
+        assert_eq!(
+            d.call_host("echo", json!(1)).await,
+            Err(ApiError::refused())
+        );
     }
 
     #[tokio::test]

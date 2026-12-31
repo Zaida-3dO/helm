@@ -58,7 +58,7 @@ pub const LEVEL_TOOL: &str = "app_set_mcp_level";
 /// The tool that files one more site chats may click on in the user's own browser.
 pub const SITE_TOOL: &str = "app_allow_click_site";
 /// The browser server's variable that lists the sites acting is allowed on.
-const SITES_ENV: &str = "BROKER_ATTACHED_ACT_SITES";
+pub(crate) const SITES_ENV: &str = "BROKER_ATTACHED_ACT_SITES";
 
 /// Longest path a card shows, so its line is whole.
 const MAX_PATH: usize = 200;
@@ -1221,6 +1221,33 @@ fn add_site(list: &mut [McpServer], sc: &SiteChange, now: &[String]) -> Result<(
     Ok(())
 }
 
+/// Put each of `hosts` the browser's list lacks on it. Saving a saved login does this: the
+/// user's own save is the yes, so no card is shown.
+pub fn allow_sites(store: &McpStore, hosts: &[String]) -> Result<(), String> {
+    let snapshot = store.snapshot().map_err(|e| e.to_string())?;
+    let server = browser_server(&snapshot.servers)?;
+    let mut now = sites_now(store, server)?;
+    let missing: Vec<&String> = hosts.iter().filter(|h| !site_listed(&now, h)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let id = server.id.clone();
+    store
+        .mutate(Some(&snapshot.revision), |l| {
+            for host in missing {
+                let sc = SiteChange {
+                    server: id.clone(),
+                    site: host.clone(),
+                };
+                add_site(l, &sc, &now)?;
+                now.push(host.clone());
+            }
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 fn stage_site(ctx: &ToolCtx, args: Value) -> ToolResult {
     let reason = reason_of(&args)?;
     let store = store_of(ctx)?;
@@ -1475,7 +1502,7 @@ fn apply_site(store: &McpStore, sc: &SiteChange) -> String {
     };
     match add() {
         Ok(()) => format!(
-            "Applied. Chats may click on {}. Claim a new tab with browser_claim and carry on: the browser helper starts again with the new list, so a tab claimed before is gone.",
+            "Applied. Chats may click on {}. Carry on where you were: the browser helper takes the new list without starting again.",
             sc.site
         ),
         Err(e) => not_applied(&e),

@@ -85,7 +85,7 @@ const CODE_ROW: usize = 220;
 /// The refusal for a step that is always the user's own.
 pub const NEVER: &str = "This step is one the user always does themselves: Helm never approves a checkout, an order, a payment, a transfer or closing an account on their behalf, so no card was shown. Leave the browser where it is and tell the user it is ready for them.";
 /// The refusal for a sign-in or a secret field.
-pub const SECRET: &str = "This step signs in or touches a password, one-time code or card field, which stay with the user at their browser, so no card was shown.";
+pub const SECRET: &str = "This step signs in or touches a password, one-time code or card field, so no card was shown. To sign in, use the saved login: app_logins lists them, then browser_sign_in with action \"saved_login\" and login set to its label. With none saved, offer to add one (app_stage_settings credentials {for: passwords}). Codes and card fields stay with the user at their browser.";
 
 /// The refusal for code a card could not show faithfully.
 const UNREADABLE_CODE: &str = "The code holds characters a person cannot see on a card (control or invisible ones), so no card was shown.";
@@ -671,6 +671,25 @@ impl Applier for StepApplier {
 
 fn text_arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
+}
+
+/// The server a saved-login ticket is for: an enabled built-in browser that Helm runs itself,
+/// the only one that holds the key the ticket is sealed with.
+pub fn ticket_server(ctx: &ToolCtx, id: &str) -> Result<(), ToolError> {
+    browser_server(ctx, id)?;
+    let runs_here = ctx.services.get::<McpStore>().is_some_and(|s| {
+        s.load().is_ok_and(|l| {
+            l.iter()
+                .any(|s| s.id == id && s.transport.kind == crate::types::TransportKind::Stdio)
+        })
+    });
+    if runs_here {
+        Ok(())
+    } else {
+        Err(ToolError::refused(
+            "A saved login works only with the built-in browser Helm starts itself.",
+        ))
+    }
 }
 
 /// The server the worker names must be an enabled built-in browser server.

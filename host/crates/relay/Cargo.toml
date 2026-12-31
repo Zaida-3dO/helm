@@ -14,6 +14,7 @@ helm-platform.workspace = true
 helm-workers.workspace = true
 helm-hosttools = { path = "../hosttools" }
 helm-afk = { path = "../afk" }
+helm-logins = { path = "../logins" }
 helm-mcp = { path = "../mcp" }
 helm-profiles = { path = "../profiles" }
 helm-devices = { path = "../devices" }

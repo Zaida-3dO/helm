@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const FILE_NAME: &str = "mcp-servers.json";
+/// The file that holds the browser's list of sites, and the variable that names it to the browser.
+const SITES_FILE: &str = "browser-click-sites.txt";
+pub const SITES_FILE_ENV: &str = "BROKER_ATTACHED_ACT_SITES_EXTRA_FILE";
 const FILE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -285,6 +288,7 @@ impl McpStore {
         if google(&before) && !google(&after) {
             crate::google::forget_all_accounts(&self.creds);
         }
+        self.sync_click_sites(&after);
         let revision = revision_of(&after);
         for l in self
             .listeners
@@ -405,6 +409,7 @@ impl McpStore {
         profile: Option<&str>,
     ) -> Result<(String, Vec<ResolvedServer>), StoreError> {
         let servers = self.load()?;
+        self.sync_click_sites(&servers);
         let revision = revision_of(&servers);
         let resolved = servers
             .iter()
@@ -496,6 +501,39 @@ impl McpStore {
             }
             Ok(())
         })
+    }
+
+    /// The file the built-in browser re-reads for sites added since it started, so adding one
+    /// needs no restart. It holds what Helm's list holds now.
+    pub(crate) fn click_sites_file(&self) -> PathBuf {
+        self.path.with_file_name(SITES_FILE)
+    }
+
+    /// Write [`Self::click_sites_file`] from the saved browser server's list. A list that cannot
+    /// be read empties it: the list the browser started with still applies.
+    pub(crate) fn sync_click_sites(&self, servers: &[McpServer]) {
+        let file = self.click_sites_file();
+        let browser = servers
+            .iter()
+            .find(|s| s.enabled && s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID));
+        if browser.is_none() && !file.exists() {
+            return;
+        }
+        let sites = browser
+            .and_then(|s| crate::server_change::sites_now(self, s).ok())
+            .unwrap_or_default();
+        // One entry the browser cannot read makes it drop the whole file.
+        let text: String = sites
+            .iter()
+            .filter(|s| crate::validate::site_entry_ok(s))
+            .map(|s| format!("{s}\n"))
+            .collect();
+        if std::fs::read_to_string(&file).is_ok_and(|now| now == text) {
+            return;
+        }
+        if let Err(e) = helm_core::privfs::write_atomic(&file, text.as_bytes()) {
+            log::warn!("the browser's site list file was not written: {e}");
+        }
     }
 
     /// Give an existing hub memory server the person header, once: chats that belong to another
@@ -636,6 +674,10 @@ impl McpStore {
             && t.kind == TransportKind::Stdio
             && out.error.is_none()
         {
+            out.env.insert(
+                SITES_FILE_ENV.into(),
+                self.click_sites_file().to_string_lossy().into_owned(),
+            );
             if let Some(key) = crate::owner_step::grant_key() {
                 out.env
                     .insert(crate::owner_step::SECRET_ENV.into(), key.to_owned());
@@ -947,6 +989,7 @@ pub(crate) mod tests {
             for (k, v) in [
                 ("BROKER_ATTACHED_BROWSERS", "chrome"),
                 ("BROKER_ATTACHED_TOKEN", "tok-secret-1234"),
+                ("BROKER_ATTACHED_ACT_SITES", "a.example,b.example"),
             ] {
                 b.transport.env.insert(
                     k.into(),
@@ -977,6 +1020,13 @@ pub(crate) mod tests {
             "the token and the grant key are blanked out of results; the plain browser name is an ordinary word"
         );
         assert_eq!(r[0].env["BROKER_ATTACHED_BROWSERS"], "chrome");
+        // The list of sites is also a file the browser helper is pointed at and re-reads.
+        let sites = std::path::PathBuf::from(&r[0].env[SITES_FILE_ENV]);
+        assert_eq!(
+            std::fs::read_to_string(&sites).unwrap(),
+            "a.example\nb.example\n"
+        );
+        assert!(!st.resolve_draft(&hub("t")).env.contains_key(SITES_FILE_ENV));
         assert_eq!(
             r[0].env
                 .get(crate::owner_step::SECRET_ENV)
@@ -988,6 +1038,13 @@ pub(crate) mod tests {
             .env
             .contains_key(crate::owner_step::SECRET_ENV));
         assert_eq!(st.resolve_draft(&hub("t")).preset, None);
+        // With the browser turned off, the file lets nothing through.
+        st.mutate(None, |l| {
+            l[0].enabled = false;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&sites).unwrap(), "");
     }
 
     #[test]

@@ -74,7 +74,7 @@ struct Session {
     next: AtomicI64,
     used: Mutex<Instant>,
     /// What it was started with: a changed set-up starts a new one.
-    started_as: String,
+    started_as: StartedAs,
 }
 
 impl Session {
@@ -138,7 +138,7 @@ impl Session {
             // 1 is the greeting's.
             next: AtomicI64::new(2),
             used: Mutex::new(Instant::now()),
-            started_as: String::new(),
+            started_as: StartedAs::of(server),
         };
         session.send(&probe::init_request())?;
         match session.wait(1, START)? {
@@ -210,6 +210,37 @@ impl Drop for Session {
     }
 }
 
+/// The set-up a process was started with. Its list of clickable sites is kept apart: a site added
+/// since is read from the list's file while the process runs, so only a removed one needs a new
+/// process.
+#[derive(Clone, Debug, PartialEq)]
+struct StartedAs {
+    rest: String,
+    sites: std::collections::BTreeSet<String>,
+}
+
+impl StartedAs {
+    fn of(server: &ResolvedServer) -> Self {
+        let mut env = server.env.clone();
+        let sites = env
+            .remove(crate::server_change::SITES_ENV)
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        Self {
+            rest: format!("{:?}{:?}{env:?}", server.command, server.args),
+            sites,
+        }
+    }
+
+    /// Whether a process started this way still serves the set-up `now`.
+    fn serves(&self, now: &Self) -> bool {
+        self.rest == now.rest && self.sites.is_subset(&now.sites)
+    }
+}
+
 type Sessions = Mutex<HashMap<String, Arc<Session>>>;
 
 /// The processes running for chats of other PCs, by asking PC and chat.
@@ -226,23 +257,22 @@ fn sweep(all: &mut HashMap<String, Arc<Session>>) {
 
 impl FarBrowsers {
     fn session(&self, key: &str, server: &ResolvedServer) -> Result<Arc<Session>, String> {
-        let started_as = format!("{:?}{:?}{:?}", server.command, server.args, server.env);
+        let started_as = StartedAs::of(server);
         {
             let mut all = lock(&self.sessions);
             sweep(&mut all);
-            if let Some(s) = all.get(key).filter(|s| s.started_as == started_as) {
+            if let Some(s) = all.get(key).filter(|s| s.started_as.serves(&started_as)) {
                 return Ok(s.clone());
             }
         }
-        let mut s = Session::start(server)?;
-        s.started_as = started_as;
+        let s = Session::start(server)?;
         let s = Arc::new(s);
         // Another call of this chat may have started one meanwhile: replacing it would close
         // the tabs it just opened.
         let mut all = lock(&self.sessions);
         if let Some(first) = all
             .get(key)
-            .filter(|x| x.started_as == s.started_as && !x.ended())
+            .filter(|x| x.started_as.serves(&s.started_as) && !x.ended())
         {
             return Ok(first.clone());
         }
@@ -682,6 +712,27 @@ pub(crate) fn register_host_tools(r: &mut HostToolRegistry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_browser_is_replaced_for_a_removed_site_and_not_for_an_added_one() {
+        let started = |args: &[&str], sites: &str| StartedAs {
+            rest: format!("{args:?}"),
+            sites: sites.split_whitespace().map(str::to_owned).collect(),
+        };
+        let running = started(&["a"], "a.example b.example");
+        for (args, sites, serves) in [
+            ("a", "a.example b.example", true),
+            ("a", "a.example b.example c.example", true),
+            ("a", "a.example", false),
+            ("other", "a.example b.example", false),
+        ] {
+            assert_eq!(
+                running.serves(&started(&[args], sites)),
+                serves,
+                "{args} {sites}"
+            );
+        }
+    }
 
     #[test]
     fn a_call_that_began_there_is_never_reported_as_not_run() {
