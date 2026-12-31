@@ -1500,6 +1500,8 @@ dd {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* Tab stops short of the edge, which would cut the focus ring. */
+  scroll-padding: 8px;
   padding: 0 var(--space-3) var(--space-4);
 }
 .settings-list-head {
@@ -1538,6 +1540,7 @@ dd {
   min-height: 0;
   min-width: 0;
   overflow: auto;
+  scroll-padding: 8px;
 }
 .settings-back {
   align-self: flex-start;
