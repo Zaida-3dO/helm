@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyChat, applyPage, applyPending, applyRows, applyThread, emptyView, MAX_ROWS } from './thread.ts';
+import { applyChat, applyPage, applyPending, applyRows, applyThread, carryView, emptyView, MAX_ROWS } from './thread.ts';
 import { chat, row, submission, thread } from '../dev/fixtures.ts';
 
 test('a row is only replaced by a newer revision', () => {
@@ -198,4 +198,28 @@ test('a row outside the accepted sessions stays out', () => {
   };
   v = applyPage(v, page, 'replace');
   assert.equal(applyRows(v, [row({ id: 9, role: 'assistant', chatId: 'c9' })]), v);
+});
+
+// A roll over's successor starts from what was on screen, and reading it takes nothing away.
+test('a carried view keeps the earlier rows a fresh read joins on to', () => {
+  const at = (id: number, chatId: string) => row({ id, chatId, role: 'user', timestamp: id, sequence: id });
+  const held = { ...emptyView('a'), rows: [at(1, 'a'), at(2, 'a'), at(3, 'a')], hasOlder: true, olderCursor: '1' };
+  const view = carryView(held, emptyView('b'), chat({ id: 'b', createdAt: 7 }), thread({ chatId: 'b' }));
+  assert.deepEqual([view.chatId, view.rows.length, view.sessions], ['b', 3, ['a', 'b']]);
+  // The divider under the old session is dated, and a read that crosses no boundary keeps it so.
+  const dated = (v: typeof view) => v.sessionMarks.map((m) => [m.sessionId, m.rolledOverAt]);
+  assert.deepEqual(dated(view), [['a', 7]]);
+  const page = (messages: ReturnType<typeof at>[], hasOlder: boolean) => ({ chatId: 'b', messages, hasOlder, hasNewer: false, olderCursor: hasOlder && messages[0] ? String(messages[0].id) : null, newerCursor: null, runs: [], pending: [], sessionMarks: [], revision: 1 });
+  // [what the read answers, the ids then shown, the older end then]
+  const cases: [string, ReturnType<typeof at>[], boolean, number[], string | null][] = [
+    ['overlapping the held rows', [at(3, 'a'), at(4, 'b')], true, [1, 2, 3, 4], '1'],
+    ['only the new session, whole (a copy from another PC)', [at(4, 'b')], false, [1, 2, 3, 4], '1'],
+    ['nothing yet', [], false, [1, 2, 3], '1'],
+    ['far past what is held', [at(9, 'b')], true, [9], '9'],
+  ];
+  for (const [name, messages, hasOlder, ids, cursor] of cases) {
+    const read = applyPage(view, page(messages, hasOlder), 'replace');
+    assert.deepEqual([read.rows.map((r) => r.id), read.olderCursor], [ids, cursor], name);
+    if (ids[0] === 1) assert.deepEqual(dated(read), [['a', 7]], name);
+  }
 });

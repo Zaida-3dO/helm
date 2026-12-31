@@ -1669,6 +1669,7 @@ fn upsert_chat(
     if moved > 0 {
         tx.execute("DELETE FROM mirror_rows WHERE chat_id = ?1", [id])?;
     }
+    let successor_of = newly_rolled_over(tx, chat)?;
     let revision = chat.get("revision").and_then(Value::as_i64).unwrap_or(0);
     let person = chat.get("personId").and_then(Value::as_str);
     let shared = chat.get("sharedWith").cloned().unwrap_or_else(|| json!([]));
@@ -1688,7 +1689,51 @@ fn upsert_chat(
             revision
         ],
     )?;
+    if let Some(old) = successor_of {
+        carry_composer_here(tx, old, id)?;
+    }
     Ok(Some((id.to_owned(), n == 1)))
+}
+
+/// The session this record rolled over from, the first time the copy hears that it did.
+fn newly_rolled_over<'a>(
+    tx: &Transaction<'_>,
+    chat: &'a Value,
+) -> rusqlite::Result<Option<&'a str>> {
+    let (Some(new), Some(old)) = (chat["id"].as_str(), chat["prevSessionId"].as_str()) else {
+        return Ok(None);
+    };
+    let known: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mirror_chats WHERE chat_id = ?1
+             AND json_extract(record, '$.prevSessionId') IS NOT NULL)",
+        [new],
+        |r| r.get(0),
+    )?;
+    Ok((!known).then_some(old))
+}
+
+/// A chat of another PC rolled over: what was half done in its message box here (the unsent words
+/// and what is attached to them) goes to the successor, whether or not the chat was on screen.
+fn carry_composer_here(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE mirror_attachments SET chat_id = ?2 WHERE chat_id = ?1",
+        [old, new],
+    )?;
+    let moved = tx.execute(
+        "UPDATE mirror_chats SET draft = o.draft,
+             draft_revision = MAX(o.draft_revision, mirror_chats.draft_revision) + 1
+         FROM (SELECT draft, draft_revision FROM mirror_chats WHERE chat_id = ?1) AS o
+         WHERE mirror_chats.chat_id = ?2 AND mirror_chats.draft = '' AND o.draft <> ''",
+        [old, new],
+    )?;
+    if moved > 0 {
+        tx.execute(
+            "UPDATE mirror_chats SET draft = '', draft_revision = draft_revision + 1
+             WHERE chat_id = ?1",
+            [old],
+        )?;
+    }
+    Ok(())
 }
 
 /// A chat of another PC carried on in a new one: the chats here that were nested under the old one

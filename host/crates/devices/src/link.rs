@@ -51,8 +51,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// this only matters when the hub itself went quiet.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(32);
 
-type Waiting = oneshot::Sender<Result<Value, WireError>>;
+/// The result, and the arrival mark handed back unrun when the hub was too busy to send the call
+/// on.
+type Waiting = oneshot::Sender<(Result<Value, WireError>, Option<Arrival>)>;
 type Arrival = Box<dyn FnOnce() + Send>;
+
+/// A call the hub was too busy for is made again after this long, then twice as long each time,
+/// until the wait would pass [`BUSY_LAST_PAUSE`] (about six seconds in all).
+const BUSY_FIRST_PAUSE: Duration = Duration::from_millis(100);
+const BUSY_LAST_PAUSE: Duration = Duration::from_millis(3200);
 
 struct Pend {
     tx: Waiting,
@@ -91,11 +98,14 @@ impl Rpc {
                     Err(error.unwrap_or_else(|| WireError::internal("The device did not say why.")))
                 };
                 let found = lock(&rpc.pending).remove(&id);
-                if let Some(p) = found {
-                    if let Some(arrived) = p.arrival {
-                        arrived();
+                if let Some(mut p) = found {
+                    // A busy answer is not the call's own: it is made again, and marked then.
+                    if !matches!(&r, Err(e) if e.code == code::BUSY) {
+                        if let Some(arrived) = p.arrival.take() {
+                            arrived();
+                        }
                     }
-                    let _ = p.tx.send(r);
+                    let _ = p.tx.send((r, p.arrival));
                 }
             }
         }));
@@ -153,13 +163,39 @@ impl Rpc {
         op: &str,
         args: Value,
         act: &[String],
-        arrival: Option<Arrival>,
+        mut arrival: Option<Arrival>,
     ) -> Result<Value, WireError> {
+        let mut pause = BUSY_FIRST_PAUSE;
+        loop {
+            let (r, unmarked) = self.ask(to, op, args.clone(), act, arrival).await;
+            match r {
+                // The hub refused it before sending it on, so asking again does nothing twice.
+                Err(e) if e.code == code::BUSY && pause <= BUSY_LAST_PAUSE => {
+                    arrival = unmarked;
+                    tokio::time::sleep(pause).await;
+                    pause *= 2;
+                }
+                r => {
+                    if let Some(arrived) = unmarked {
+                        arrived();
+                    }
+                    return r;
+                }
+            }
+        }
+    }
+
+    async fn ask(
+        &self,
+        to: &str,
+        op: &str,
+        args: Value,
+        act: &[String],
+        arrival: Option<Arrival>,
+    ) -> (Result<Value, WireError>, Option<Arrival>) {
+        let offline = |message: &str| (Err(WireError::new(code::OFFLINE, message)), None);
         if !self.link.up() {
-            return Err(WireError::new(
-                code::OFFLINE,
-                "Helm is not connected to the hub.",
-            ));
+            return offline("Helm is not connected to the hub.");
         }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (tx, rx) = oneshot::channel();
@@ -173,23 +209,15 @@ impl Rpc {
         });
         if !sent {
             lock(&self.pending).remove(&id);
-            return Err(WireError::new(
-                code::OFFLINE,
-                "Helm is not connected to the hub.",
-            ));
+            return offline("Helm is not connected to the hub.");
         }
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(WireError::new(
-                code::OFFLINE,
-                "The hub line dropped before the answer came.",
-            )),
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => offline("The hub line dropped before the answer came."),
             Err(_) => {
                 lock(&self.pending).remove(&id);
-                Err(WireError::new(
-                    code::TIMEOUT,
-                    "The device did not answer in time.",
-                ))
+                let late = WireError::new(code::TIMEOUT, "The device did not answer in time.");
+                (Err(late), None)
             }
         }
     }
@@ -198,7 +226,7 @@ impl Rpc {
     pub fn fail_all(&self, e: WireError) {
         let waiting: Vec<Pend> = lock(&self.pending).drain().map(|(_, p)| p).collect();
         for p in waiting {
-            let _ = p.tx.send(Err(e.clone()));
+            let _ = p.tx.send((Err(e.clone()), None));
         }
     }
 }
@@ -278,9 +306,12 @@ impl State {
     }
 }
 
+/// How many calls the hub lets one line have waiting.
+const MAX_DEV_CALLS: usize = 8;
+
 /// An in-process stand-in for the hub: it knows the devices that connect to it, tells the ones
 /// allowed to use the household who is there, routes requests and their results by device id, and
-/// gives the same errors the hub gives (`offline`, `timeout`, `scope`, `too_large`).
+/// gives the same errors the hub gives (`offline`, `timeout`, `scope`, `too_large`, `busy`).
 #[derive(Clone, Default)]
 pub struct MemRouter(Arc<Mutex<State>>);
 
@@ -445,6 +476,10 @@ impl MemRouter {
                     },
                     machine_person_id: own,
                 };
+                if st.calls.values().filter(|(asker, _)| asker == from).count() >= MAX_DEV_CALLS {
+                    st.fail(from, &id, code::BUSY, "Too many calls are waiting.");
+                    return true;
+                }
                 let hub_id = format!("hub-{}", st.next);
                 st.next += 1;
                 let call = Frame::DevCall {

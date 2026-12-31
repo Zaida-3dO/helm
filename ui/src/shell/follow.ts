@@ -51,30 +51,6 @@ export async function resolveChat(ops: Pick<ChatOps, 'get' | 'stack'>, chatId: s
   return openTarget(chatId, (await ops.stack(chatId)).latestId);
 }
 
-/**
- * A roll over hands the window on from the old session to its successor, so the side panel goes
- * with it: the tabs the reader had open, the selected one. The open event names the old chat under
- * `ifViewing`, but an agent starting a chat names its own chat the same way, so the successor must
- * say it came from there (`prevSessionId`) before anything moves. `carry` is told once; nothing
- * moves for any other kind of open, or when the chat cannot be read.
- */
-export async function carryOnRollOver(
-  event: OpenEvent,
-  loadChat: (chatId: string) => Promise<{ prevSessionId: string | null }>,
-  carry: (from: string, to: string) => void,
-): Promise<boolean> {
-  const to = typeof event.chatId === 'string' && event.chatId !== '' ? event.chatId : null;
-  const from = typeof event.ifViewing === 'string' && event.ifViewing !== '' ? event.ifViewing : null;
-  if (!to || !from || to === from) return false;
-  try {
-    if ((await loadChat(to)).prevSessionId !== from) return false;
-  } catch {
-    return false;
-  }
-  carry(from, to);
-  return true;
-}
-
 /** The draft of a chat, as far as carrying it between two sessions needs. */
 export interface DraftHolder {
   draft: string;
@@ -116,23 +92,65 @@ export async function carryDraft(
 }
 
 /** What the window needs to follow a roll over from the old session to its successor. */
-export interface RollOverDeps {
-  loadChat: (chatId: string) => Promise<{ prevSessionId: string | null; draft: string; draftRevision: number }>;
-  /** Hand the side panel's tabs and selection from one session to the next. */
-  carryPanel: (from: string, to: string) => void;
+export interface RollOverDeps<S extends Successor = Successor> {
+  load: (chatId: string) => Promise<S>;
   /** Save every composer's unsaved text, so the old session holds what was typed. */
   flush: () => Promise<unknown>;
   saveDraft: (chatId: string, text: string, revision: number) => Promise<unknown>;
+  /**
+   * Move what is on screen (the transcript, the side panel, the selection) to the successor. It is
+   * one synchronous step, so nothing closes or reloads in between.
+   */
+  move: (from: string, to: S) => void;
+  wait?: (ms: number) => Promise<unknown>;
 }
 
+/** A chat as `chat_get` answers it, as far as following a roll over needs. */
+export interface Successor {
+  chat: DraftHolder & { prevSessionId: string | null; nextSessionId: string | null };
+}
+
+/** How often, and for how long, a successor another PC has not told this one about is asked for. */
+const RETRY_MS = 250;
+const RETRIES = 20;
+
+const under = new Map<string, Promise<boolean>>();
+
 /**
- * The window follows a roll over: the side panel goes with it, then any text typed in the old
- * composer is saved and carried to the successor. Nothing moves for an open that is not a roll
- * over. Resolves true when the window's state was carried.
+ * The window follows a roll over: any text typed in the old composer is saved and carried to the
+ * successor, then everything on screen moves in one step. An agent starting a chat names its own
+ * chat as the one being looked at too, so one of the two chats must say it is a roll over before
+ * anything moves. Asked twice for the same pair while under way (the host's event and the old
+ * chat's own record both say so), it runs once. Resolves true when the window's state was carried.
  */
-export async function followRollOver(event: OpenEvent, deps: RollOverDeps): Promise<boolean> {
-  if (!(await carryOnRollOver(event, deps.loadChat, deps.carryPanel))) return false;
+export function followRollOver<S extends Successor>(event: OpenEvent, deps: RollOverDeps<S>): Promise<boolean> {
+  const to = typeof event.chatId === 'string' && event.chatId !== '' ? event.chatId : null;
+  const from = typeof event.ifViewing === 'string' && event.ifViewing !== '' ? event.ifViewing : null;
+  if (!to || !from || to === from) return Promise.resolve(false);
+  const pair = `${from}>${to}`;
+  let going = under.get(pair);
+  if (!going) under.set(pair, (going = follow(from, to, deps).finally(() => under.delete(pair))));
+  return going;
+}
+
+async function follow<S extends Successor>(from: string, to: string, deps: RollOverDeps<S>): Promise<boolean> {
+  const wait = deps.wait ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  let next: S | null = null;
+  for (let tries = 0; !next; tries++) {
+    try {
+      next = await deps.load(to);
+    } catch {
+      if (tries >= RETRIES) return false;
+      await wait(RETRY_MS);
+    }
+  }
+  if (next.chat.prevSessionId !== from) {
+    const old = await deps.load(from).catch(() => null);
+    if (old?.chat.nextSessionId !== to) return false;
+  }
   await deps.flush().catch(() => undefined);
-  await carryDraft(event.ifViewing as string, event.chatId as string, deps.loadChat, deps.saveDraft);
+  const draftOf = async (id: string) => (await deps.load(id)).chat;
+  if (await carryDraft(from, to, draftOf, deps.saveDraft)) next = await deps.load(to).catch(() => next);
+  deps.move(from, next!);
   return true;
 }

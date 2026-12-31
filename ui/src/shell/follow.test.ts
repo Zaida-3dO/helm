@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { carryDraft, carryOnRollOver, decideOpen, followRollOver, mergedDraft, openTarget } from './follow.ts';
+import { carryDraft, decideOpen, followRollOver, mergedDraft, openTarget } from './follow.ts';
 
 // (event, chat on screen, expected decision): the window follows when the host names no guard
 // or the user is still looking at the guarded chat; otherwise the user only gets a notice.
@@ -35,40 +35,34 @@ test('a rolled-over session id opens the newest session of its stack', () => {
   for (const [chatId, latest, want] of cases) assert.equal(openTarget(chatId, latest), want, `${chatId} -> ${String(latest)}`);
 });
 
-test('the side panel goes with a roll over, and only with one', async () => {
-  const moved: string[][] = [];
-  const carry = (from: string, to: string) => void moved.push([from, to]);
-  const successor = async () => ({ prevSessionId: 'c1' });
-  assert.equal(await carryOnRollOver({ chatId: 'c2', ifViewing: 'c1' }, successor, carry), true);
-  assert.deepEqual(moved, [['c1', 'c2']]);
-  // A chat an agent started names its own chat too, but it did not come out of a roll over.
-  assert.equal(await carryOnRollOver({ chatId: 'c3', ifViewing: 'c1' }, async () => ({ prevSessionId: null }), carry), false);
-  // Nothing to carry from, nothing to carry to, or a chat that cannot be read.
-  assert.equal(await carryOnRollOver({ chatId: 'c2' }, successor, carry), false);
-  assert.equal(await carryOnRollOver({ ifViewing: 'c1' }, successor, carry), false);
-  assert.equal(await carryOnRollOver({ chatId: 'c2', ifViewing: 'c1' }, async () => Promise.reject(new Error('gone')), carry), false);
-  assert.equal(moved.length, 1);
-});
-
-// The window following a roll over: the panel carry and the draft carry are one step, and both
-// happen only for a real roll over, and after the composers have saved what was typed.
-test('following a roll over carries the panel, saves the composers, then carries typed text', async () => {
-  const chats: Record<string, { prevSessionId: string | null; draft: string; draftRevision: number }> = {
-    c1: { prevSessionId: null, draft: 'typed after the move', draftRevision: 50 },
-    c2: { prevSessionId: 'c1', draft: '', draftRevision: 40 },
+// Following a roll over: only for a real one, after the composers have saved what was typed,
+// and everything on screen moves in one step, once, however many ways it is heard of.
+test('following a roll over saves the composers, carries typed text, then moves once', async () => {
+  type Chat = { prevSessionId: string | null; nextSessionId: string | null; draft: string; draftRevision: number };
+  const chats: Record<string, Chat> = {
+    c1: { prevSessionId: null, nextSessionId: null, draft: 'typed after the move', draftRevision: 50 },
+    c2: { prevSessionId: 'c1', nextSessionId: null, draft: '', draftRevision: 40 },
   };
   const log: string[] = [];
+  let unknown = 2; // another PC has not told this one about the successor yet
   const deps = {
-    loadChat: async (id: string) => chats[id]!,
-    carryPanel: (from: string, to: string) => void log.push(`panel ${from}>${to}`),
+    load: async (id: string) => {
+      if (id === 'c2' && unknown-- > 0) throw new Error('not found');
+      return { chat: chats[id]! };
+    },
     flush: async () => void log.push('flush'),
     saveDraft: async (id: string, text: string, rev: number) => void log.push(`save ${id} "${text}" ${rev > 50 ? 'newer' : 'older'}`),
+    move: (from: string, to: { chat: Chat }) => void log.push(`move ${from}>${to.chat === chats.c2 ? 'c2' : '?'}`),
+    wait: async () => undefined,
   };
-  assert.equal(await followRollOver({ chatId: 'c2', ifViewing: 'c1' }, deps), true);
-  assert.deepEqual(log, ['panel c1>c2', 'flush', 'save c2 "typed after the move" newer', 'save c1 "" newer']);
-  // Not a roll over: nothing moves.
+  const event = { chatId: 'c2', ifViewing: 'c1' };
+  assert.deepEqual(await Promise.all([followRollOver(event, deps), followRollOver(event, deps)]), [true, true]);
+  assert.deepEqual(log, ['flush', 'save c2 "typed after the move" newer', 'save c1 "" newer', 'move c1>c2']);
+  // A chat an agent started names its own chat too, but neither came out of a roll over.
   log.length = 0;
-  assert.equal(await followRollOver({ chatId: 'c1', ifViewing: 'c2' }, deps), false);
+  for (const not of [{ chatId: 'c1', ifViewing: 'c2' }, { chatId: 'c2' }, { ifViewing: 'c1' }]) {
+    assert.equal(await followRollOver(not, deps), false, JSON.stringify(not));
+  }
   assert.deepEqual(log, []);
 });
 

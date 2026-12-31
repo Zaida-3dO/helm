@@ -92,7 +92,7 @@ test('back and forward walk the chats and messages opened, returning to where th
   assert.deepEqual(at(), ['b', undefined]);
   // A roll over the window follows adds no step; opening something forgets what lay ahead.
   shell.select('c');
-  shell.continued('c', 'c2');
+  shell.follow('c', 'c2');
   shell.select('c2');
   assert.equal(shell.canStep(1), false);
   await shell.step(-1);

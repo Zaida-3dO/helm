@@ -12,6 +12,7 @@ import {
   applyPending,
   applyRows,
   applyThread,
+  carryView,
   emptyView,
   type Keep,
   type ThreadView,
@@ -154,6 +155,15 @@ export class ChatStore {
       this.chats = [chat, ...this.chats];
       this.emit();
     }
+  }
+
+  /** A roll over: the successor's view starts as the old one stood, the reader's end included. */
+  carry(from: string, chat: ChatRecord, thread: ThreadState): void {
+    const held = this.views.get(from);
+    // Heard of a second time: the successor has its rows, and maybe more by now.
+    if (!held || this.views.get(chat.id)?.carried) return;
+    this.keep.set(chat.id, this.keep.get(from) ?? 'newest');
+    this.update(chat.id, (v) => carryView(held, v, chat, thread));
   }
 
   thread(thread: ThreadState): void {

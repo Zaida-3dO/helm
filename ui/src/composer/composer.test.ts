@@ -135,8 +135,8 @@ test('a newer host draft replaces the editor, except typing a rolled-over chat h
   assert.ok(d.revision > host);
   await d.flush();
   assert.deepEqual(saves.at(-1), ['half a thought, and a bit more', d.revision]);
-  // Text already saved is not unsaved: the host's empty draft simply replaces it.
-  assert.equal(takeHostDraft(d, { draft: '', draftRevision: host + 1_000_000_000_000, nextSessionId: 'next' }), '');
+  // Text already saved stays in the box as well: it goes on to the successor, never blinking empty.
+  assert.equal(takeHostDraft(d, { draft: '', draftRevision: host + 1_000_000_000_000, nextSessionId: 'next' }), null);
 });
 
 test('words still being dictated are fitted to a change of the draft, never doubled or lost', () => {

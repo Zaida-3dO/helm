@@ -204,6 +204,15 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         let e = w.rpc.call(to, op, args).await.unwrap_err();
         assert_eq!(e.code, want, "{op} to {to}");
     }
+    // More calls at once than the hub lets one line have waiting: all of them are still answered.
+    let mut asks = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let rpc = b.rpc.clone();
+        asks.spawn(async move { rpc.call("dev-a", "hello", json!({})).await });
+    }
+    while let Some(answer) = asks.join_next().await {
+        answer.unwrap().expect("a call made in a burst");
+    }
     // The hub's own timeout: a device that is up but never answers.
     let _silent = router.connect("dev-d", None, None, true);
     let e = b.rpc.call("dev-d", "hello", json!({})).await.unwrap_err();

@@ -36,6 +36,8 @@ export interface ThreadView {
    * pages; the transcript draws a divider from these.
    */
   sessionMarks: SessionMark[];
+  /** A roll over brought these rows on screen over from the session before. */
+  carried: boolean;
 }
 
 export function emptyView(chatId: string): ThreadView {
@@ -54,6 +56,7 @@ export function emptyView(chatId: string): ThreadView {
     refreshes: 0,
     sessions: [chatId],
     sessionMarks: [],
+    carried: false,
   };
 }
 
@@ -125,6 +128,40 @@ function mergeMarks(existing: SessionMark[], page: TranscriptPage): SessionMark[
   return [...bySession.values()];
 }
 
+/**
+ * The view of a roll over's successor, seeded with what the old session's view holds: the reader
+ * keeps every row in front of them while the new session is read.
+ */
+export function carryView(from: ThreadView, to: ThreadView, chat: ChatRecord, thread: ThreadState): ThreadView {
+  // The divider's date. The host names a boundary only in a page that crosses it, and a view that
+  // already holds the earlier rows may never read one.
+  const boundary: SessionMark = { sessionId: from.chatId, title: from.chat?.title ?? '', rolledOverAt: chat.createdAt };
+  const seeded: ThreadView = {
+    ...from,
+    sessionMarks: [...from.sessionMarks.filter((m) => m.sessionId !== from.chatId), boundary],
+    chatId: chat.id,
+    chat,
+    thread,
+    pending: to.pending,
+    pendingRevision: to.pendingRevision,
+    refreshes: to.refreshes,
+    sessions: [...new Set([...from.sessions, ...to.sessions, chat.id])],
+    carried: true,
+  };
+  return applyRows(seeded, to.rows, to.hasNewer || from.hasNewer ? 'oldest' : 'newest');
+}
+
+/**
+ * A fresh read of a carried view must not take away what the reader is looking at: the earlier
+ * sessions' rows, which no longer change, stay when the page joins on to them.
+ */
+function heldEarlier(view: ThreadView, page: TranscriptPage): MessageRow[] {
+  if (!view.carried) return [];
+  const held = new Set(view.rows.map((r) => r.id));
+  const joins = page.messages.some((r) => held.has(r.id)) || (!view.hasNewer && !page.hasOlder && !page.hasNewer);
+  return joins ? view.rows.filter((r) => r.chatId !== view.chatId) : [];
+}
+
 /** Apply a transcript page. `replace` is a fresh read (open, refresh, or an "around" jump). */
 export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace' | 'older' | 'newer'): ThreadView {
   if (page.chatId !== view.chatId) return view;
@@ -147,8 +184,14 @@ export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace'
     // revision either way, so an older answer arriving late cannot put a settled message's
     // second bubble back under the saved one.
     const withPending = applyPending(base, page.pending, page.revision);
-    const next = applyRows(withPending, page.messages, 'newest');
-    return next === withPending ? withPending : next;
+    const earlier = heldEarlier(view, page);
+    if (earlier.length === 0) return applyRows(withPending, page.messages, 'newest');
+    const sessions = mergeSessions({ ...view, sessions: [...new Set([...view.sessions, ...withPending.sessions])] }, page);
+    const next = applyRows({ ...withPending, sessions, sessionMarks: mergeMarks(view.sessionMarks, page) }, [...earlier, ...page.messages], 'oldest');
+    // The older end of what is held reaches further than the page's when the page starts inside it.
+    const oldest = next.rows[0]!.id;
+    const reaches = oldest === view.rows[0]!.id && !page.messages.some((r) => r.id === oldest);
+    return reaches ? { ...next, hasOlder: view.hasOlder, olderCursor: view.olderCursor } : next;
   }
   // The session set grows before the rows are applied: a page that runs past a boundary carries
   // rows of a session the view has not seen.

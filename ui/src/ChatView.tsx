@@ -33,6 +33,8 @@ import type { EditState } from './transcript/EditMessage.tsx';
 import { forkAction } from './transcript/forkAction.ts';
 import { registerMessageAction } from './transcript/slots.ts';
 import { useShell } from './shell/context.ts';
+import { followRollOver } from './shell/follow.ts';
+import { inherit, rollOverDeps } from './shell/rollOver.ts';
 import { ConfirmDialog, toast, useLayer, type ConfirmSpec } from './ui/index.ts';
 import { rollOverChat, rollOverConfirm } from './sidebar/actions.ts';
 import { patchCardOpen } from './sidebar/state.ts';
@@ -100,6 +102,16 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const [editing, setEditing] = useState<EditState | null>(null);
   const [rollConfirm, setRollConfirm] = useState<ConfirmSpec | null>(null);
   const setTextRef = useRef<(text: string) => void>(() => undefined);
+  // A roll over keeps this view and gives it the successor's id (App.tsx keys it so). What was
+  // said or asked about the old session is let go; everything the reader can see or has half done
+  // stays.
+  const [shownId, setShownId] = useState(chatId);
+  if (shownId !== chatId) {
+    setShownId(chatId);
+    setNotice(null);
+    setEditing(null);
+    setRollConfirm(null);
+  }
 
   useEffect(() => store.watch(chatId), [store, chatId]);
   const shell = useShell();
@@ -278,6 +290,9 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   // made while the chat is open stays; a completion arriving while the window is in
   // front is read at once.
   const cleared = useRef<string | null>(null);
+  useEffect(() => {
+    cleared.current = null;
+  }, [chatId]);
   const unreadToken = chat?.unread.markToken ?? null;
   const completionId = chat?.unread.completionId ?? null;
   useEffect(() => {
@@ -297,6 +312,36 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     if (!completionId || !status || isBusy(status) || !visible) return;
     void ops.ackCompletion(chatId, completionId).catch(() => undefined);
   }, [completionId, status, ops, chatId, visible]);
+  // Nobody is left on a session that rolled over: whatever said so or did not (an event lost on
+  // the way from another PC, a window opened on an old session), the record names the successor
+  // and the view goes on to it.
+  const successor = chat?.archived ? chat.nextSessionId : null;
+  const [stranded, setStranded] = useState(false);
+  useEffect(() => {
+    setStranded(false);
+    if (!successor || shell.selection.chatId !== chatId) return;
+    let live = true;
+    let again: ReturnType<typeof setTimeout> | undefined;
+    const go = () =>
+      void followRollOver({ chatId: successor, ifViewing: chatId }, rollOverDeps(shell, flushers))
+        .catch(() => false)
+        .then((done) => {
+          if (done || !live) return;
+          setStranded(true);
+          again = setTimeout(go, 5_000);
+        });
+    go();
+    return () => {
+      live = false;
+      clearTimeout(again);
+    };
+  }, [successor, chatId, shell, flushers]);
+  // A successor opened later than its roll over (it was not on screen then, or the chat runs on
+  // another PC and this window never heard) still takes over what the old session had open here.
+  const previous = chat?.prevSessionId;
+  useEffect(() => {
+    if (previous && shell.selection.chatId === chatId) inherit(previous, chatId);
+  }, [previous, chatId, shell]);
   const behavior = thread?.sendBehavior ?? HOME_SEND_BEHAVIOR;
   const busy = chat ? isBusy(chat.status) : false;
 
@@ -728,7 +773,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
           )}
         </div>
       )}
-      {chat.archived && (
+      {chat.archived && (!successor || stranded) && (
         <div className="banner" data-testid="archived-banner">
           <span>This chat is archived.</span>
           <button type="button" className="small" data-testid="archived-restore" onClick={() => ops.restore(chat.id).catch((e: unknown) => setNotice(String((e as Error).message ?? e)))}>

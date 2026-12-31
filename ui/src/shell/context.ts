@@ -61,6 +61,8 @@ export class ShellController {
   private sel: Selection = EMPTY_SELECTION;
   private dialog: string | null = null;
   private focus: FocusRequest | null = null;
+  /** Changes with the chat on screen, except when the same chat goes on under another id. */
+  private view = 0;
   private readonly history = new ChatHistory();
   private stepping: Promise<void> = Promise.resolve();
   /** Where the reader is in the chat on screen, answered by its view: a message, or null at the end. */
@@ -95,6 +97,11 @@ export class ShellController {
 
   get selection(): Selection {
     return this.sel;
+  }
+
+  /** What the chat view is keyed by: a roll over keeps it, so the view carries on as it is. */
+  get viewKey(): number {
+    return this.view;
   }
 
   get openDialogId(): string | null {
@@ -135,6 +142,7 @@ export class ShellController {
   };
 
   private show(next: Selection): void {
+    if (next.chatId !== this.sel.chatId) this.view++;
     this.sel = next;
     this.changed();
     this.schedulePersist();
@@ -177,9 +185,14 @@ export class ShellController {
     this.changed();
   }
 
-  /** The chat on screen goes on under another id: its steps go with it. */
-  continued(from: string, to: string): void {
+  /** A chat goes on under another id: its steps go with it, and so does the window if it is on it. */
+  follow(from: string, to: string): void {
     this.history.rename(from, to);
+    if (this.focus?.chatId === from) this.focus = { ...this.focus, chatId: to };
+    if (this.sel.chatId !== from) return;
+    this.sel = { ...this.sel, chatId: to };
+    this.changed();
+    this.schedulePersist();
   }
 
   /**

@@ -11,6 +11,7 @@
 // through the other PC is taken only where the app routes by the chat's PC, not by the path.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -19,7 +20,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Page } from "playwright";
 import { startFakeTelegram } from "../../fakes/telegram/server.ts";
-import { api, dispose, FAKE_CLAUDE, launchApp, openChat, REPO, scratchDir, send, shot, tid, waitText, type App } from "./harness.ts";
+import { api, dispose, FAKE_CLAUDE, launchApp, openChat, REPO, scratchDir, send, shot, tid, waitStatus, waitText, type App } from "./harness.ts";
 
 const HUB_EXE =
   process.env.HELM_E2E_HUB_EXE ?? path.join(REPO, "hub", "target", "debug", process.platform === "win32" ? "helm-hub.exe" : "helm-hub");
@@ -538,6 +539,140 @@ describe("two PCs, one person", { timeout: 11 * 60_000 }, () => {
     await until("the new chat page to aim at the desk", async () => (await laptop.page.locator(tid("newchat-pc")).innerText()).includes("Desk"), 8000);
     await send(laptop.page, "started from the project");
     await until("the desk's claude to get it", () => received(desk).some((r) => r.type === "user" && JSON.stringify(r).includes("started from the project")));
+  });
+
+  // What a person has in front of them while a chat rolls over, on the PC that runs it and on one
+  // watching: the view, the box and the panel carry on as the same things on screen, under the new
+  // chat's id.
+  test("a roll over carries on where the person is, on both PCs", async () => {
+    step = "rollover";
+    await home();
+    await openChat(desk.page, chats.talk);
+    // Started here, after the desk's script has its tool calls.
+    const old = await chatOn(desk, "roller", "the first of the roller");
+    for (const n of [1, 2, 3]) {
+      const long = `long message ${n}\n${Array.from({ length: 40 }, (_, i) => `line ${n}.${i}`).join("\n")}`;
+      await api(desk.page, "chat_send", { chatId: old, submissionId: randomUUID(), text: long, action: "default", draftRevision: 0 });
+      await waitStatus(desk.page, "idle", 30_000);
+    }
+    await laptop.page.waitForSelector(row(old), { timeout: 60_000 });
+    await openChat(laptop.page, old);
+    await send(laptop.page, "[call:show]");
+    await until("the file in the laptop's side panel", async () => (await laptop.page.locator(tid("side-panel")).innerText()).includes("teal-heron"), 20_000);
+    await waitText(laptop.page, "called show");
+
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const sides = [
+      { pc: desk, words: "half a reply at the desk" },
+      { pc: laptop, words: "half a reply on the laptop" },
+    ];
+    for (const { pc, words } of sides) {
+      // Reading further up, with words and a picture in the box and the caret after them.
+      await pc.page.locator(tid("transcript")).hover();
+      await pc.page.mouse.wheel(0, -900);
+      await pc.page.click(tid("composer"));
+      await pc.page.evaluate((b64) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "pasted.png", { type: "image/png" }));
+        document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, png);
+      await pc.page.waitForSelector(tid("attachment-thumb"), { timeout: 15_000 });
+      await pc.page.keyboard.type(words);
+      await sleep(600);
+    }
+    const reading = (page: Page) =>
+      page.evaluate(() => {
+        const box = document.querySelector('[data-testid="transcript"]')!;
+        const top = box.getBoundingClientRect().top;
+        const first = [...box.querySelectorAll<HTMLElement>("[data-row-id]")].find((r) => r.getBoundingClientRect().bottom > top + 40)!;
+        return { row: first.dataset.rowId, at: Math.round(first.getBoundingClientRect().top - top) };
+      });
+    const places = [];
+    for (const { pc } of sides) {
+      places.push(await reading(pc.page));
+      await pc.page.evaluate(() => {
+        const w = window as any;
+        w.__kept = ["chat-view", "transcript", "composer"].map((id) => document.querySelector(`[data-testid="${id}"]`));
+        w.__jolts = [];
+        new MutationObserver(() => {
+          for (const sel of ['[data-testid="archived-banner"]', ".chat-loading", '[data-testid="transcript"].transcript-empty']) {
+            if (document.querySelector(sel)) w.__jolts.push(sel);
+          }
+          if (w.__panel && !w.__panel.isConnected) w.__jolts.push("the side panel closed");
+        }).observe(document.body, { subtree: true, childList: true });
+        w.__panel = document.querySelector('[data-testid="panel-tab-body"]');
+      });
+    }
+
+    await api(desk.page, "chat_roll_over", { chatId: old });
+    let next = "";
+    for (const [i, { pc, words }] of sides.entries()) {
+      next = await until(`${pc.name}'s window to go on to the new chat`, async () => {
+        const id = await pc.page.locator(tid("chat-view")).getAttribute("data-chat-id");
+        return id !== old && id;
+      }, 90_000);
+      // The new session's rows arrive below what is being read.
+      await waitStatus(pc.page, "idle", 60_000);
+      await sleep(3000);
+      const seen = await pc.page.evaluate(() => {
+        const w = window as any;
+        return {
+          same: (w.__kept as Element[]).map((e) => e.isConnected),
+          jolts: [...new Set(w.__jolts as string[])],
+          typing: document.activeElement?.getAttribute("data-testid"),
+        };
+      });
+      assert.deepEqual(seen.same, [true, true, true], `${pc.name}: the view, transcript and box are the same ones`);
+      assert.deepEqual(seen.jolts, [], `${pc.name}: nothing closed or blanked`);
+      assert.equal(seen.typing, "composer", `${pc.name}: the caret is still in the box`);
+      assert.equal(await composerText(pc.page), words, `${pc.name}: the typed words`);
+      assert.equal(await pc.page.locator(tid("attachment-thumb")).count(), 1, `${pc.name}: the picture`);
+      const now = await reading(pc.page);
+      assert.equal(now.row, places[i]!.row, `${pc.name}: the message being read`);
+      assert.ok(Math.abs(now.at - places[i]!.at) <= 3, `${pc.name}: it did not move (${places[i]!.at} to ${now.at})`);
+    }
+    assert.match(await laptop.page.locator(tid("side-panel")).innerText(), /teal-heron/);
+    // Further down, the new session follows the old one.
+    for (const { pc } of sides) {
+      await pc.page.locator(tid("transcript")).hover();
+      await pc.page.mouse.wheel(0, 100_000);
+      await pc.page.locator(tid("session-divider")).waitFor({ timeout: 15_000 });
+      await waitText(pc.page, "Echo: This chat continues");
+    }
+
+    // What was half done goes to the new chat, picture and all.
+    await laptop.page.keyboard.type(" finished");
+    await laptop.page.click(tid("send"));
+    await until("the desk's claude to get the reply", () => received(desk).some((r) => r.type === "user" && JSON.stringify(r).includes("half a reply on the laptop finished")));
+    await until("the box to empty", async () => (await composerText(laptop.page)) === "", 15_000);
+    assert.equal(await laptop.page.locator(tid("attachment-thumb")).count(), 0);
+    assert.ok(next);
+  });
+
+  test("a roll over that cannot finish says so and leaves the person where they were", async () => {
+    step = "rollover-failed";
+    await home();
+    // A chat whose agent errors when asked to hand over.
+    const script = fs.readFileSync(desk.script, "utf8");
+    const failing = JSON.parse(script);
+    const loop = failing.steps[0].repeat;
+    loop[2] = { if: { saved: "p", contains: "rolled over" }, then: [{ result: "no hand-off", isError: true }], else: [loop[2]] };
+    fs.writeFileSync(desk.script, JSON.stringify(failing));
+    const chat = await chatOn(desk, "stays", "a chat that cannot roll over");
+    fs.writeFileSync(desk.script, script);
+    await laptop.page.waitForSelector(row(chat), { timeout: 60_000 });
+    await openChat(laptop.page, chat);
+    await waitText(laptop.page, "Echo: a chat that cannot roll over");
+    await laptop.page.click(tid("composer"));
+    await laptop.page.keyboard.type("still typing");
+    await api(desk.page, "chat_roll_over", { chatId: chat });
+    for (const pc of [desk, laptop]) {
+      await until(`${pc.name} to be told`, async () => (await pc.page.locator(tid("toast-slot")).innerText()).includes("Roll over stopped"), 60_000);
+    }
+    assert.equal(await laptop.page.locator(tid("chat-view")).getAttribute("data-chat-id"), chat);
+    assert.equal(await composerText(laptop.page), "still typing");
+    await laptop.page.keyboard.press("Control+A");
+    await laptop.page.keyboard.press("Backspace");
   });
 
   test("a chat moves to the other PC from its menu and carries on there", async () => {

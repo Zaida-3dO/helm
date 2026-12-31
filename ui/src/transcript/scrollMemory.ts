@@ -18,6 +18,14 @@ export class ScrollMemory {
     if (this.spots.size > KEPT_CHATS) this.spots.delete(this.spots.keys().next().value!);
   }
 
+  /** A chat goes on under another id: the place left in it goes with it. */
+  carry(from: string, to: string): void {
+    const spot = this.spots.get(from);
+    if (!spot) return;
+    this.spots.delete(from);
+    this.spots.set(to, spot);
+  }
+
   recall(chatId: string, now: number): readonly Anchor[] | null {
     const spot = this.spots.get(chatId);
     return spot && now - spot.at <= KEPT_MS ? spot.anchors : null;

@@ -55,6 +55,7 @@ import { TopBar } from './topbar/TopBar.tsx';
 import { ShellShortcuts } from './shell/Shortcuts.tsx';
 import { SidebarResizer } from './shell/SidebarResizer.tsx';
 import { decideOpen, followRollOver, resolveChat, type OpenEvent } from './shell/follow.ts';
+import { rollOverDeps } from './shell/rollOver.ts';
 import { SIDEBAR_VISIBLE_PREF, SIDEBAR_WIDTH_PREF, sidebarLayout } from './shell/layout.ts';
 import { TerminalDock } from './terminal/TerminalDock.tsx';
 import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
@@ -116,26 +117,20 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
       bus.on('shell_open_chat', (e) => {
         const d = decideOpen(e as OpenEvent, shell.selection.chatId);
         if (!d) return;
-        // A roll over's successor takes over the old session's side panel, and any text typed in
-        // its composer since the host moved the draft, before the window moves, so the reader
-        // finds both as they left them, whether or not they follow now.
-        const carried = followRollOver(e as OpenEvent, {
-          loadChat: async (id) => (await ops.get(id)).chat,
-          carryPanel: (from, to) => panelStore.carry(from, to),
-          flush: () => flushers.flushAll(),
-          saveDraft: (id, text, revision) => ops.saveDraft(id, text, revision),
-        });
-        if (d.kind === 'select') {
-          void carried.then((rolled) => {
-            if (rolled) shell.continued((e as OpenEvent).ifViewing as string, d.chatId);
-            return openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId);
+        const notice = (chatId: string, title: string | null) => {
+          toast.show({
+            kind: 'info',
+            text: title ? `New chat started: ${title}` : 'A new chat is ready',
+            action: { label: 'Open', run: () => void openChatWindow(ops, shell.chooseChat, chatId) },
           });
-          return;
-        }
-        toast.show({
-          kind: 'info',
-          text: d.title ? `New chat started: ${d.title}` : 'A new chat is ready',
-          action: { label: 'Open', run: () => void openChatWindow(ops, shell.chooseChat, d.chatId) },
+        };
+        // A roll over's successor takes over in place: the window on the old session goes on as
+        // it is, and the side panel and typed text go with it, whether or not it is on screen.
+        void followRollOver(e as OpenEvent, rollOverDeps(shell, flushers)).then((rolled) => {
+          // Followed already, or just now: there is nothing to open.
+          if (rolled && shell.selection.chatId === d.chatId) return;
+          if (d.kind === 'notice') return notice(d.chatId, d.title);
+          return openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId);
         });
       }),
     [bus, ops, shell, flushers],
@@ -327,7 +322,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
             <div className="shell-chat">
               <ErrorBoundary name="chat" resetKey={chatId}>
                 {chatId ? (
-                  <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
+                  <ChatView key={shell.viewKey} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
                 ) : (
                   <HomeGate />
                 )}

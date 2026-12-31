@@ -9,6 +9,7 @@ import { HOME_SEND_BEHAVIOR } from '../api/types.ts';
 import type { Flushers } from '../shell/quit.ts';
 import { playCue } from '../shell/sounds.ts';
 import { DraftSaver, takeHostDraft } from './drafts.ts';
+import { mergedDraft } from '../shell/follow.ts';
 import { Editor, type EditorHandle } from './Editor.tsx';
 import { resolveKey, sendLabel, sendTooltip, stopTooltip, type KeyContext, type SendShortcut } from './keymap.ts';
 import { Button } from '../ui/controls.tsx';
@@ -153,8 +154,15 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const offBy = remote?.blocked ?? null;
   // The device the chat runs on is only away: Send holds the message rather than refusing it.
   const away = remote !== null && remote.holds;
+  // A roll over gives this composer its successor's id and the box carries on: `line` stays, so
+  // the editor (caret, focus, undo) and a send waiting for its PC are not made again.
+  const lineage = useRef({ id: chat.id, line: chat.id });
+  if (lineage.current.id !== chat.id) {
+    lineage.current = { id: chat.id, line: chat.prevSessionId === lineage.current.id ? lineage.current.line : chat.id };
+  }
+  const line = lineage.current.line;
   // One send at most waits for the device, under the id made when Send was pressed.
-  const hold = useMemo(() => new SendHold(), [chat.id]);
+  const hold = useMemo(() => new SendHold(), [line]);
   const [waiting, setWaiting] = useState<string | null>(null);
   const [empty, setEmpty] = useState(!chat.draft);
   const stopping = useRef(false);
@@ -224,6 +232,21 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       setEmpty(!shown);
     }
   }, [chat.draft, chat.draftRevision, chat.nextSessionId, saver]);
+
+  // The successor's draft meets what the box holds by now: typed words win, and are saved there.
+  const savedFor = useRef(chat.id);
+  useEffect(() => {
+    if (savedFor.current === chat.id) return;
+    savedFor.current = chat.id;
+    // Another chat altogether: its editor is new and already shows its own draft.
+    if (line === chat.id) return;
+    const typed = editor.current?.getText() ?? '';
+    const next = mergedDraft(typed, chat.draft);
+    if (next !== typed) editor.current?.setText(next);
+    if (next !== chat.draft) saver.edit(next);
+    setEmpty(!next);
+    prevText.current = next;
+  }, [chat.id, chat.draft, line, saver]);
 
   const addFilesRef = useRef<(files: File[]) => Promise<void>>(async () => undefined);
   useEffect(() => {
@@ -1129,10 +1152,11 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           </span>
         )}
         <Editor
-          key={chat.id}
+          key={line}
           initialText={chat.draft}
           placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy && chat.state?.kind !== 'queued' ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
-          editable={!chat.archived}
+          // A rolled-over session is on its way to its successor: the box never locks meanwhile.
+          editable={!chat.archived || chat.nextSessionId !== null}
           onChange={onChange}
           onKey={onKey}
           handle={editor}

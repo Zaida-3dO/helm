@@ -53,6 +53,8 @@ pub mod code {
     pub const SCOPE: &str = "scope";
     /// The hub's: the frame was over the size limit.
     pub const TOO_LARGE: &str = "too_large";
+    /// The hub's: this line already has as many calls waiting as it may. Nothing was sent on.
+    pub const BUSY: &str = "busy";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

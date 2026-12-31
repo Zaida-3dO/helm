@@ -117,7 +117,9 @@ export function withTyped(base: string, next: string, typed: string): string {
  * the editor keeps what it has: the chat has rolled over and the reader typed in the last
  * moments before the host moved the draft on. That text is saved again as newer than the host's
  * revision, so it survives in the old chat for the window to carry to the successor as it
- * follows. Nothing newer than the composer's revision: null as well.
+ * follows. The host's emptying of a rolled-over chat's draft leaves the box as it is too: the
+ * box goes on to the successor, and must not blink empty on the way. Nothing newer than the
+ * composer's revision: null as well.
  *
  * `composing` is the box's text while an input method holds unfinished words in it, else null.
  * They are the newest text there is, so the host's draft is fitted around them.
@@ -136,5 +138,5 @@ export function takeHostDraft(
     saver.edit(typed);
     return null;
   }
-  return shown;
+  return chat.nextSessionId && chat.draft === '' ? null : shown;
 }
