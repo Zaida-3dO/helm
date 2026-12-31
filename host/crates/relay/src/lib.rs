@@ -307,6 +307,7 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
         ctx.services.get::<Profile>(),
         ctx.services.get::<sink::ChatSink>(),
     ) {
+        tg_groups::sync_all_hidden(&db, &profile.dir);
         notify::watch_away(
             handle,
             (*rt).clone(),

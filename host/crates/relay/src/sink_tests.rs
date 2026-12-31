@@ -6657,6 +6657,12 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
     assert!(!flag(&chat), "a mention group's chat is listed");
     assert!(!flag(&chats[0].0), "a listen group's chat is listed");
 
+    // One hidden before the flag existed is put in line at start.
+    e.db.write(|tx| helm_chats::store::set_list_hidden(tx, &chat4, false))
+        .unwrap();
+    tg_groups::sync_all_hidden(&e.db, &prof);
+    assert!(flag(&chat4), "hidden at start, with no message");
+
     // A save that changes a mode puts the chat back in the list.
     let relisted = [
         g("-100", GroupMode::Mention),

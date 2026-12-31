@@ -1250,6 +1250,18 @@ pub fn sync_hidden(db: &Database, profile_dir: &Path, profile_id: &str, groups: 
     }
 }
 
+/// [`sync_hidden`] for every person's groups, at start: one already in capture or archive mode
+/// leaves the list now, not at its next message.
+pub fn sync_all_hidden(db: &Database, profile_dir: &Path) {
+    let profiles = db
+        .snapshot(|tx| helm_profiles::store::list(tx))
+        .unwrap_or_default();
+    for p in profiles {
+        let groups = load_groups(&groups_path(profile_dir, &p.id));
+        sync_hidden(db, profile_dir, &p.id, &groups);
+    }
+}
+
 /// What a change to a person's groups made through the settings tools does once it is stored, as
 /// Settings' own save does: the idle workers of the group chats it touched are closed, and their
 /// place in the chat list follows the new modes.
