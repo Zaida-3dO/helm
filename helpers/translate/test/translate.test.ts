@@ -297,7 +297,8 @@ test("the lesson parts and section answers are read leniently", () => {
   assert.equal(parseLessonParts('{"parts": "no"}'), null);
   assert.equal(parseLessonParts("nothing here"), null);
   // Chatter around the JSON is dropped; an answer with no blocks is no answer.
-  assert.deepEqual(parseLessonSection('chatter {"blocks":[{"kind":"meaning","text":"x"}]} trailing'), {
+  assert.deepEqual(parseLessonSection('chatter {"en":"hi","blocks":[{"kind":"meaning","text":"x"}]} trailing'), {
+    en: "hi",
     blocks: [{ kind: "meaning", text: "x" }],
   });
   assert.equal(parseLessonSection('{"blocks":[]}'), null);
@@ -369,10 +370,9 @@ test("the lesson prompts carry the blocks, the pictures and the retry reasons", 
 
   const retry = lessonSectionPrompt(
     { part: "x", selection: "x", sentence: null, english: null, dictionary: "", grammar: "", band: "A1", dialectRules: "Spain Spanish", maxWords: 60 },
-    { dropped: ["A form of the table is not in the word list."], tooLong: 60 },
+    { dropped: ["A form of the table is not in the word list."] },
     true,
   );
-  assert.match(retry, /blocks that were dropped: A form of the table is not in the word list\./);
-  assert.match(retry, /keep it under 60 words/);
+  assert.match(retry, /dropped or missing: A form of the table is not in the word list\./);
   assert.match(retry, /only the JSON/);
 });

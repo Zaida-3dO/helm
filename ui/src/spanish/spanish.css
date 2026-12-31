@@ -463,21 +463,64 @@
 }
 
 .es-lesson-meaning {
-  margin: 0 0 10px;
+  margin: 0;
   font-size: 15px;
 }
 
-/* How it is built: the Spanish pieces in a row, the English of each under it. */
+/* A quiet name over each block, so a section reads as a lesson. */
+.es-lesson-block {
+  margin-bottom: 14px;
+}
+.es-lesson-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+/* A colour a part, mixed with the text colour so it reads on dark and on light. */
+.es-lesson-body .es-tone-0 {
+  --es-tone: color-mix(in srgb, #2f8fe0 72%, var(--text));
+}
+.es-lesson-body .es-tone-1 {
+  --es-tone: color-mix(in srgb, #d98a14 72%, var(--text));
+}
+.es-lesson-body .es-tone-2 {
+  --es-tone: color-mix(in srgb, #37a05a 72%, var(--text));
+}
+.es-lesson-body .es-tone-3 {
+  --es-tone: color-mix(in srgb, #9a63d0 72%, var(--text));
+}
+.es-lesson-body .es-tone-4 {
+  --es-tone: color-mix(in srgb, #d8548a 72%, var(--text));
+}
+.es-lesson-body .es-tone-5 {
+  --es-tone: color-mix(in srgb, #17a2a2 72%, var(--text));
+}
+
+/* How it is built: the Spanish pieces joined in a row, the English of each under it. */
 .es-lesson-pieces {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-bottom: 12px;
+  gap: 2px;
 }
 .es-lesson-piece {
   display: inline-flex;
   flex-direction: column;
+  align-items: center;
+  text-align: center;
   min-width: 0;
+  padding: 4px 10px;
+  color: var(--es-tone);
+  background: color-mix(in srgb, var(--es-tone) 12%, transparent);
+  border-bottom: 2px solid var(--es-tone);
+}
+.es-lesson-piece:first-child {
+  border-radius: 8px 0 0 0;
+}
+.es-lesson-piece:last-child {
+  border-radius: 0 8px 0 0;
 }
 .es-lesson-piece .es-es {
   font-weight: 600;
@@ -486,26 +529,40 @@
   font-size: 12px;
 }
 
-/* Spanish and English one above the other; the matched lines are joined. */
+/* Spanish above English, a line between the parts that match. */
 .es-lesson-compare {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+  position: relative;
 }
 .es-lesson-crow {
   display: flex;
-  flex-direction: column;
-  padding: 4px 8px;
-  border-left: 2px solid transparent;
-  border-radius: 4px;
+  justify-content: space-around;
+  align-items: stretch;
+  gap: 6px;
 }
-.es-lesson-crow.matched {
-  border-left-color: var(--accent, var(--line));
-  background: var(--hover);
+.es-lesson-cpart {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+  padding: 3px 8px;
+  border: 1px solid var(--es-tone);
+  border-radius: 8px;
+  color: var(--es-tone);
 }
-.es-lesson-crow .es-en {
-  font-size: 12px;
+.es-lesson-cpart .es-es {
+  font-weight: 600;
+}
+.es-lesson-cpart.alone {
+  --es-tone: var(--muted);
+  border-style: dashed;
+}
+.es-lesson-links {
+  display: block;
+  width: 100%;
+  height: 26px;
+}
+.es-lesson-links line {
+  stroke: var(--es-tone);
+  stroke-width: 1.5;
 }
 
 /* Who does what to whom: a row of nodes with arrows between them. */
@@ -514,7 +571,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 12px;
 }
 .es-lesson-role {
   display: inline-flex;
@@ -540,7 +596,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 12px;
 }
 .es-lesson-lemma {
   font-size: 12px;
@@ -573,7 +628,6 @@
   gap: 14px;
   font-size: 30px;
   line-height: 1.2;
-  margin-bottom: 12px;
 }
 
 /* The gotcha, or how English misleads. */
@@ -582,7 +636,6 @@
   background: var(--hover);
   border-radius: 4px;
   padding: 6px 10px;
-  margin-bottom: 12px;
   font-size: 13px;
 }
 
@@ -591,7 +644,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 4px;
 }
 .es-lesson-example {
   display: grid;

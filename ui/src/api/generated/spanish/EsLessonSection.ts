@@ -8,4 +8,8 @@ export type EsLessonSection = {
 /**
  * The part this section explains, as written.
  */
-heading: string, blocks: Array<EsLessonBlock>, };
+heading: string, 
+/**
+ * What that part is in English here.
+ */
+en: string | null, blocks: Array<EsLessonBlock>, };

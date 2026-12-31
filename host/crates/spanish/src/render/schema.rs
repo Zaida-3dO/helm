@@ -683,6 +683,7 @@ fn vote_row_of(r: &rusqlite::Row<'_>) -> R<VoteRow> {
         sentence: r.get(5)?,
         section: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(EsLessonSection {
             heading: String::new(),
+            en: None,
             blocks: Vec::new(),
         }),
         model: r.get(7)?,

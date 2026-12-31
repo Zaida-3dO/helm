@@ -62,8 +62,8 @@ function fakeSections(selection: string): EsLessonSection[] {
     ? [
         { kind: 'meaning', text: 'I forgot the key: it slipped my mind. In Spanish the thing forgotten is the subject, and “me” is “from me”.' },
         { kind: 'pieces', parts: [ { es: 'se', en: 'part of the verb' }, { es: 'me', en: 'from me' }, { es: 'ha olvidado', en: 'has forgotten' } ] },
-        { kind: 'compare', rows: [ { es: 'Se me ha olvidado', en: 'I forgot', matched: true }, { es: 'la llave', en: 'the key', matched: true } ] },
-        { kind: 'watchOut', text: 'Do not say “yo me he olvidado”: the person is not the subject here, so “me” is not reflexive — it says the thing slipped from me.' },
+        { kind: 'compare', spanish: ['Se', 'me', 'ha olvidado', 'la llave'], english: [ { en: 'I', of: 1 }, { en: 'forgot', of: 2 }, { en: 'the key', of: 3 } ] },
+        { kind: 'watchOut', text: 'The verb follows what is forgotten, not who forgets: one key takes “ha”, several keys take “han”.' },
         { kind: 'examples', items: [ { es: 'Se me ha olvidado el ordenador.', en: 'I forgot the computer.' }, { es: 'Se me han olvidado las llaves.', en: 'I forgot the keys.' } ] },
       ]
     : [
@@ -85,8 +85,8 @@ function fakeSections(selection: string): EsLessonSection[] {
         { kind: 'roles', nodes: [ { es: selection.trim(), en: '(the selection)' }, { es: first, en: `(the part above)` } ] },
         { kind: 'scene', icons: ['🏠', '🚗'] },
       ];
-  const out: EsLessonSection[] = [{ heading: first, blocks: one }];
-  if (parts.length > 1) out.push({ heading: parts[1]?.text ?? '', blocks: two });
+  const out: EsLessonSection[] = [{ heading: first, en: curated ? 'I forgot' : null, blocks: one }];
+  if (parts.length > 1) out.push({ heading: parts[1]?.text ?? '', en: null, blocks: two });
   return out;
 }
 

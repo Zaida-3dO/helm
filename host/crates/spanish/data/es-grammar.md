@@ -1,6 +1,6 @@
 # A short grammar guide for lessons
 
-version: 2
+version: 3
 
 A few lines on each topic, picked by simple matching against what the reader selected. The model
 is told the matching entries, so it does not have to guess. Nothing here is a rule to memorise:
@@ -16,6 +16,9 @@ it is what a lesson says when it explains.
   never that the person did the forgetting on purpose.
 - Pronominal verbs carry the pronoun as part of their meaning: "darse cuenta (de)" = to realize,
   "llamarse" = to be called, "acordarse (de)" = to remember, "levantarse" = to get up.
+- "Me he olvidado de la llave" (olvidarse de) is just as correct as "se me ha olvidado la llave":
+  there the person is the subject. A lesson may say the two are built differently, never that
+  either one is a mistake.
 - "se" can also be impersonal ("se habla aquí" = people speak here) or passive ("se venden casas").
 
 ## ser and estar
@@ -34,8 +37,9 @@ it is what a lesson says when it explains.
 ## por and para
 
 - "por": motion through or around ("camino por el parque"), cause ("gracias por la ayuda"),
-  exchange ("pagué diez euros por él"), duration ("estuvimos por dos días"), in some expressions
-  ("por favor", "por la mañana").
+  exchange ("pagué diez euros por él"), in some expressions ("por favor", "por la mañana").
+- How long something lasts takes "durante" or no word at all ("estuvimos dos días", "durante dos
+  días"), not "por".
 - "para": destination and purpose ("estudio para aprender"), recipient ("es para ti"), deadline
   ("lo necesito para el lunes"), opinion ("para mí es fácil").
 - "porque" answers why; "por qué" asks why; "por que" apart is rare and formal.
@@ -88,7 +92,8 @@ it is what a lesson says when it explains.
 ## agreement
 
 - Adjectives agree in gender and number with the noun: "la casa grande", "las casas grandes".
-- "mucho", "todo", "cada" agree too: "muchas casas", "todos los días".
+- "mucho" and "todo" agree too: "muchas casas", "todos los días". "cada" never changes: "cada
+  día", "cada semana".
 - An adjective usually follows its noun ("casas grandes"). Some can come before it with a
   different feel ("grandes casas" = great houses), so do not call that order wrong.
 - A participle with "haber" never agrees ("han llegado"); with "estar" or "ser" it does
@@ -98,8 +103,8 @@ it is what a lesson says when it explains.
 
 ## tener phrases
 
-- "tener que + infinitive" = must, have to: "tengo que irme". This "que" does not mean "that":
-  "tengo que" is one piece, "I have to".
+- "tener que + infinitive" = must, have to: "tengo que irme". "tengo que" is one piece, "I have
+  to": the "que" belongs to it and is not translated on its own.
 - Many states English says with "be" Spanish says with "tener": "tengo hambre" (I am hungry),
   "tengo sueño" (sleepy), "tengo calor / frío" (hot / cold), "tengo prisa" (in a hurry),
   "tengo ganas de" (feel like), "tengo 30 años" (I am 30).

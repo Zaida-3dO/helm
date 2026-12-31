@@ -223,15 +223,13 @@ pub struct EsLessonPiece {
     pub en: String,
 }
 
-/// One Spanish line with the English line that matches it (`compare`).
+/// One stretch of the English in a compare, in English order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct EsLessonCompareRow {
-    pub es: String,
+pub struct EsLessonMatch {
     pub en: String,
-    /// True when this line matches the English one, so the different order or the missing word
-    /// shows.
-    pub matched: bool,
+    /// The place of the Spanish part it says; `None` for English with no word in the Spanish.
+    pub of: Option<u32>,
 }
 
 /// One node of a small arrow drawing of who does what to whom (`roles`).
@@ -269,8 +267,12 @@ pub enum EsLessonBlock {
     Meaning { text: String },
     /// How it is built: Spanish pieces in a row, the English of each under it.
     Pieces { parts: Vec<EsLessonPiece> },
-    /// Spanish and English one above the other, lines between the matching parts.
-    Compare { rows: Vec<EsLessonCompareRow> },
+    /// Spanish above English with lines between the matching parts, where the order or the number
+    /// of words differs.
+    Compare {
+        spanish: Vec<String>,
+        english: Vec<EsLessonMatch>,
+    },
     /// A small arrow drawing of who does what to whom.
     Roles { nodes: Vec<EsLessonRoleNode> },
     /// A few forms with the changing ending highlighted.
@@ -308,8 +310,9 @@ impl EsLessonBlock {
             EsLessonBlock::Pieces { parts } => {
                 parts.iter().map(|p| count(&p.es) + count(&p.en)).sum()
             }
-            EsLessonBlock::Compare { rows } => {
-                rows.iter().map(|r| count(&r.es) + count(&r.en)).sum()
+            EsLessonBlock::Compare { spanish, english } => {
+                spanish.iter().map(|s| count(s)).sum::<usize>()
+                    + english.iter().map(|m| count(&m.en)).sum::<usize>()
             }
             EsLessonBlock::Roles { nodes } => {
                 nodes.iter().map(|n| count(&n.es) + count(&n.en)).sum()
@@ -332,6 +335,9 @@ impl EsLessonBlock {
 pub struct EsLessonSection {
     /// The part this section explains, as written.
     pub heading: String,
+    /// What that part is in English here.
+    #[serde(default)]
+    pub en: Option<String>,
     pub blocks: Vec<EsLessonBlock>,
 }
 
@@ -385,7 +391,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         EsFix::ident(),
         EsLessonAnswer::ident(),
         EsLessonBlock::ident(),
-        EsLessonCompareRow::ident(),
+        EsLessonMatch::ident(),
         EsLessonExample::ident(),
         EsLessonForm::ident(),
         EsLessonPart::ident(),

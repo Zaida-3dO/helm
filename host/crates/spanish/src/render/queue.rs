@@ -1,8 +1,8 @@
 //! The line of jobs for the translator, taken the most wanted first and, among equals, the newest
-//! first: what the reader is looking at now matters more than what scrolled past. Two workers take
-//! from it, and one of them only takes what a card waits for, so a message translation that is
-//! waiting for the model never holds a card up. Nothing starts on its own: every job comes from a
-//! message on screen, a click or a phone message.
+//! first: what the reader is looking at now matters more than what scrolled past. Three workers take
+//! from it: one for message translations, one only for what a card waits for, and one only for
+//! lessons, so neither a translation waiting for the model nor a long lesson holds a card up.
+//! Nothing starts on its own: every job comes from a message on screen, a click or a phone message.
 
 use std::collections::HashSet;
 use std::sync::{Condvar, Mutex};
@@ -15,8 +15,7 @@ pub const MAX_WAITING: usize = 30;
 pub enum Class {
     /// A selection the reader asked to translate.
     Span,
-    /// A lesson the reader asked for: the dialog is open and waiting on it, so it goes ahead of
-    /// the queued message translations too.
+    /// A lesson the reader asked for: the dialog is open and waiting on it.
     Lesson,
     /// A word card's in-sentence answer: someone is looking at it now, so it goes ahead of the
     /// queued message translations.
@@ -128,16 +127,16 @@ impl<J: Job> Queue<J> {
         pushed
     }
 
-    /// Wait for the next job no less wanted than `least` and take it. It counts as running until
-    /// [`done`](Self::done).
-    pub fn next(&self, least: Class) -> (String, J) {
+    /// Wait for the next job this worker takes, the most wanted first, and take it. It counts as
+    /// running until [`done`](Self::done).
+    pub fn next(&self, takes: fn(Class) -> bool) -> (String, J) {
         let mut g = self.lock();
         loop {
             let best = g
                 .waiting
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.class <= least)
+                .filter(|(_, e)| takes(e.class))
                 .min_by_key(|(_, e)| (e.class, std::cmp::Reverse(e.seq)))
                 .map(|(i, _)| i);
             if let Some(i) = best {
@@ -198,7 +197,7 @@ mod tests {
         put(&q, Class::Own, "o", "o");
         let mut order = Vec::new();
         for _ in 0..6 {
-            let (k, _) = q.next(Class::Prep);
+            let (k, _) = q.next(|_| true);
             order.push(k.clone());
             q.done(&k);
         }
@@ -208,17 +207,19 @@ mod tests {
         // The same work asked twice waits once, and is as wanted as the most wanted ask.
         assert!(matches!(put(&q, Class::Rerender, "k", "a"), Pushed::Queued));
         assert!(matches!(put(&q, Class::Own, "k", "b"), Pushed::Joined));
-        let (k, job) = q.next(Class::Prep);
+        let (k, job) = q.next(|_| true);
         assert_eq!((k.as_str(), job.0), ("k", vec!["a", "b"]));
         // While it runs, the key is taken; a new ask for it queues again.
         assert!(q.has("k"));
         assert!(matches!(put(&q, Class::Own, "k", "c"), Pushed::Queued));
         q.done("k");
 
-        // The card's worker takes a card job past a more recent message, and nothing else.
+        // The card's worker takes a card job past a more recent message and a lesson, and nothing
+        // else.
         put(&q, Class::Word, "w", "w");
+        put(&q, Class::Lesson, "l", "l");
         put(&q, Class::Reply, "r", "r");
-        assert_eq!(q.next(Class::Word).0, "w");
+        assert_eq!(q.next(|c| matches!(c, Class::Span | Class::Word)).0, "w");
 
         // A full line drops the least wanted job, the oldest among equals: a newer rendering
         // before a reply, a reply before the reader's own, never a selection or a phone message.

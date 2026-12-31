@@ -180,10 +180,8 @@ export const SCENE_ICONS = [
 
 /** Why the last section's answer was not good enough, for the one retry. */
 export interface LessonFeedback {
-  /** The blocks the host dropped from the last answer, and why. */
+  /** What the host dropped from the last answer or missed in it, and why. */
   dropped?: string[];
-  /** The word bound the last section went over. */
-  tooLong?: number;
 }
 
 /** What the host knows about one section: the part, its context, the dictionary and the guide. */
@@ -246,38 +244,40 @@ export function lessonSectionPrompt(
   if (inp.grammar) parts.push(`Grammar guide entries that match:\n${inp.grammar}`);
   parts.push(
     [
-      "The section is made of blocks. Pick the ones that help, in this order: meaning first, always; then any of pieces, compare, roles, table, scene and watch_out; examples last, always. A compare row is a line of this sentence, never of another. When the part is a whole sentence, its examples are new sentences built the same way. At least one drawn block (pieces, compare, roles, table or scene) in every section where it helps. Never any HTML, SVG or Markdown inside the values.",
+      "The section is made of blocks. Pick the ones that help, in this order: meaning first, always; then any of pieces, compare, roles, table, scene and watch_out; examples last, always, in every section. A compare is of this sentence, never of another. When the part is a whole sentence, its examples are new sentences built the same way. At least one drawn block (pieces, compare, roles, table or scene) in every section where it helps. Never say the same thing in two blocks. Never any HTML, SVG or Markdown inside the values.",
+      "watch_out is only for a real trap an English speaker falls into here. With no real one, leave it out: a forced one is worse than none.",
+      "Never call correct Spanish wrong. When Spanish has two ways to say something, say how they are built differently, never that one is a mistake.",
+      "Write the explanations in English. A Spanish word inside an English sentence always stands in quotes.",
       'Keep the person of the sentence: when it says "I", say "I", "me", "my", never "you". Wrong: "You forgot the key: it slipped from you." Right: "I forgot the key: it slipped my mind." Use "you" only for the reader, in advice.',
       "Every value is something the learner reads, never a note to yourself. A Spanish piece with no English of its own gets a description like \"part of the verb\", never \"do not translate\".",
       "Block formats (JSON):",
       '- {"kind":"meaning","text": one or two sentences saying what the part means here}',
       '- {"kind":"pieces","parts":[{"es": a Spanish piece, "en": its English}]} — how it is built: the Spanish pieces in a row, the English of each under it, joined up',
-      '- {"kind":"compare","rows":[{"es": a Spanish line, "en": the English line that matches it, "matched": true or false}]} — Spanish and English one above the other, so the different order or the missing word is visible; at least one row matched',
+      '- {"kind":"compare","es":[the Spanish parts, in Spanish order],"en":[{"en": an English part, "of": the Spanish part it says, or "" when the Spanish has no word for it}, in English order]} — Spanish above English with lines between the matching parts. ONLY when the order or the number of words differs, such as "casas grandes" and "big houses"; otherwise leave it out',
       '- {"kind":"roles","nodes":[{"es": a Spanish piece, "en": its English}]} — a small arrow drawing of who does what to whom ("the keys" → "slipped away" → "from me")',
       "- {\"kind\":\"table\",\"lemma\": the dictionary form, \"forms\":[{\"form\": a real form, \"marked\": true for the reader's own form when the selection shows one}]} — a few forms with the changing ending highlighted; every form must be a real form of the word in the bundled word list",
       `{"kind":"scene","icons":[...]} — up to three simple pictures from this set only: ${SCENE_ICONS.join(" ")}. Only when they help.`,
       '- {"kind":"watch_out","text": the gotcha, or how English misleads}',
-      '- {"kind":"examples","items":[{"es": a Spanish sentence using the part or a form of it, "en": the English, quieter under it}]} — two or three; every one uses the part',
+      '- {"kind":"examples","items":[{"es": a natural Spanish sentence using the part or a form of it, "en": the English, quieter under it}]} — two; every one uses the main words of the part',
     ].join("\n"),
   );
   parts.push(
     [
       "One good example of the answer, for the part \"se me ha olvidado\" in \"Se me ha olvidado la llave.\" (English: \"I forgot the key.\"):",
-      '{"blocks":[{"kind":"meaning","text":"I forgot the key: it slipped my mind. In Spanish the thing forgotten is the subject, and \\"me\\" is \\"from me\\"."},{"kind":"pieces","parts":[{"es":"se","en":"part of the verb"},{"es":"me","en":"from me"},{"es":"ha olvidado","en":"has forgotten"}]},{"kind":"compare","rows":[{"es":"Se me ha olvidado","en":"I forgot","matched":true},{"es":"la llave","en":"the key","matched":true}]},{"kind":"examples","items":[{"es":"Se me ha olvidado el ordenador.","en":"I forgot the computer."},{"es":"Se me han olvidado las llaves.","en":"I forgot the keys."}]}]}',
+      '{"en":"I forgot the key.","blocks":[{"kind":"meaning","text":"I forgot the key: it slipped my mind. In Spanish the thing forgotten is the subject, and \\"me\\" is \\"from me\\"."},{"kind":"pieces","parts":[{"es":"se","en":"part of the verb"},{"es":"me","en":"from me"},{"es":"ha olvidado","en":"has forgotten"},{"es":"la llave","en":"the key"}]},{"kind":"roles","nodes":[{"es":"la llave","en":"the key"},{"es":"se ha olvidado","en":"slipped away"},{"es":"me","en":"from me"}]},{"kind":"examples","items":[{"es":"Se me ha olvidado el ordenador.","en":"I forgot the computer."},{"es":"Se me han olvidado las llaves.","en":"I forgot the keys."}]}]}',
     ].join("\n"),
   );
   if (feedback) {
     const notes: string[] = [];
     if (feedback.dropped && feedback.dropped.length > 0) {
-      notes.push(`Your last answer had blocks that were dropped: ${feedback.dropped.join("; ")}. Send the whole section again with every block, those ones put right.`);
+      notes.push(`Your last answer had blocks that were dropped or missing: ${feedback.dropped.join(" ")} Send the whole section again with every block, those ones put right.`);
     }
-    if (feedback.tooLong) notes.push(`Your last section was too long: keep it under ${feedback.tooLong} words. Cut the other blocks, not the meaning or the examples.`);
     if (notes.length > 0) parts.push(notes.join(" "));
   }
   parts.push(
     [
       "Answer only JSON, no other text:",
-      '{"blocks":[ ...the blocks that help, meaning first... ]}',
+      '{"en": what the part says here, in a few English words, "blocks":[ ...the blocks that help, meaning first... ]}',
     ].join("\n"),
   );
   if (strict) parts.push("Answer only the JSON asked for: nothing before it, nothing after it.");

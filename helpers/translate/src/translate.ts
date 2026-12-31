@@ -100,7 +100,8 @@ export interface LessonPart {
 }
 export type LessonPartsAnswer = { parts: LessonPart[] };
 /** One section of a lesson: the blocks, as the model wrote them. The host checks them. */
-export type LessonSectionAnswer = { blocks: unknown[] };
+/** `en` is what the part says in English; `strict` says the form had to be asked for twice. */
+export type LessonSectionAnswer = { blocks: unknown[]; en?: string; strict?: true };
 export type Answer =
   | RenderAnswer
   | CheckAnswer
@@ -137,7 +138,7 @@ export const TIMEOUTS: Record<TranslateJob["task"], number> = {
 };
 
 /** How much a lesson section may think. Enough to get the grammar right, not enough to wander. */
-export const LESSON_THINKING_TOKENS = 3_000;
+export const LESSON_THINKING_TOKENS = 1_200;
 
 /** Longest text the helper will send on. */
 export const MAX_TEXT_CHARS = 60_000;
@@ -479,9 +480,9 @@ export function parseLessonParts(raw: string): LessonPartsAnswer | null {
 /** The lesson section call's answer: the blocks, as the model wrote them. An answer with no
  * blocks is not an answer. */
 export function parseLessonSection(raw: string): LessonSectionAnswer | null {
-  const j = jsonIn(raw) as { blocks?: unknown } | null;
+  const j = jsonIn(raw) as { en?: unknown; blocks?: unknown } | null;
   if (!j || !Array.isArray(j.blocks) || j.blocks.length === 0) return null;
-  return { blocks: j.blocks };
+  return { blocks: j.blocks, ...(typeof j.en === "string" ? { en: j.en } : {}) };
 }
 
 /** Ask the model, then once more with a stricter ask when the answer was not in the form asked. */
@@ -543,7 +544,7 @@ export async function translate(job: TranslateJob): Promise<Answer> {
                 : task === "lesson_parts"
                   ? parseLessonParts(raw)
                   : parseLessonSection(raw);
-        if (parsed) return parsed;
+        if (parsed) return task === "lesson_section" && strict ? { ...(parsed as LessonSectionAnswer), strict: true } : parsed;
       } catch (e) {
         last = e instanceof Error ? e.message : String(e);
         // A model that is not there, or a timeout, will not be better a second time in a row.

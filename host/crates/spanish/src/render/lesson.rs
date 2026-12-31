@@ -3,12 +3,13 @@
 //! database here: the service feeds it the model's answers, and it answers what may be drawn.
 //!
 //! The checks are strict on purpose — a wrong lesson is worse than none: a table form that is not
-//! in the bundled word list, an example that never uses the phrase, a block over its word bound or
-//! of a shape nobody wrote are dropped, and the section is asked once more with the reasons.
+//! in the bundled word list, an example that never uses the phrase, or a block of a shape nobody
+//! wrote is dropped. A section is asked again only when something is wrong that dropping cannot
+//! mend ([`SectionCheck::needs_another`]); length never is, it is trimmed here.
 
 use super::types::{
-    EsLessonBlock, EsLessonCompareRow, EsLessonExample, EsLessonForm, EsLessonPart,
-    EsLessonPartKind, EsLessonPiece, EsLessonRoleNode,
+    EsLessonBlock, EsLessonExample, EsLessonForm, EsLessonMatch, EsLessonPart, EsLessonPartKind,
+    EsLessonPiece, EsLessonRoleNode,
 };
 use crate::lexicon::{fold, tokenize, word_table};
 use serde_json::Value;
@@ -34,20 +35,20 @@ pub const SCENE_ICONS: [&str; 20] = [
 pub const MAX_PARTS: usize = 6;
 /// The longest a selection may be for a lesson, and the longest a sentence may be.
 pub const MAX_SELECTION_CHARS: usize = 2_000;
-/// The words a `meaning` block may hold (one or two sentences).
-pub const MEANING_MAX_WORDS: usize = 45;
-/// The words a `watch_out` block may hold.
-pub const WATCH_OUT_MAX_WORDS: usize = 55;
 /// The words one section may hold when the selection is a single word or phrase: the whole lesson.
 pub const SECTION_MAX_WORDS_ONE: usize = 170;
 /// The words one section may hold when the selection is several parts: about 60, with room.
-pub const SECTION_MAX_WORDS_MORE: usize = 85;
+pub const SECTION_MAX_WORDS_MORE: usize = 110;
 /// The longest a part's text may be.
 pub const MAX_PART_CHARS: usize = 80;
 /// A selection of up to this many words is one part.
 const LONE_PART_WORDS: usize = 4;
 /// From this many words on, an example need carry only half of a part's content words.
-const LONG_PHRASE_WORDS: usize = 4;
+const LONG_PHRASE_WORDS: usize = 3;
+/// Small Spanish words that never belong in an English sentence unless it quotes them.
+const SLIPPED_WORDS: [&str; 8] = [
+    "sin", "pero", "porque", "sino", "también", "aunque", "entonces", "además",
+];
 
 /// The parts of the guide and what picks each, in the order the matching tries them: the ones a
 /// single telling word picks come first, so an article or a verb ending cannot crowd them out.
@@ -374,18 +375,29 @@ pub fn own_parts(selection: &str) -> Option<Vec<EsLessonPart>> {
 
 // ---- The blocks ----
 
-/// What the checks found in one section's answer: the blocks that may be drawn, what was dropped
-/// and why (for the one retry), and whether the section is over its word bound.
+/// What the checks found in one section's answer: the blocks that may be drawn, and what was
+/// dropped and why (for the one retry).
 pub struct SectionCheck {
     pub blocks: Vec<EsLessonBlock>,
     pub dropped: Vec<String>,
-    pub too_long: bool,
+}
+
+impl SectionCheck {
+    /// Whether the section is worth asking for again: the meaning or the examples are missing, or
+    /// more than one block was bad. One bad block of another kind is simply left out.
+    pub fn needs_another(&self) -> bool {
+        let meaning = |b: &EsLessonBlock| matches!(b, EsLessonBlock::Meaning { .. });
+        let examples = |b: &EsLessonBlock| matches!(b, EsLessonBlock::Examples { .. });
+        !self.blocks.iter().any(meaning)
+            || !self.blocks.iter().any(examples)
+            || self.dropped.len() > 1
+    }
 }
 
 /// The checks a section's blocks go through (the helper's JSON): the shape is valid, the table's
-/// forms are in the word list, each example uses the phrase or a form of it, the words are in
-/// bounds.
-pub fn parse_section(answer: &Value, selection: &str, max_words: usize) -> SectionCheck {
+/// forms are in the word list, each example uses the phrase or a form of it, and no Spanish word
+/// has slipped into an English sentence.
+pub fn parse_section(answer: &Value, selection: &str) -> SectionCheck {
     let mut dropped: Vec<String> = Vec::new();
     let mut blocks: Vec<EsLessonBlock> = Vec::new();
     match answer.get("blocks") {
@@ -399,14 +411,32 @@ pub fn parse_section(answer: &Value, selection: &str, max_words: usize) -> Secti
         }
         _ => dropped.push("The answer was not a list of blocks.".to_owned()),
     }
-    // The meaning goes first, always.
-    blocks.sort_by_key(|b| !matches!(b, EsLessonBlock::Meaning { .. }));
-    let total: usize = blocks.iter().map(EsLessonBlock::words).sum();
-    SectionCheck {
-        blocks,
-        dropped,
-        too_long: total > max_words,
-    }
+    // The meaning goes first, always, and the examples last.
+    blocks.sort_by_key(|b| match b {
+        EsLessonBlock::Meaning { .. } => 0,
+        EsLessonBlock::Examples { .. } => 2,
+        _ => 1,
+    });
+    SectionCheck { blocks, dropped }
+}
+
+/// Whether an English sentence has a Spanish word in it that it does not quote: a slip such as
+/// "sin it the phrase means something else". A word the selection itself holds is being explained.
+fn slipped(english: &str, selection: &str) -> bool {
+    let own: HashSet<String> = tokenize(selection)
+        .iter()
+        .map(|t| t.text.to_lowercase())
+        .collect();
+    let mut quoted = false;
+    english.split_whitespace().any(|w| {
+        let opens = w.starts_with(['"', '“', '‘', '\'', '(']);
+        let inside = quoted || opens;
+        if w.matches(['"', '“', '”']).count() % 2 == 1 {
+            quoted = !quoted;
+        }
+        let bare = w.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        !inside && SLIPPED_WORDS.contains(&bare.as_str()) && !own.contains(&bare)
+    })
 }
 
 /// The meaning keeps the person of the English original: what the sentence says of "I" is not
@@ -472,46 +502,84 @@ pub fn keep_person(check: &mut SectionCheck, english: Option<&str>) {
     }
 }
 
-/// A compare row sets a line of the reader's own text beside its English: a row from anywhere else
-/// goes, and the block with it when too little is left.
+/// A compare sets the reader's own Spanish above its English: a Spanish part from anywhere else
+/// is wrong. A compare that would only repeat the pieces (the same order, part for part, with
+/// nothing left over) says nothing and is left out quietly.
 pub fn keep_to_text(check: &mut SectionCheck, selection: &str, sentence: Option<&str>) {
     let joined = |s: &str| {
         let words: Vec<String> = tokenize(s).iter().map(|t| fold(t.text)).collect();
         format!(" {} ", words.join(" "))
     };
     let text = joined(&format!("{selection} {}", sentence.unwrap_or("")));
-    let mut lost = false;
-    check.blocks.retain_mut(|b| {
-        let EsLessonBlock::Compare { rows } = b else {
-            return true;
-        };
-        rows.retain(|r| text.contains(&joined(&r.es)));
-        let keep = rows.len() >= 2 && rows.iter().any(|r| r.matched);
-        lost |= !keep;
-        keep
+    let before = check.blocks.len();
+    check.blocks.retain(|b| {
+        !matches!(b, EsLessonBlock::Compare { spanish, .. }
+            if spanish.iter().any(|p| !text.contains(&joined(p))))
     });
-    if lost {
+    if check.blocks.len() < before {
         check
             .dropped
-            .push("The compare block has lines that are not in the sentence.".to_owned());
+            .push("The compare block has Spanish that is not in the sentence.".to_owned());
     }
+    let pieces = piece_count(&check.blocks);
+    check.blocks.retain(|b| {
+        let EsLessonBlock::Compare { spanish, english } = b else {
+            return true;
+        };
+        let linked: Vec<u32> = english.iter().filter_map(|m| m.of).collect();
+        let crosses = linked.windows(2).any(|w| w[1] < w[0]);
+        let left_over = linked.len() < english.len()
+            || (0..spanish.len()).any(|i| !linked.contains(&(i as u32)));
+        let words = |it: &mut dyn Iterator<Item = &String>| -> usize {
+            it.map(|s| s.split_whitespace().count()).sum()
+        };
+        let uneven = words(&mut spanish.iter()) != words(&mut english.iter().map(|m| &m.en));
+        // With pieces beside it, only another order or a word with no partner is news.
+        crosses || left_over || (pieces == 0 && uneven)
+    });
 }
 
-/// Drop blocks until the section fits its word bound: from the end, never the meaning, and the
-/// examples only when nothing else is left to go.
+/// How many pieces the pieces block of a section has; 0 with no such block.
+fn piece_count(blocks: &[EsLessonBlock]) -> usize {
+    blocks
+        .iter()
+        .find_map(|b| match b {
+            EsLessonBlock::Pieces { parts } => Some(parts.len()),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// Cut a section down to its word bound: first a compare that sits beside the pieces, then a third
+/// example, then the other drawings from the end, the pieces, and a second example. The meaning,
+/// the watch-out and one example always stay.
 pub fn trim_too_long(mut blocks: Vec<EsLessonBlock>, max_words: usize) -> Vec<EsLessonBlock> {
-    while blocks.len() > 1 {
-        let total: usize = blocks.iter().map(EsLessonBlock::words).sum();
-        if total <= max_words {
-            break;
+    let over = |blocks: &[EsLessonBlock]| {
+        blocks.iter().map(EsLessonBlock::words).sum::<usize>() > max_words
+    };
+    let examples_to = |blocks: &mut Vec<EsLessonBlock>, keep: usize| {
+        for b in blocks {
+            if let EsLessonBlock::Examples { items } = b {
+                items.truncate(keep);
+            }
         }
-        let spare = blocks.iter().rposition(|b| {
-            !matches!(
-                b,
-                EsLessonBlock::Meaning { .. } | EsLessonBlock::Examples { .. }
-            )
-        });
-        blocks.remove(spare.unwrap_or(blocks.len() - 1));
+    };
+    if over(&blocks) && piece_count(&blocks) > 0 {
+        blocks.retain(|b| !matches!(b, EsLessonBlock::Compare { .. }));
+    }
+    if over(&blocks) {
+        examples_to(&mut blocks, 2);
+    }
+    while over(&blocks) {
+        let spare = blocks
+            .iter()
+            .rposition(|b| b.drawn() && !matches!(b, EsLessonBlock::Pieces { .. }))
+            .or_else(|| blocks.iter().position(EsLessonBlock::drawn));
+        let Some(i) = spare else { break };
+        blocks.remove(i);
+    }
+    if over(&blocks) {
+        examples_to(&mut blocks, 1);
     }
     blocks
 }
@@ -534,8 +602,8 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
             if t.is_empty() {
                 return Err("The meaning block is empty.".into());
             }
-            if word_count(&t) > MEANING_MAX_WORDS {
-                return Err("The meaning block is too long.".into());
+            if slipped(&t, selection) {
+                return Err("The meaning block has a Spanish word in an English sentence.".into());
             }
             Ok(EsLessonBlock::Meaning { text: t })
         }
@@ -565,27 +633,42 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
             Ok(EsLessonBlock::Pieces { parts })
         }
         "compare" => {
-            let mut rows: Vec<EsLessonCompareRow> = Vec::new();
-            for r in b
-                .get("rows")
+            let spanish: Vec<String> = b
+                .get("es")
                 .and_then(Value::as_array)
-                .ok_or("The compare block has no rows.")?
+                .ok_or("The compare block has no Spanish parts.")?
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| clean(s.trim().to_owned()))
+                .filter(|s| !s.is_empty() && s.chars().count() <= 60)
+                .collect();
+            let mut english: Vec<EsLessonMatch> = Vec::new();
+            for m in b
+                .get("en")
+                .and_then(Value::as_array)
+                .ok_or("The compare block has no English parts.")?
             {
-                let es = clean(text(r, "es"));
-                let en = clean(text(r, "en"));
-                if es.is_empty() || en.is_empty() {
+                let en = clean(text(m, "en"));
+                if en.is_empty() || en.chars().count() > 60 {
                     continue;
                 }
-                rows.push(EsLessonCompareRow {
-                    es,
-                    en,
-                    matched: r.get("matched").and_then(Value::as_bool).unwrap_or(false),
-                });
+                let of = fold_of(&clean(text(m, "of")));
+                let of = spanish
+                    .iter()
+                    .position(|s| !of.is_empty() && fold_of(s) == of)
+                    .map(|i| i as u32);
+                english.push(EsLessonMatch { en, of });
             }
-            if !(2..=6).contains(&rows.len()) || !rows.iter().any(|r| r.matched) {
-                return Err("The compare block needs two to six rows and one that matches.".into());
+            if !(2..=6).contains(&spanish.len())
+                || !(1..=8).contains(&english.len())
+                || !english.iter().any(|m| m.of.is_some())
+            {
+                return Err(
+                    "The compare block needs two to six Spanish parts and English that matches."
+                        .into(),
+                );
             }
-            Ok(EsLessonBlock::Compare { rows })
+            Ok(EsLessonBlock::Compare { spanish, english })
         }
         "roles" => {
             let mut nodes: Vec<EsLessonRoleNode> = Vec::new();
@@ -672,45 +755,70 @@ fn check_block(b: &Value, selection: &str) -> Result<EsLessonBlock, String> {
             if t.is_empty() {
                 return Err("The watch_out block is empty.".into());
             }
-            if word_count(&t) > WATCH_OUT_MAX_WORDS {
-                return Err("The watch_out block is too long.".into());
+            if slipped(&t, selection) {
+                return Err(
+                    "The watch_out block has a Spanish word in an English sentence.".into(),
+                );
             }
             Ok(EsLessonBlock::WatchOut { text: t })
         }
         "examples" => {
-            let mut items: Vec<EsLessonExample> = Vec::new();
-            if let Some(list) = b.get("items").and_then(Value::as_array) {
-                for it in list {
-                    let es = clean(text(it, "es"));
-                    let en = clean(text(it, "en"));
-                    if es.is_empty()
-                        || en.is_empty()
-                        || es.chars().count() > 240
-                        || en.chars().count() > 240
-                    {
-                        continue;
-                    }
-                    if !example_carries(&es, selection) {
-                        continue;
-                    }
-                    if !items.iter().any(|o: &EsLessonExample| o.es == es) {
-                        items.push(EsLessonExample { es, en });
-                    }
-                }
-            }
+            let mut items = example_items(b);
+            items.retain(|e| example_carries(&e.es, selection));
+            items.truncate(3);
             if items.is_empty() {
                 return Err("No example uses the phrase or a form of it.".into());
-            }
-            if items.len() > 3 {
-                items.truncate(3);
-            }
-            if items.len() < 2 {
-                return Err("The examples block needs two examples that use the phrase.".into());
             }
             Ok(EsLessonBlock::Examples { items })
         }
         _ => Err("The block is not one of the fixed shapes.".into()),
     }
+}
+
+/// The sentences of an examples block that are whole and in bounds, each once.
+fn example_items(b: &Value) -> Vec<EsLessonExample> {
+    let mut items: Vec<EsLessonExample> = Vec::new();
+    for it in b
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let side = |key: &str| {
+            it.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .replace(['⟦', '⟧'], "")
+        };
+        let (es, en) = (side("es"), side("en"));
+        let fits = |s: &str| !s.is_empty() && s.chars().count() <= 240;
+        if fits(&es) && fits(&en) && !items.iter().any(|o| o.es == es) {
+            items.push(EsLessonExample { es, en });
+        }
+    }
+    items
+}
+
+/// One example for a section whose answers gave none that passes: the one that shares the most
+/// words with the part, so that no section goes without. `None` when none shares any.
+pub fn nearest_example(answer: &Value, part: &str) -> Option<EsLessonBlock> {
+    let words = |s: &str| -> HashSet<String> { tokenize(s).iter().map(|t| fold(t.text)).collect() };
+    let want = words(part);
+    let best = answer
+        .get("blocks")?
+        .as_array()?
+        .iter()
+        .filter(|b| b.get("kind").and_then(Value::as_str) == Some("examples"))
+        .flat_map(example_items)
+        .map(|e| (words(&e.es).intersection(&want).count(), e))
+        .filter(|(shared, _)| *shared > 0)
+        // The first of the equals.
+        .rev()
+        .max_by_key(|(shared, _)| *shared)?;
+    Some(EsLessonBlock::Examples {
+        items: vec![best.1],
+    })
 }
 
 /// Whether an example uses the phrase or a form of it: the phrase itself, or the dictionary forms
@@ -788,13 +896,6 @@ const FUNCTION_LEMMAS: [&str; 34] = [
     "no", "ni", "sin", "haber", "hay",
 ];
 
-/// The words of a text: whitespace-separated pieces with a letter in them.
-pub fn word_count(s: &str) -> usize {
-    s.split_whitespace()
-        .filter(|w| w.chars().any(char::is_alphabetic))
-        .count()
-}
-
 /// The dictionary data for the words of a part: what the bundled table knows about each, so the
 /// model does not have to guess.
 pub fn dictionary_lines(part: &str) -> String {
@@ -842,12 +943,18 @@ pub fn section_text(heading: &str, blocks: &[EsLessonBlock]) -> String {
                     .collect::<Vec<_>>()
                     .join("; "),
             ),
-            EsLessonBlock::Compare { rows } => out.push(
-                rows.iter()
-                    .map(|r| format!("{} / {}", r.es, r.en))
+            EsLessonBlock::Compare { spanish, english } => out.push(format!(
+                "{} / {}",
+                spanish.join(" | "),
+                english
+                    .iter()
+                    .map(|m| match m.of.and_then(|i| spanish.get(i as usize)) {
+                        Some(es) => format!("{} ({es})", m.en),
+                        None => m.en.clone(),
+                    })
                     .collect::<Vec<_>>()
-                    .join("; "),
-            ),
+                    .join(" | ")
+            )),
             EsLessonBlock::Roles { nodes } => out.push(
                 nodes
                     .iter()

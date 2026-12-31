@@ -653,18 +653,20 @@ impl Renderer {
         {
             return;
         }
-        // The second worker takes only what a card waits for, so it is free while the first
-        // waits for the model on behalf of a message.
-        for (name, least) in [
-            ("spanish-translate", Class::Prep),
-            ("spanish-card", Class::Word),
-        ] {
+        // A card and a lesson each have a worker of their own: a card is never held up by a
+        // message waiting for the model, nor by a lesson that takes minutes.
+        let workers: [(&str, Takes); 3] = [
+            ("spanish-translate", |c| c != Class::Lesson),
+            ("spanish-card", |c| matches!(c, Class::Span | Class::Word)),
+            ("spanish-lesson", |c| c == Class::Lesson),
+        ];
+        for (name, takes) in workers {
             let queue = self.queue.clone();
             let weak = self.me.clone();
             let spawned = std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || loop {
-                    let (key, work) = queue.next(least);
+                    let (key, work) = queue.next(takes);
                     let Some(me) = weak.upgrade() else { return };
                     let ran =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(work)));
@@ -984,7 +986,8 @@ impl Renderer {
         let start = Instant::now();
         while !self
             .translator
-            .free_slot(route)
+            .free_slots(route)
+            .map(|idle| idle > 0)
             .unwrap_or_else(|| !self.busy())
         {
             if start.elapsed() >= self.cfg.busy_max {
@@ -2234,8 +2237,8 @@ impl Renderer {
                 .write(|tx| schema::lesson_parts(tx, stored.id, &parts, helm_core::now_ms()));
             self.emit_lesson(stored.id, &text_sha, "chips");
 
-            // 2. The sections: one call each with thinking, the first one first, shown as each
-            //    arrives. A section that fails is left out; the lesson stands on the rest.
+            // 2. The sections: a call each with thinking, shown in order as each arrives. A
+            //    section that fails is left out; the lesson stands on the rest.
             let limit = if parts.len() == 1 {
                 lesson::SECTION_MAX_WORDS_ONE
             } else {
@@ -2243,29 +2246,56 @@ impl Renderer {
             };
             let done_heads: Vec<String> =
                 stored.sections.iter().map(|s| s.heading.clone()).collect();
+            let todo: Vec<_> = parts
+                .iter()
+                .take(lesson::MAX_PARTS)
+                .filter(|p| !done_heads.contains(&p.text))
+                .collect();
             let mut first_err: Option<(EsRenderState, String)> = None;
             let mut made = 0;
-            for part in parts.iter().take(lesson::MAX_PARTS) {
-                if done_heads.contains(&part.text) {
-                    continue;
-                }
-                let grammar = lesson::guide_for(&part.text, job.sentence.as_deref());
-                match self.make_section(&job, &snap, &route, part, limit, &grammar, extra.as_ref())
-                {
-                    Ok(section) => {
-                        let _ = self.db.write(|tx| {
-                            schema::lesson_section(tx, stored.id, &section, helm_core::now_ms())
-                        });
-                        self.emit_lesson(stored.id, &text_sha, "section");
-                        made += 1;
-                    }
-                    Err(e) => {
-                        if first_err.is_none() {
-                            first_err = Some(e);
+            // Two sections at a time while the server has room, else one. They are stored in the
+            // order of the parts, so the one being read never moves.
+            std::thread::scope(|scope| {
+                let (job, snap, route) = (&job, &snap, &route);
+                let extra = extra.as_ref();
+                let mut running = std::collections::VecDeque::new();
+                let mut todo = todo.into_iter().peekable();
+                loop {
+                    let mut started = 0;
+                    while running.len() < SECTIONS_AT_ONCE && todo.peek().is_some() {
+                        // A second goes only into room to spare: two idle slots while the ask
+                        // started just now has not reached the server yet, else one.
+                        let need = if started > 0 { 2 } else { 1 };
+                        if !running.is_empty()
+                            && self.translator.free_slots(route).unwrap_or(0) < need
+                        {
+                            break;
                         }
+                        let Some(part) = todo.next() else { break };
+                        running.push_back(scope.spawn(move || {
+                            let grammar = lesson::guide_for(&part.text, job.sentence.as_deref());
+                            self.make_section(job, snap, route, part, limit, &grammar, extra)
+                        }));
+                        started += 1;
+                    }
+                    let Some(next) = running.pop_front() else {
+                        break;
+                    };
+                    match next.join() {
+                        Ok(Ok(section)) => {
+                            let _ = self.db.write(|tx| {
+                                schema::lesson_section(tx, stored.id, &section, helm_core::now_ms())
+                            });
+                            self.emit_lesson(stored.id, &text_sha, "section");
+                            made += 1;
+                        }
+                        Ok(Err(e)) => {
+                            first_err.get_or_insert(e);
+                        }
+                        Err(_) => log::warn!("a lesson section failed unexpectedly"),
                     }
                 }
-            }
+            });
             if made == 0 && stored.sections.is_empty() {
                 return Err(first_err.unwrap_or((
                     EsRenderState::Failed,
@@ -2305,8 +2335,9 @@ impl Renderer {
         }
     }
 
-    /// One section of a lesson: one call with thinking, and one retry when a block was dropped or
-    /// the section was too long. The blocks that pass the checks are what the interface draws.
+    /// One section of a lesson: one call with thinking, and one more only when the answer is
+    /// missing something or more than one block of it is wrong. Length never asks again: the
+    /// section is cut down here. The blocks that pass the checks are what the interface draws.
     #[allow(clippy::too_many_arguments)]
     fn make_section(
         &self,
@@ -2318,16 +2349,28 @@ impl Renderer {
         grammar: &str,
         extra: Option<&(String, String)>,
     ) -> Result<EsLessonSection, (EsRenderState, String)> {
+        use super::types::EsLessonBlock;
+        let meaning = |b: &EsLessonBlock| matches!(b, EsLessonBlock::Meaning { .. });
+        let examples = |b: &EsLessonBlock| matches!(b, EsLessonBlock::Examples { .. });
         let dictionary = lesson::dictionary_lines(&part.text);
         let mut guide = grammar.to_owned();
         if let Some((text, _)) = extra {
             let text: String = text.chars().take(2_000).collect();
             guide = format!("{guide}\n\nExtra guidance from the reader's own notes:\n{text}");
         }
+        let start = Instant::now();
+        let idle = self.translator.free_slots(route);
+        let log = |again: &str| {
+            log::info!(
+                "lesson section: {} s, asked again: {again}, idle server slots at the start: {idle:?}",
+                start.elapsed().as_secs()
+            );
+        };
         let mut feedback: Option<Value> = None;
+        let mut again = String::from("no");
+        // What the first answer had that was good, should the second come without it.
+        let mut first: Option<(Value, Vec<EsLessonBlock>, Option<String>)> = None;
         let mut last: Option<(EsRenderState, String)> = None;
-        // A good meaning from the first answer, should the retry come without one.
-        let mut meaning = None;
         for round in 0..2 {
             let mut v = json!({
                 "task": "lesson_section",
@@ -2358,62 +2401,75 @@ impl Renderer {
                     break;
                 }
             };
-            let mut check = lesson::parse_section(&answer, &part.text, limit);
+            let mut check = lesson::parse_section(&answer, &part.text);
             lesson::keep_person(&mut check, job.english.as_deref());
             lesson::keep_to_text(&mut check, &job.selection, job.sentence.as_deref());
-            if check.dropped.is_empty() && !check.too_long {
-                return Ok(EsLessonSection {
-                    heading: part.text.clone(),
-                    blocks: check.blocks,
-                });
+            let en = answer
+                .get("en")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 120)
+                .map(str::to_owned);
+            if answer["strict"] == json!(true) {
+                again = "the form of the answer".to_owned();
             }
-            if round == 1 {
-                // The one retry is spent: drop the bad blocks and show what is left.
-                let mut blocks = check.blocks;
-                let explains = |b: &super::types::EsLessonBlock| {
-                    matches!(b, super::types::EsLessonBlock::Meaning { .. })
-                };
-                if !blocks.iter().any(explains) {
-                    if let Some(m) = meaning.take() {
-                        blocks.insert(0, m);
+            if round == 0 && check.needs_another() {
+                let mut why = check.dropped.clone();
+                if !check.blocks.iter().any(meaning) {
+                    why.push("There is no good meaning block.".to_owned());
+                }
+                if !check.blocks.iter().any(examples) {
+                    why.push("There is no good examples block.".to_owned());
+                }
+                again = why.join(" ");
+                feedback = Some(json!({ "dropped": why }));
+                first = Some((answer, check.blocks, en));
+                continue;
+            }
+            let mut blocks = check.blocks;
+            let before = first.take();
+            if let Some((_, kept, _)) = &before {
+                if !blocks.iter().any(meaning) {
+                    if let Some(m) = kept.iter().find(|b| meaning(b)) {
+                        blocks.insert(0, m.clone());
                     }
                 }
-                let blocks = lesson::trim_too_long(blocks, limit);
-                if blocks.is_empty() {
-                    return Err((
-                        EsRenderState::Failed,
-                        "The lesson could not explain this part.".into(),
-                    ));
+                if !blocks.iter().any(examples) {
+                    blocks.extend(kept.iter().find(|b| examples(b)).cloned());
                 }
+            }
+            if !blocks.iter().any(examples) {
+                blocks.extend(
+                    lesson::nearest_example(&answer, &part.text)
+                        .or_else(|| lesson::nearest_example(&before.as_ref()?.0, &part.text)),
+                );
+            }
+            log(&again);
+            if blocks.is_empty() {
+                return Err((
+                    EsRenderState::Failed,
+                    "The lesson could not explain this part.".into(),
+                ));
+            }
+            return Ok(EsLessonSection {
+                heading: part.text.clone(),
+                en: en.or_else(|| before.and_then(|b| b.2)),
+                blocks: lesson::trim_too_long(blocks, limit),
+            });
+        }
+        log(&again);
+        // The second ask did not come back: what the first one had is still worth showing.
+        if let Some((answer, mut blocks, en)) = first {
+            if !blocks.iter().any(examples) {
+                blocks.extend(lesson::nearest_example(&answer, &part.text));
+            }
+            if !blocks.is_empty() {
                 return Ok(EsLessonSection {
                     heading: part.text.clone(),
-                    blocks,
+                    en,
+                    blocks: lesson::trim_too_long(blocks, limit),
                 });
             }
-            meaning = check
-                .blocks
-                .iter()
-                .find(|b| matches!(b, super::types::EsLessonBlock::Meaning { .. }))
-                .cloned();
-            let mut f = json!({});
-            if !check.dropped.is_empty() {
-                f["dropped"] = json!(check.dropped);
-            }
-            if check.too_long {
-                f["tooLong"] = json!(limit);
-            }
-            feedback = Some(f);
-            last = Some((
-                EsRenderState::Failed,
-                format!(
-                    "The section did not pass the checks: {}.",
-                    check
-                        .dropped
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "it was too long".into())
-                ),
-            ));
         }
         Err(last.unwrap_or((
             EsRenderState::Failed,
@@ -2421,6 +2477,12 @@ impl Renderer {
         )))
     }
 }
+
+/// Which jobs a worker takes.
+type Takes = fn(Class) -> bool;
+
+/// The most lesson sections asked for at once.
+const SECTIONS_AT_ONCE: usize = 2;
 
 /// The line key of a lesson.
 pub(crate) fn lesson_key(text_sha: &str, sentence_sha: &str) -> String {

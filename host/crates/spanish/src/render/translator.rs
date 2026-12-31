@@ -25,16 +25,16 @@ pub trait Translator: Send + Sync {
     /// Run one translate job and answer the helper's JSON line. An `Err` is a plain sentence.
     fn run(&self, job: &Value) -> Result<Value, String>;
 
-    /// Whether the server of this route can take a request now without anything waiting on it:
-    /// a slot is idle and nothing is queued. `None` when the server does not say.
-    fn free_slot(&self, _route: &Value) -> Option<bool> {
+    /// How many requests the server of this route can take now without anything waiting on them:
+    /// its idle slots, none while something is queued. `None` when the server does not say.
+    fn free_slots(&self, _route: &Value) -> Option<usize> {
         None
     }
 }
 
 /// Reads the live part of a server's `/metrics` answer: `parallel` slots, what each is doing, and
 /// the requests `queued` or `waiting` their turn.
-pub fn slot_free(metrics: &Value) -> Option<bool> {
+pub fn free_slots(metrics: &Value) -> Option<usize> {
     let live = metrics.get("live")?;
     if live.get("parallel")?.as_u64()? == 0 {
         return None;
@@ -46,7 +46,8 @@ pub fn slot_free(metrics: &Value) -> Option<bool> {
     let held = ["queued", "waiting"]
         .iter()
         .any(|k| live.get(k).and_then(Value::as_u64).unwrap_or(0) > 0);
-    Some(!held && slots.iter().any(|s| s["state"] == "idle"))
+    let idle = slots.iter().filter(|s| s["state"] == "idle").count();
+    Some(if held { 0 } else { idle })
 }
 
 /// Runs the translate helper against a local model server.
@@ -105,7 +106,7 @@ impl Translator for HelperTranslator {
         }
     }
 
-    fn free_slot(&self, route: &Value) -> Option<bool> {
+    fn free_slots(&self, route: &Value) -> Option<usize> {
         // The address the job would go to, from the model server's own settings.
         let base = route.get("localBaseUrl")?.as_str()?.trim_end_matches('/');
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -127,7 +128,7 @@ impl Translator for HelperTranslator {
             .limit(1024 * 1024)
             .read_to_string()
             .ok()?;
-        slot_free(&serde_json::from_str(&text).ok()?)
+        free_slots(&serde_json::from_str(&text).ok()?)
     }
 }
 

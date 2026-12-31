@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -77,7 +78,7 @@ function sectionTexts(blocks: EsLessonBlock[]): string[] {
         b.parts.forEach((p) => out.push(p.es));
         break;
       case 'compare':
-        b.rows.forEach((r) => out.push(r.es));
+        out.push(...b.spanish);
         break;
       case 'roles':
         b.nodes.forEach((n) => out.push(n.es));
@@ -306,6 +307,8 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   const pending = state === 'pending';
   const failed = state === 'failed' || state === 'waiting' || readError;
   const moreComing = pending && parts.length > 0 && sections.length < parts.length;
+  // What the selection says: the card's translation, else what the lesson's one part says.
+  const translation = at.translation || (parts.length === 1 ? sections[0]?.en : null);
 
   return (
     <Dialog
@@ -394,9 +397,9 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
           if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
         }}
       >
-        {at.translation && (
+        {translation && (
           <div className="es-lesson-translate" data-testid="es-lesson-translate">
-            {at.translation}
+            {translation}
           </div>
         )}
         {speakError && <div className="es-lesson-error muted">It could not be read aloud.</div>}
@@ -436,7 +439,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
         {!failed && sections.length === 0 && (
           <div className="es-lesson-loading" data-testid="es-lesson-loading">
-            <p className="muted">Making the lesson… this can take a minute or two.</p>
+            <p className="muted">Making the lesson… about half a minute, longer when the model is busy.</p>
             <div className="es-lesson-skeleton" aria-hidden="true">
               <span />
               <span />
@@ -469,7 +472,10 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
             )}
             <div key={`${answer?.id}-${shown}`} ref={blocks}>
               {(sections[shown]?.blocks ?? []).map((b, i) => (
-                <BlockView key={i} b={b} speak={speak} />
+                <div className="es-lesson-block" key={i}>
+                  <div className="es-lesson-label">{BLOCK_LABELS[b.kind]}</div>
+                  <BlockView b={b} speak={speak} />
+                </div>
               ))}
             </div>
           </div>
@@ -516,6 +522,70 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
   );
 }
 
+const BLOCK_LABELS: Record<EsLessonBlock['kind'], string> = {
+  meaning: 'What it means',
+  pieces: 'How it is built',
+  compare: 'Next to English',
+  roles: 'Who does what',
+  table: 'Forms',
+  scene: 'Picture it',
+  watchOut: 'Watch out',
+  examples: 'Examples',
+};
+
+/** The colour of a part, the same in both languages. */
+const tone = (i: number): string => `es-tone-${i % 6}`;
+
+/** Spanish above English with a line between the matching parts, so another order or a missing
+ * word shows. The lines are measured from where the parts landed. */
+function Compare({ b }: { b: Extract<EsLessonBlock, { kind: 'compare' }> }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  const [lines, setLines] = useState<Array<{ from: number; to: number; part: number }>>([]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // Offsets, not screen rectangles: the dialog may still be scaling in.
+    const middle = (name: string) => {
+      const part = el.querySelector<HTMLElement>(`[data-part="${name}"]`);
+      return part ? part.offsetLeft + part.offsetWidth / 2 : 0;
+    };
+    const measure = () =>
+      setLines(
+        b.english.flatMap((m, i) => (m.of == null ? [] : [{ from: middle(`es${m.of}`), to: middle(`en${i}`), part: m.of }])),
+      );
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const seen = new ResizeObserver(measure);
+    el.querySelectorAll('[data-part]').forEach((n) => seen.observe(n));
+    return () => seen.disconnect();
+  }, [b]);
+  return (
+    <div className="es-lesson-compare" data-testid="es-block-compare" ref={box}>
+      <div className="es-lesson-crow">
+        {b.spanish.map((es, i) => (
+          <span className={`es-lesson-cpart ${tone(i)}`} data-part={`es${i}`} key={i}>
+            <span className="es-es" data-es-sentence={es}>
+              {es}
+            </span>
+          </span>
+        ))}
+      </div>
+      <svg className="es-lesson-links" aria-hidden="true">
+        {lines.map((l, i) => (
+          <line className={tone(l.part)} x1={l.from} y1="0" x2={l.to} y2="100%" key={i} />
+        ))}
+      </svg>
+      <div className="es-lesson-crow">
+        {b.english.map((m, i) => (
+          <span className={`es-lesson-cpart ${m.of == null ? 'alone' : tone(m.of)}`} data-part={`en${i}`} key={i}>
+            {m.en}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** One block of a section, drawn in Helm's own look. The Spanish pieces carry their sentence for
  * the card; nothing the model wrote is drawn as HTML or SVG. */
 function BlockView({ b, speak }: { b: EsLessonBlock; speak: (text: string) => void }): ReactNode {
@@ -530,28 +600,17 @@ function BlockView({ b, speak }: { b: EsLessonBlock; speak: (text: string) => vo
       return (
         <div className="es-lesson-pieces" data-testid="es-block-pieces">
           {b.parts.map((p, i) => (
-            <span className="es-lesson-piece" key={i}>
+            <span className={`es-lesson-piece ${tone(i)}`} key={i}>
               <span className="es-es" data-es-sentence={p.es}>
                 {p.es}
               </span>
-              <span className="es-en muted">{p.en}</span>
+              <span className="es-en">{p.en}</span>
             </span>
           ))}
         </div>
       );
     case 'compare':
-      return (
-        <div className="es-lesson-compare" data-testid="es-block-compare">
-          {b.rows.map((r, i) => (
-            <span className={`es-lesson-crow${r.matched ? ' matched' : ''}`} key={i}>
-              <span className="es-es" data-es-sentence={r.es}>
-                {r.es}
-              </span>
-              <span className="es-en muted">{r.en}</span>
-            </span>
-          ))}
-        </div>
-      );
+      return <Compare b={b} />;
     case 'roles':
       return (
         <div className="es-lesson-roles" data-testid="es-block-roles">
