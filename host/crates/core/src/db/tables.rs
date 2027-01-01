@@ -272,6 +272,12 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("library_state", Data),
     ("library_files", Data),
     ("library_undo", Data),
+    // Pay as you go: the settings a chat changes through the payAsYouGo key, and what was spent and
+    // made, which only Helm writes.
+    ("paid_settings", Tool),
+    ("paid_spend", Data),
+    ("paid_runs", Data),
+    ("paid_run_items", Data),
     // Saved website logins: a chat turns one off or removes it only through app_logins.
     ("saved_logins", Tool),
     ("saved_login_uses", Data),

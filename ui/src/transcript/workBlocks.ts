@@ -9,7 +9,7 @@
 // Under all of that sits ONE collapsed work group holding the turn's whole working life: every tool
 // call (failed calls fold like passed ones), thinking blocks with no text of their own, the rules
 // Helm added to a call, the agent's short aside notes ("(Correct)") with their thinking, and, in a
-// chat on a local model, its working notes: text written in the same response as the tool calls
+// chat on another model than Claude, its working notes: text written in the same response as the tool calls
 // after it ("Reading the config next:"), which is the agent working out loud. The turn's last text
 // never folds, whatever it is, and neither does a note that leads into a question for the person.
 // A note's own thinking stays with its row, folded by its own toggle. Consecutive Agent calls are
@@ -175,7 +175,7 @@ const LONG_NOTE = 400;
  * response stopped to run them), such as "Reading the config next:" or "Hand-over received,
  * handling it now". It is the agent working out loud between steps, so it folds into the turn's
  * work group with the calls it led to, its thinking with it. The response's own stop reason
- * decides, never its wording. Only a chat on a local model folds them: local models write one
+ * decides, never its wording. Only a chat on another model than Claude folds them: those write one
  * before almost every call, while Claude writes few, and those few are milestones the reader
  * keeps. Three kinds always stay in the flow: the turn's last text (the layout keeps the reply out
  * of the group, so a turn's answer is never hidden), a note leading into a question for the
@@ -192,7 +192,7 @@ function isWorkingNote(r: MessageRow): boolean {
  * A row that belongs in the turn's work group rather than standing in the flow on its own: tool
  * calls (passed and failed alike), the blank messages tool calls are saved under, thinking blocks
  * with no text of their own, short aside notes, and the rules Helm added to a message or a call (a
- * local chat's working notes join them in `layout`). Every message, the cards an agent puts in the
+ * working notes of a chat that is not on Claude join them in `layout`). Every message, the cards an agent puts in the
  * chat, subagent calls, notes, the other context rows, stopped calls and failures stay visible.
  */
 function groupable(r: MessageRow): boolean {
@@ -300,7 +300,7 @@ function replacedHandoffs(rows: readonly MessageRow[]): Set<number> {
  * Lay out rows as items. `live` says whether the newest turn is still running; `expanded` lists
  * the group keys the reader has opened (a turn's `revealKey` opens its group); `dividers` carries
  * when each roll-over happened (keyed by the older session's id) so the meeting of two sessions
- * gets a divider row. `local` says the chat runs on a local model now: its working notes
+ * gets a divider row. `notClaude` says the chat runs on another model now: its working notes
  * fold with the work. A Claude chat keeps them in the flow, where they are sparse milestones.
  */
 export function layout(
@@ -308,11 +308,11 @@ export function layout(
   live: boolean,
   expanded: ReadonlySet<string> = new Set(),
   dividers: ReadonlyMap<string, { rolledOverAt: number }> = new Map(),
-  local = false,
+  notClaude = false,
 ): Item[] {
   const items: Item[] = [];
   const replaced = replacedHandoffs(rows);
-  const folds = (r: MessageRow): boolean => groupable(r) || replaced.has(r.id) || (local && isWorkingNote(r));
+  const folds = (r: MessageRow): boolean => groupable(r) || replaced.has(r.id) || (notClaude && isWorkingNote(r));
   let i = 0;
   // A page read across a roll-over stack: where the rows change session, put up a divider where
   // the older session the reader meets going up ends.

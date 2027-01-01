@@ -1,0 +1,125 @@
+/* Settings → Pay as you go. Design-system tokens only. */
+
+.payg-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A control that needs the row's whole width: the text on its own line, the control under it. */
+.payg-pane .setting-row:has(.payg-wide) {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.payg-pane .setting-row:has(.payg-wide) > .setting-text,
+.payg-pane .setting-control:has(> .payg-wide) {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.payg-wide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.payg-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.payg-field .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.payg-tested {
+  font-size: 12px;
+}
+
+.payg-pane .setting-text:has(.ui-progress) {
+  flex: 1;
+}
+.payg-pane .setting-desc .ui-progress {
+  max-width: 320px;
+  margin-top: 6px;
+}
+
+.payg-amount {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+}
+.payg-amount .ui-input {
+  width: 84px;
+}
+
+.payg-pane .payg-path {
+  width: 280px;
+}
+
+.payg-models {
+  display: flex;
+  flex-direction: column;
+}
+.payg-found {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.payg-model {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 0;
+  font-size: 12px;
+}
+.payg-model + .payg-model {
+  border-top: 1px solid var(--line);
+}
+
+.payg-model-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.payg-model-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.payg-model-price {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.payg-recent {
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.payg-recent li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+}
+.payg-spend-what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.payg-spend-usd {
+  min-width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

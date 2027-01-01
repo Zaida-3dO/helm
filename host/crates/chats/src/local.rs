@@ -6,6 +6,13 @@
 //! [`columns`] and [`id`] turn it into the two columns and back. A model name can hold `/` and `:`
 //! (Ollama's do), so an id is split on its first two `/` only.
 //!
+//! A pay-as-you-go model is stored and launched the same way: its id is `openrouter/<maker>/<model>`,
+//! the `provider` column holds [`PAID_PROVIDER`] and `model` the service's own name for it. It runs
+//! somewhere else, though, so it never shares this PC's graphics card. What a stored provider means
+//! is asked here and nowhere else: [`on_card`] (and [`on_card_sql`]) is a text model on a local
+//! server, which needs the card; [`uses_card_sql`] adds the picture models to those; [`not_claude`] (and [`not_claude_sql`]) is anything that has no
+//! Claude sign-in, plan or window.
+//!
 //! The servers themselves, their settings, the memory check and the model loading live in the
 //! `helm-localmodels` crate, which implements [`LocalModels`] and installs it with
 //! [`crate::ChatRuntime::set_local_models`]. With nothing installed (tests, a build without the
@@ -29,16 +36,73 @@ const CLAUDE_DEFAULT: &str = "default";
 pub const PICTURE_PREFIX: &str = "image/";
 pub const PICTURE_PROVIDER: &str = "image";
 
-/// `local/<server>/<model>`: the server id and the model name, if `id` is one.
+/// The start of every pay-as-you-go model id, and the `provider` a chat on one stores. No local
+/// server may have this id.
+pub const PAID_PREFIX: &str = "openrouter/";
+pub const PAID_PROVIDER: &str = "openrouter";
+
+/// A model a chat's worker reaches through [`LocalModels`]: the server id and the model name of
+/// `local/<server>/<model>`, or [`PAID_PROVIDER`] and the service's model name of
+/// `openrouter/<maker>/<model>`. `None` for every other id.
 pub fn split(id: &str) -> Option<(&str, &str)> {
+    if let Some(model) = paid_split(id) {
+        return Some((PAID_PROVIDER, model));
+    }
     let rest = id.strip_prefix(PREFIX)?;
     let (server, model) = rest.split_once('/')?;
-    (!server.is_empty() && !model.is_empty()).then_some((server, model))
+    (!server.is_empty() && !model.is_empty() && server != PAID_PROVIDER).then_some((server, model))
 }
 
 /// The one-string id of a model on a server.
 pub fn id(server: &str, model: &str) -> String {
+    if server == PAID_PROVIDER {
+        return format!("{PAID_PREFIX}{model}");
+    }
     format!("{PREFIX}{server}/{model}")
+}
+
+/// The service's own name (`<maker>/<model>`) of a pay-as-you-go model id, if `id` is one.
+pub fn paid_split(id: &str) -> Option<&str> {
+    let model = id.strip_prefix(PAID_PREFIX)?;
+    let (maker, name) = model.split_once('/')?;
+    let plain = !model.chars().any(|c| c.is_whitespace() || c.is_control());
+    (!maker.is_empty() && !name.is_empty() && !name.contains('/') && plain).then_some(model)
+}
+
+/// Whether `id` names a pay-as-you-go model: each answer costs the person money.
+pub fn is_paid_model(id: &str) -> bool {
+    paid_split(id).is_some()
+}
+
+/// Whether a chat with this stored `provider` runs on a text model on this PC's graphics card.
+pub fn on_card(provider: &str) -> bool {
+    !matches!(provider, "" | PICTURE_PROVIDER | PAID_PROVIDER)
+}
+
+/// Whether a chat with this stored `provider` runs on something other than Claude.
+pub fn not_claude(provider: &str) -> bool {
+    !provider.is_empty()
+}
+
+/// [`on_card`] for the full id of a model.
+pub fn on_card_model(id: &str) -> bool {
+    split(id).is_some_and(|(server, _)| on_card(server))
+}
+
+/// [`on_card`] as SQL over a `provider` column.
+pub fn on_card_sql(column: &str) -> String {
+    format!("COALESCE({column}, '') NOT IN ('', '{PICTURE_PROVIDER}', '{PAID_PROVIDER}')")
+}
+
+/// Whether a chat with this stored `provider` keeps this PC's graphics card busy while it works, as
+/// SQL: a text model on a local server, or the picture models.
+pub fn uses_card_sql(column: &str) -> String {
+    format!("COALESCE({column}, '') NOT IN ('', '{PAID_PROVIDER}')")
+}
+
+/// [`not_claude`] as SQL over a `provider` column.
+pub fn not_claude_sql(column: &str) -> String {
+    format!("COALESCE({column}, '') <> ''")
 }
 
 /// Whether `id` names an image model (`image/<modelId>`): a chat whose model is one is a picture
@@ -63,7 +127,7 @@ pub fn picture_id(model: &str) -> String {
 
 /// The `(provider, model)` columns for a model id as the UI sends it. A Claude model id gives no
 /// provider; an `image/<id>` gives the picture provider and the image model id; something that
-/// starts like a local id but is not one is refused.
+/// starts like a local or pay-as-you-go id but is not one is refused.
 pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
     let Some(m) = model else {
         return Ok((None, None));
@@ -74,21 +138,25 @@ pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), 
             None => Err("That picture model id is not valid.".to_owned()),
         };
     }
-    if !m.starts_with(PREFIX) {
+    if !m.starts_with(PREFIX) && !m.starts_with(PAID_PREFIX) {
         return Ok((None, Some(m.to_owned())));
     }
     match split(m) {
         Some((server, name)) => Ok((Some(server.to_owned()), Some(name.to_owned()))),
+        None if m.starts_with(PAID_PREFIX) => {
+            Err("That pay-as-you-go model id is not valid.".to_owned())
+        }
         None => Err("That local model id is not valid.".to_owned()),
     }
 }
 
 /// SQL for a chat's one-string model id (`c` is the chat): the model for a Claude chat, the local
-/// id for a chat on a local server, the picture id for a picture chat.
+/// id for a chat on a local server, the picture id for a picture chat, the pay-as-you-go id for a
+/// chat on a paid model.
 macro_rules! model_id_sql {
     () => {
         "CASE WHEN c.provider IS NULL THEN c.model \
-         WHEN c.provider = 'image' THEN 'image/' || c.model \
+         WHEN c.provider IN ('image', 'openrouter') THEN c.provider || '/' || c.model \
          ELSE 'local/' || c.provider || '/' || c.model END"
     };
 }
@@ -139,6 +207,9 @@ pub struct LocalServer {
     /// `Some(false)` the worker refuses a Read of a picture file, which would hand the model an
     /// image it cannot take and fail every request after it.
     pub vision: Option<bool>,
+    /// A pay-as-you-go model, reached through Helm's own relay: the worker keeps Claude Code's
+    /// usual waits and retries little, where a model on this PC may take minutes to load.
+    pub paid: bool,
 }
 
 impl std::fmt::Debug for LocalServer {
@@ -150,6 +221,7 @@ impl std::fmt::Debug for LocalServer {
             .field("max_output_tokens", &self.max_output_tokens)
             .field("lean", &self.lean)
             .field("vision", &self.vision)
+            .field("paid", &self.paid)
             .finish()
     }
 }
@@ -473,10 +545,22 @@ pub trait LocalModels: Send + Sync {
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
         false
     }
+
+    /// The pay-as-you-go models the person keeps in the picker, each with whether it can be used
+    /// now. They are never in [`Self::catalogue`], so nothing that picks a model by itself finds
+    /// one. Quick: no service is asked.
+    fn paid_catalogue(&self) -> Vec<crate::types::PaidModelInfo> {
+        Vec::new()
+    }
+
+    /// Whether the person lets chats start work on a pay-as-you-go model without being asked.
+    fn chats_may_pay(&self) -> bool {
+        false
+    }
 }
 
-/// A chat's model as a sentence says it: a local model by its name in the app, any other by
-/// its id.
+/// A chat's model as a sentence says it: a local or pay-as-you-go model by its name in the app,
+/// any other by its id.
 pub fn words(local: Option<SharedLocal>, model: &str) -> String {
     match split(model) {
         Some((server, name)) => local.map_or_else(|| name.to_owned(), |l| l.label(server, name)),
@@ -592,7 +676,7 @@ pub fn re_pick(
     }
     // The chat now needs the graphics card for a local text model: a ComfyUI Helm started gives
     // it up (after the picture being made, if any). One the user started is never stopped.
-    if split(&model).is_some() {
+    if on_card_model(&model) {
         crate::pictures::evict(rt);
     }
     rt.sh.events.emit(
@@ -630,6 +714,15 @@ mod tests {
             ("local/s/", None),
             ("local/s", None),
             ("opus", None),
+            (
+                "openrouter/z-ai/glm-5:free",
+                Some((PAID_PROVIDER, "z-ai/glm-5:free")),
+            ),
+            ("openrouter/glm-5", None),
+            ("openrouter//glm-5", None),
+            ("openrouter/a/b/c", None),
+            ("openrouter/a/b c", None),
+            ("local/openrouter/m", None),
         ] {
             assert_eq!(split(id_str), want, "{id_str}");
             if let Some((s, m)) = want {
@@ -647,6 +740,44 @@ mod tests {
         );
         assert!(columns(Some("local/a")).is_err());
         assert!(columns(Some("local/")).is_err());
+        assert_eq!(
+            columns(Some("openrouter/z-ai/glm-5")),
+            Ok((Some("openrouter".into()), Some("z-ai/glm-5".into())))
+        );
+        assert!(columns(Some("openrouter/glm-5")).is_err());
+        assert!(
+            columns(Some("local/openrouter/m")).is_err(),
+            "no local server has the service's id"
+        );
+        // What a stored provider means: does it need this PC's graphics card, and is it Claude.
+        for (provider, card, other) in [
+            ("", false, false),
+            ("ollama", true, true),
+            ("image", false, true),
+            ("openrouter", false, true),
+        ] {
+            assert_eq!(
+                (on_card(provider), not_claude(provider)),
+                (card, other),
+                "{provider}"
+            );
+            let (in_sql, uses, other_sql): (bool, bool, bool) =
+                rusqlite::Connection::open_in_memory()
+                    .unwrap()
+                    .query_row(
+                        &format!(
+                            "SELECT {}, {}, {}",
+                            on_card_sql("?1"),
+                            uses_card_sql("?1"),
+                            not_claude_sql("?1")
+                        ),
+                        [provider],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .unwrap();
+            assert_eq!((in_sql, other_sql), (card, other), "{provider}");
+            assert_eq!(uses, card || provider == PICTURE_PROVIDER, "{provider}");
+        }
         // Picture ids: `image/<modelId>`, one slash, and the model part is the settings' own id.
         assert_eq!(
             columns(Some("image/ming")),

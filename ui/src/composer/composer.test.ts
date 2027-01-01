@@ -224,24 +224,25 @@ test('wait reason: the running tool of this turn, else the next step', () => {
   const waiting = [submission({ id: 'w1', mode: 'steer', state: 'accepted' })];
   const caps = { withdraw: true, deliverNow: true, stopTool: false, compact: false };
   for (const [reader, want] of [
-    [{ local: true, name: 'Qwen 3.5' }, 'Qwen 3.5 reads it at its next step'],
-    [{ local: true, name: null }, 'The model reads it at its next step'],
-    [{ local: false, name: 'Opus 5.5' }, 'Claude reads it at its next step'],
+    [{ notClaude: true, name: 'Qwen 3.5' }, 'Qwen 3.5 reads it at its next step'],
+    [{ notClaude: true, name: null }, 'The model reads it at its next step'],
+    [{ notClaude: false, name: 'Opus 5.5' }, 'Claude reads it at its next step'],
   ] as const) {
     assert.equal(waitReason([user], reader), want);
     assert.equal(inFlightView(waiting, { capabilities: caps, reader })[0]!.reason, want);
   }
-  assert.equal(waitReason([user, running('Bash')], { local: true, name: 'Qwen 3.5' }), 'Waiting for Bash to finish', 'a running tool is named the same on any chat');
+  assert.equal(waitReason([user, running('Bash')], { notClaude: true, name: 'Qwen 3.5' }), 'Waiting for Bash to finish', 'a running tool is named the same on any chat');
 });
 
 test('the fast-mode bolt: Claude chats only, own pick over default, no guessing', () => {
-  // A local-model chat hides the control entirely; Claude and an unset model show it.
+  // A chat on any other model hides the control entirely; Claude and an unset model show it.
   for (const [model, want] of [
     ['claude-opus-5-5', true],
     [null, true],
     [undefined, true],
     ['local/ollama/llama3', false],
     ['local/strata/x', false],
+    ['openrouter/z-ai/glm-5.2', false],
   ] as const) assert.equal(fastModeVisible(model), want, String(model));
   // The chat's own pick wins; with none the PC's default shows; a default not read yet holds the bolt back.
   assert.equal(fastModeShown(true, false), true);

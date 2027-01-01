@@ -366,8 +366,8 @@ pub fn correction(chose: &str, question: &str, wanted: &str, why: Option<&str>) 
 impl QuestionGate for GateService {
     fn offer(&self, chat_id: &str, i: &Interaction) -> GateOffer {
         let now = helm_core::now_ms();
-        // What the card is, who the chat belongs to, and whether the chat runs on a local
-        // model (its words never go to Claude).
+        // What the card is, who the chat belongs to, and whether the chat runs on a model that
+        // is not Claude (its words never go there).
         let (profile, settings, chat_title, local_chat) = self
             .db
             .snapshot(|tx| {
@@ -375,7 +375,10 @@ impl QuestionGate for GateService {
                 let settings = store::load_settings(tx, &profile)?;
                 let (title, local) = tx
                     .query_row(
-                        "SELECT title, provider IS NOT NULL FROM chats WHERE id = ?1",
+                        &format!(
+                            "SELECT title, {} FROM chats WHERE id = ?1",
+                            helm_chats::local::not_claude_sql("provider")
+                        ),
                         [chat_id],
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
                     )

@@ -751,6 +751,7 @@ mod tests {
             helm_gatekeeper::settings_key::settings_extension(),
             helm_schedules::settings_key::settings_extension(),
             helm_imagegen::settings_extension(),
+            helm_paid::settings_extension(None),
             helm_chats::end_check::settings_extension(),
             helm_services::settings_extension(dir.clone()),
             helm_logins::settings_extension(),

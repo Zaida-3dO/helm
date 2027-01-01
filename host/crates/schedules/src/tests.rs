@@ -2635,6 +2635,10 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
         ),
         (Destination::NewChat, vec![model("local/box", None)]),
         (Destination::NewChat, vec![model("image/sketch", None)]),
+        (
+            Destination::NewChat,
+            vec![model("openrouter/z-ai/glm-5", None)],
+        ),
         (Destination::NewChat, vec![model("opus", Some("a lot"))]),
         (
             Destination::NewChat,

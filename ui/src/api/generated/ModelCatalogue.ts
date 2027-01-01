@@ -5,6 +5,7 @@ import type { ImageModelInfo } from "./ImageModelInfo";
 import type { LocalModelInfo } from "./LocalModelInfo";
 import type { ModelInfo } from "./ModelInfo";
 import type { OffServer } from "./OffServer";
+import type { PaidModelInfo } from "./PaidModelInfo";
 
 export type ModelCatalogue = { harness: Harness, models: Array<ModelInfo>, efforts: Array<string>, defaultEffort: string, source: CatalogueSource, 
 /**
@@ -24,8 +25,13 @@ offServers: Array<OffServer>,
  */
 images: Array<ImageModelInfo>, 
 /**
+ * The pay-as-you-go models from Settings > Pay as you go, listed in a group of their own.
+ */
+paid: Array<PaidModelInfo>, 
+/**
  * The model new chats open on for the person asking (a Claude alias or a local model's id);
- * `null` is Claude Code's own default. The picker fills that row's star. Never a picture model.
+ * `null` is Claude Code's own default. The picker fills that row's star. Never a picture model
+ * or a pay-as-you-go one.
  */
 defaultModel: string | null, 
 /**

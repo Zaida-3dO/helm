@@ -98,6 +98,14 @@ const OPS_STAY: &[(&str, &str)] = &[
         "another PC's rows in the inbox have no actions",
     ),
     ("workmode_get", "read by this PC's settings page"),
+    (
+        "paid_run_get",
+        "the card names the PC that made the clips and has their files",
+    ),
+    (
+        "paid_run_stop",
+        "the card names the PC that made the clips and has their files",
+    ),
 ];
 
 /// Events the window listens for that a PC watching the chat is not sent.
@@ -135,6 +143,7 @@ const EVENTS_STAY: &[(&str, &str)] = &[
     ),
     ("memindex", "this PC's memory index"),
     ("pages_changed", "pinned pages are read per PC"),
+    ("paid", "this PC's keys and spending"),
     (
         "panel_open",
         "the transcript's own row opens the file or page on the watching PC",
@@ -297,6 +306,11 @@ const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
         "cards and files in that session's transcript",
     ),
     (
+        "paid_runs",
+        "its note and its tool find the newest session of the chat",
+    ),
+    ("paid_spend", "what that session cost or weighed"),
+    (
         "panel_context_sent",
         "the successor has been sent nothing yet",
     ),
@@ -417,6 +431,11 @@ const TABLES_NOT_MOVED: &[(&str, &str)] = &[
     ("mirror_attachments", "this PC's copy of another PC's chat"),
     ("mirror_chats", "this PC's copy of another PC's chat"),
     ("mirror_rows", "this PC's copy of another PC's chat"),
+    (
+        "paid_runs",
+        "the clips, their files and the key are this PC's",
+    ),
+    ("paid_spend", "what was spent with this PC's keys"),
     ("panel_context_sent", "the chat is sent the panel again"),
     ("panel_tab_sets", "open panel tabs are about this PC"),
     ("pending_edits", "a chat with an edit open does not move"),

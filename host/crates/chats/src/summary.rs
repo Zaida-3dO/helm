@@ -235,8 +235,11 @@ pub(crate) fn request(rt: &ChatRuntime, chat_id: &str) -> Result<ChatSummary, Ap
             // The local servers answer one request at a time: while a chat is answering on
             // one, the hover call waits for the next hover rather than cutting in.
             let local_busy = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM chats
-                 WHERE provider IS NOT NULL AND status IN ('starting', 'running', 'stopping'))",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM chats
+                     WHERE {} AND status IN ('starting', 'running', 'stopping'))",
+                    crate::local::uses_card_sql("provider")
+                ),
                 [],
                 |r| r.get::<_, bool>(0),
             )?;

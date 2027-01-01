@@ -64,6 +64,7 @@ fn catalogue(models: Vec<ModelInfo>, source: CatalogueSource) -> ModelCatalogue 
         local: Vec::new(),
         off_servers: Vec::new(),
         images: Vec::new(),
+        paid: Vec::new(),
         default_model: None,
         last_efforts: Default::default(),
     }

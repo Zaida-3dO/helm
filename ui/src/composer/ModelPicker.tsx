@@ -4,15 +4,15 @@
 // once. Ctrl+Shift+M (or whatever it is rebound to) opens it. A change applies from the next turn
 // (the host acknowledges within 10 s); a failed save shows an error beside the trigger.
 //
-// The list reads at a glance: sections (Claude, Local, Pictures) that fold, and only the one
-// holding the current model is open when the picker opens. Each row is the model's friendly name
+// The list reads at a glance: sections (Claude, Local, Pay as you go, Pictures) that fold, and only
+// the one holding the current model is open when the picker opens. Each row is the model's friendly name
 // (a Claude model's with its version, a local one's alias or default short name), a line saying
 // what it is best for, a small status tag where there is one (loaded, starts when you use it,
-// ComfyUI running) and a star: filled on the model new chats open on, shown on hover on the others,
-// and a click makes that model the default with the effort last picked for it. Picture models have
-// no star: they can never be the default. The current model's row opens to show its effort stops,
-// only for a model that takes one (not an older Haiku, not an image model); a local model's stops set how
-// much it thinks. Picking another model starts it at the effort last picked for it. The key list
+// ComfyUI running, a pay-as-you-go model's price) and a star: filled on the model new chats open on,
+// shown on hover on the others, and a click makes that model the default with the effort last picked
+// for it. Picture models and pay-as-you-go models have no star: they can never be the default. The
+// current model's row opens to show its effort stops, only for a model that takes one (not an older
+// Haiku, not an image model); the stops of a model that is not Claude set how much it thinks. Picking another model starts it at the effort last picked for it. The key list
 // sits behind "Keys" beside the esc hint. Settings → Runtime uses the same picker for the new-chat
 // default, without the image models, without stars (the ticked model is the default there) and
 // with "Claude Code's default" while that is still the choice, so nothing else chooses model and
@@ -34,6 +34,9 @@
 // An image model makes the chat a picture chat: each message is the picture's prompt, and the chat
 // has no effort or tools. Only a chat that has not started on a text model can become one (its
 // image rows are greyed with the reason); a picture chat can move to a text model.
+//
+// A pay-as-you-go model costs money each time it is used. Its row shows the price per million
+// tokens; until its key is saved the rows are greyed and open the Settings page where it is typed.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatOps } from '../api/ops.ts';
@@ -41,7 +44,8 @@ import type { ChatRecord, ModelCatalogue } from '../api/types.ts';
 import { DEFAULT_MODEL, type RuntimeSettings } from '../settings/runtime/model.ts';
 import { useShell } from '../shell/context.ts';
 import { remoteChatOps } from '../api/devices.ts';
-import { primeImageLabels, useModelDisplayName } from '../state/modelNames.ts';
+import { primeCatalogueLabels, useModelDisplayName } from '../state/modelNames.ts';
+import { isPaidModelId } from '../state/localModel.ts';
 import { rollOverChat } from '../sidebar/actions.ts';
 import { ConfirmDialog, Tooltip, type ConfirmSpec } from '../ui/index.ts';
 import { useGpuActions, useLockView } from '../gpu/GpuControl.tsx';
@@ -65,6 +69,8 @@ import {
   modelRows,
   nextChoice,
   openGroupsFor,
+  PAID_GROUP,
+  PAID_KEY_HINT,
   resolveModel,
   rowSearchText,
   starFor,
@@ -236,7 +242,7 @@ function ModelEffortPicker({
   const read = useCallback((): Promise<ModelCatalogue> => {
     if (deviceUid) return remoteChatOps(shell.api).catalogue(deviceUid);
     return ops.catalogue(false, source.profileId).then((c) => {
-      primeImageLabels(c.images);
+      primeCatalogueLabels(c);
       return c;
     });
   }, [deviceUid, shell.api, ops, source.profileId]);
@@ -265,8 +271,8 @@ function ModelEffortPicker({
   const effort = source.effort ?? catalogue?.defaultEffort ?? 'xhigh';
   const started = chat?.started ?? false;
   const rows = useMemo(() => {
-    // Only a chat's own picker lists the image models: the new-chat default stays a text model.
-    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null, { pictures: !settingsRow, started, unloaded });
+    // Only a chat's own picker lists the image and pay-as-you-go models: the new-chat default is neither.
+    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null, { ownChat: !settingsRow, started, unloaded });
     return source.allowDefaultModel && model === DEFAULT_MODEL ? withDefaultRow(listed, DEFAULT_MODEL) : listed;
   }, [catalogue, model, source.allowDefaultModel, settingsRow, started, unloaded]);
   // The model new chats open on, as a row: a default still on Claude Code's own reads as the model
@@ -274,15 +280,15 @@ function ModelEffortPicker({
   const savedDefault = starred !== undefined ? starred : source.defaultModel !== undefined ? source.defaultModel : (catalogue?.defaultModel ?? null);
   const starModel = settingsRow ? savedDefault : resolveModel(catalogue, savedDefault ?? DEFAULT_MODEL);
   const current = rows.find((r) => r.id === model);
-  const local = isLocalModel(model);
   const picture = isPictureModel(model);
+  const runsOn = picture ? 'Picture chat' : isLocalModel(model) ? 'Local model' : isPaidModelId(model) ? PAID_GROUP : 'Claude Code';
   const kind = effortKind(model);
   const stopLabel = kind === 'thinking' ? thinkingLabel : effortLabel;
   // While the app is still checking its runtimes the chip says so, muted, instead of a model name.
   // The trigger wears the model's own name (the alias when it has one). Before the catalogue has
   // been read, the shared label store answers, so a local model never shows its raw id.
   const labelName = useModelDisplayName(shell.api, shell.bus, source.model, deviceUid ?? null);
-  const parts = loading ? null : triggerParts(current?.name ?? labelName ?? (model && model !== DEFAULT_MODEL ? model : 'Claude'), effort, local, picture || !kind);
+  const parts = loading ? null : triggerParts(current?.name ?? labelName ?? (model && model !== DEFAULT_MODEL ? model : 'Claude'), effort, kind === 'thinking', picture || !kind);
   const label = parts ? (parts.rest ? `${parts.name} · ${parts.rest}` : parts.name) : 'Loading…';
 
   const failed = useCallback((e: unknown) => setError(String((e as Error).message ?? e)), []);
@@ -381,14 +387,18 @@ function ModelEffortPicker({
     });
   };
 
+  const openPane = (pane: string) => {
+    close(false);
+    requestPane(pane);
+    shell.openDialog(SETTINGS_DIALOG);
+  };
+
   const commit = (id: string | undefined, chosenEffort = effortDraft) => {
     const row = rows.find((r) => r.id === id);
     if (row?.opensSettings) {
-      // A local server or image generation that is switched off: take the person to where it is
-      // turned on, change nothing.
-      close(false);
-      requestPane(row.opensSettings);
-      shell.openDialog(SETTINGS_DIALOG);
+      // A local server or image generation that is switched off, or a model whose key is missing:
+      // take the person to where that is put right, change nothing.
+      openPane(row.opensSettings);
       return;
     }
     const target = row && !row.disabled ? row : current;
@@ -545,7 +555,7 @@ function ModelEffortPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Model and effort: ${label}`}
-        title={`${label} · ${picture ? 'Picture chat' : local ? 'Local model' : 'Claude Code'}${shortcut && openChord ? ` · ${openChord}` : ''}`}
+        title={`${label} · ${runsOn}${shortcut && openChord ? ` · ${openChord}` : ''}`}
         data-testid={settingsRow ? 'runtime-model' : 'model-picker'}
         onClick={() => (open ? close() : openPicker())}
         onKeyDown={(e) => {
@@ -607,9 +617,21 @@ function ModelEffortPicker({
           openGroups={openGroups}
           onToggleGroup={toggleGroup}
           groupTestId="model-group-toggle"
-          groupNote={(g) => (g === 'Local' && !deviceUid && note && !checking ? <span data-testid="local-note">{note}</span> : null)}
+          groupNote={(g) =>
+            g === 'Local' && !deviceUid && note && !checking ? (
+              <span data-testid="local-note">{note}</span>
+            ) : g === PAID_GROUP && rows.some((r) => r.paid && r.opensSettings) ? (
+              <button type="button" className="text-link" data-testid="paid-note" onMouseDown={(e) => e.preventDefault()} onClick={() => openPane('payg')}>
+                {PAID_KEY_HINT}
+              </button>
+            ) : null
+          }
           groupExtra={(g) =>
-            g === 'Local' && !deviceUid ? (
+            g === PAID_GROUP && openGroups.has(g) ? (
+              <span className="model-picker-group-end">
+                <span className="model-picker-checking">per million tokens</span>
+              </span>
+            ) : g === 'Local' && !deviceUid ? (
               <span className="model-picker-group-end">
                 {/* A check comes and goes in a moment: beside the heading it moves no rows. */}
                 {checking && openGroups.has(g) && (

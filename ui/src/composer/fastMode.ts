@@ -2,14 +2,14 @@
 // models that support it, at a higher token price. A chat can hold its own pick (the record's
 // `fastMode`); without one it follows the new-chat default of the PC that runs it. The value
 // reaches the chat's agent when its worker next starts, so a working chat keeps what it started
-// with. A chat on a local model has no fast mode at all: the control is not shown there.
+// with. A chat on a local or pay-as-you-go model has no fast mode at all: the control is not shown there.
 
-import { isLocalModel } from './modelEffort.ts';
+import { isNotClaudeId } from '../state/localModel.ts';
 
-/** The bolt belongs to Claude chats only: a local model ignores fast mode, so a local chat
- *  hides the control entirely rather than showing a switch that does nothing. */
+/** The bolt belongs to Claude chats only: any other model ignores fast mode, so its chat hides
+ *  the control entirely rather than showing a switch that does nothing. */
 export function fastModeVisible(model: string | null | undefined): boolean {
-  return !isLocalModel(model);
+  return !isNotClaudeId(model);
 }
 
 /** What the bolt shows pressed: the chat's own pick when it has one, else the PC's default.

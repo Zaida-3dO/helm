@@ -8,6 +8,21 @@ impl Actor {
         self.chat().is_some_and(|c| local_of(&c).is_some())
     }
 
+    /// [`Self::is_local_chat`], for a model that runs on this PC's graphics card: not a
+    /// pay-as-you-go one.
+    pub(super) fn is_card_chat(&self) -> bool {
+        self.chat()
+            .and_then(|c| local_of(&c))
+            .is_some_and(|(server, _)| crate::local::on_card(&server))
+    }
+
+    /// Whether the running worker was launched on a model on this PC's graphics card.
+    pub(super) fn launched_on_card(&self) -> bool {
+        self.launched_local
+            .as_ref()
+            .is_some_and(|(server, _)| crate::local::on_card(server))
+    }
+
     /// Whether this chat's local model cannot look at pictures, from what its server last said.
     /// A Claude chat, a picture chat, or a local model nobody has said anything about counts as
     /// able, so its pictures go as they always did.
@@ -163,7 +178,7 @@ impl Actor {
             .submission(sid)
             .map(|s| s.origin)
             .unwrap_or(SubmissionOrigin::Typed);
-        let class = if self.chat().is_some_and(|c| local_of(&c).is_some()) {
+        let class = if self.is_card_chat() {
             crate::queue::class_for_local(origin.as_str())
         } else {
             crate::queue::class_for_origin(origin.as_str())
@@ -295,6 +310,8 @@ impl Actor {
         };
         let manual = queue::is_manual(&self.sh.db, &self.chat_id);
         let (working, waiters, cap) = match &local {
+            // A pay-as-you-go service answers as many at once as it is asked.
+            Some((server, _)) if !crate::local::on_card(server) => (0, Vec::new(), usize::MAX),
             Some((server, _)) => {
                 // The server's own cap (its settings) beats the default preference.
                 let cap = queue::server_cap(&self.sh.db, server).unwrap_or_else(|| {
@@ -320,8 +337,8 @@ impl Actor {
             }
             None => (0, self.plan_line(), usize::MAX),
         };
-        // The plan's rules answer only for chats that run on Claude; local chats cost the plan
-        // nothing. A Start anyway lets exactly its own chat's one start through while they say
+        // The plan's rules answer only for chats that run on Claude; every other chat costs the
+        // plan nothing. A Start anyway lets exactly its own chat's one start through while they say
         // wait (the Go path spends it); it never reaches an interactive start, which is answered
         // in words instead of queueing.
         let wait =
@@ -468,7 +485,7 @@ impl Actor {
                 // A Start anyway has done its one job, whatever else decided this start.
                 self.start_anyway = false;
                 self.live.lock().unwrap().hold_class = None;
-                self.place = local.is_some().then(|| {
+                self.place = self.is_card_chat().then(|| {
                     let (_, seq) = self.my_place(sid);
                     crate::queue::Place::opened(self.place, seq, self.made.elapsed())
                 });
@@ -519,9 +536,10 @@ impl Actor {
     /// turn the message opens rides on this preparation instead of waiting for it. Nothing else
     /// happens: no turn opens, no worker starts, no status changes. A warm-up runs at most once
     /// between turns and never more often than [`WARM_MIN_GAP`] apart; a failed one stays quiet
-    /// — the send path reports in its own words when the message goes.
+    /// — the send path reports in its own words when the message goes. A pay-as-you-go model has
+    /// nothing to load.
     pub(super) fn warm_now(&mut self) {
-        if !self.is_local_chat() || self.prepare.is_some() || self.warmed || self.status().is_busy()
+        if !self.is_card_chat() || self.prepare.is_some() || self.warmed || self.status().is_busy()
         {
             return;
         }
@@ -612,11 +630,7 @@ impl Actor {
                 Some(result)
             })
             .await
-            .unwrap_or_else(|e| {
-                Some(Err(format!(
-                    "Helm could not get the local model ready: {e}"
-                )))
-            });
+            .unwrap_or_else(|e| Some(Err(format!("Helm could not get the model ready: {e}"))));
             if let (Some(tx), Some(result)) = (weak.upgrade(), result) {
                 let _ = tx.send(Cmd::LocalPrepared { token, result }).await;
             }

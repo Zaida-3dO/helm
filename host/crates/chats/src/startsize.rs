@@ -221,9 +221,9 @@ fn record(
     mut parts: Parts,
     now: i64,
 ) -> rusqlite::Result<Option<String>> {
-    let row: Option<(bool, i64)> = tx
+    let row: Option<(String, i64)> = tx
         .query_row(
-            "SELECT c.provider IS NOT NULL, LENGTH(m.text)
+            "SELECT COALESCE(c.provider, ''), LENGTH(m.text)
              FROM chats c JOIN messages m ON m.chat_id = c.id AND m.role = 'user' AND m.active = 1
              WHERE c.id = ?1 AND c.side_source_id IS NULL
                AND NOT EXISTS (SELECT 1 FROM chat_forks f WHERE f.chat_id = c.id)
@@ -234,11 +234,11 @@ fn record(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((local, message)) = row else {
+    let Some((provider, message)) = row else {
         return Ok(None);
     };
     parts.message = usize::try_from(message).unwrap_or(0);
-    let kind = kind_of(model, local);
+    let kind = kind_of(model, &provider);
     tx.execute(
         "DELETE FROM chat_start_sizes WHERE at < ?1",
         [now - KEEP_DAYS * DAY_MS],
@@ -253,8 +253,11 @@ fn record(
 }
 
 /// The kind of model a start is compared within: `Opus` for `claude-opus-5-5`.
-fn kind_of(model: &str, local: bool) -> String {
-    if local {
+fn kind_of(model: &str, provider: &str) -> String {
+    if provider == crate::local::PAID_PROVIDER {
+        return "Pay as you go".into();
+    }
+    if crate::local::not_claude(provider) {
         return "Local".into();
     }
     let family = model
@@ -477,13 +480,14 @@ mod tests {
 
     #[test]
     fn kinds_come_from_the_model_that_answered() {
-        for (model, local, want) in [
-            ("claude-opus-5-5", false, "Opus"),
-            ("claude-3-7-sonnet-20250219", false, "Sonnet"),
-            ("", false, "Claude"),
-            ("qwen3:8b", true, "Local"),
+        for (model, provider, want) in [
+            ("claude-opus-5-5", "", "Opus"),
+            ("claude-3-7-sonnet-20250219", "", "Sonnet"),
+            ("", "", "Claude"),
+            ("qwen3:8b", "ollama", "Local"),
+            ("z-ai/glm-5", "openrouter", "Pay as you go"),
         ] {
-            assert_eq!(kind_of(model, local), want, "{model}");
+            assert_eq!(kind_of(model, provider), want, "{model}");
         }
     }
 

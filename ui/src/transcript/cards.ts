@@ -1,6 +1,6 @@
 // The cards an agent puts in the chat by calling a host tool: a gallery of pictures
-// (app_show_images, or app_library's show action for the household library's pictures) and an
-// option board (app_offer_options). The tool's result is JSON text that
+// (app_show_images, or app_library's show action for the household library's pictures), an option
+// board (app_offer_options) and a paid run of clips and pictures (app_make_media). The tool's result is JSON text that
 // carries the id of what the host stored; the card reads everything else from the host by that id.
 // Nothing here guesses from a reply's prose: a card exists only because a tool was called.
 //
@@ -13,11 +13,12 @@
 
 import type { MessageRow } from '../api/types.ts';
 import type { OptionBoard, ShownGallery } from '../api/ops.ts';
+import type { PaidRun, PaidRunItem } from '../api/paid.ts';
 import type { AskedQuestion, PictureRound } from '../api/generated/index.ts';
 import { helmFileHref, parseHelmLink, type LinkTarget } from '../markdown/links.ts';
 import { toolArgs, toolIdentity } from './toolKinds.ts';
 
-export type CardKind = 'gallery' | 'board';
+export type CardKind = 'gallery' | 'board' | 'media';
 
 function resultObject(row: MessageRow): Record<string, unknown> | null {
   const text = row.text.trim();
@@ -41,22 +42,23 @@ function hostTool(row: MessageRow): string | null {
 const GALLERY_TOOLS: ReadonlySet<string> = new Set(['app_show_images', 'app_library', 'app_show_library_items']);
 
 /**
- * The gallery a finished gallery tool call made: its id and how many pictures it holds. A long
- * call moves to the background, and its answer then arrives in a later app_background_result row
- * as `{state: "done", tool, result}`: the gallery is read from that inner result, and only for a
- * gallery tool.
+ * What a finished call of one of `tools` answered. A long call moves to the background, and its
+ * answer then arrives in a later app_background_result row as `{state: "done", tool, result}`: it is
+ * read from that inner result, and only for one of the same tools.
  */
-export function galleryRef(row: MessageRow): { galleryId: string; count: number } | null {
+function answerOf(row: MessageRow, tools: ReadonlySet<string>): Record<string, unknown> | null {
   const tool = hostTool(row);
   if (!tool || row.status !== 'complete' || row.details?.isError) return null;
-  let r = resultObject(row);
-  if (tool === 'app_background_result') {
-    const inner = r?.result;
-    const done = r?.state === 'done' && typeof r.tool === 'string' && GALLERY_TOOLS.has(r.tool);
-    r = done && inner && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Record<string, unknown>) : null;
-  } else if (!GALLERY_TOOLS.has(tool)) {
-    return null;
-  }
+  const r = resultObject(row);
+  if (tool !== 'app_background_result') return tools.has(tool) ? r : null;
+  const inner = r?.result;
+  const done = r?.state === 'done' && typeof r.tool === 'string' && tools.has(r.tool);
+  return done && inner && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Record<string, unknown>) : null;
+}
+
+/** The gallery a finished gallery tool call made: its id and how many pictures it holds. */
+export function galleryRef(row: MessageRow): { galleryId: string; count: number } | null {
+  const r = answerOf(row, GALLERY_TOOLS);
   if (!r || typeof r.galleryId !== 'string' || !r.galleryId) return null;
   return { galleryId: r.galleryId, count: typeof r.count === 'number' && r.count > 0 ? r.count : 0 };
 }
@@ -124,6 +126,55 @@ export function boardRef(row: MessageRow): { boardId: string } | null {
   return r && typeof r.boardId === 'string' && r.boardId ? { boardId: r.boardId } : null;
 }
 
+const MEDIA_TOOLS: ReadonlySet<string> = new Set(['app_make_media']);
+
+/**
+ * The run of clips and pictures a finished app_make_media call asked for. Only the call that asks
+ * makes a card: one that looks at a run or stops it names the same run, which has its card already.
+ */
+export function mediaRef(row: MessageRow): { runId: string } | null {
+  const r = answerOf(row, MEDIA_TOOLS);
+  const action = toolArgs(row).action;
+  if (!r || typeof r.runId !== 'string' || !r.runId || (action !== undefined && action !== 'make') || r.items !== undefined) return null;
+  return { runId: r.runId };
+}
+
+/** What one item of a run is made with: "Kling 4 · 5 s · 1080p". */
+export function mediaFacts(i: Pick<PaidRunItem, 'modelName' | 'seconds' | 'resolution'>): string {
+  return [i.modelName, i.seconds ? `${i.seconds} s` : '', i.resolution].filter(Boolean).join(' · ');
+}
+
+/** What an item that is not ready is doing, in a word or two; `elapsed` is how long it has been at it. */
+export function mediaStep(state: PaidRunItem['state'], elapsed: string | null): string {
+  if (state === 'uploading') return 'Sending the start picture';
+  if (state === 'submitting' || state === 'queued') return 'In the queue';
+  if (state === 'making') return elapsed ? `Making · ${elapsed}` : 'Making';
+  return state === 'stopped' ? 'Stopped' : 'Not started yet';
+}
+
+/**
+ * The line under a run's title and what stands at its right. While the run waits or is being made
+ * that is the price asked for; once it is over, what the finished items cost, since one that failed
+ * costs nothing. A stopped run gives no sum: what had begun may still be charged.
+ */
+export function mediaSummary(run: Pick<PaidRun, 'state' | 'priceUsd' | 'items'>): { line: string; price: number | null } {
+  const ready = run.items.filter((i) => i.state === 'ready');
+  const n = run.items.length;
+  const made = `${ready.length} of ${n} made`;
+  switch (run.state) {
+    case 'waiting':
+      return { line: 'Waits for your yes', price: run.priceUsd };
+    case 'declined':
+      return { line: 'Not approved, so nothing was made or charged', price: null };
+    case 'making':
+      return { line: n === 1 ? '' : `${ready.length} of ${n} ready`, price: run.priceUsd };
+    case 'stopped':
+      return { line: n === 1 ? 'Stopped' : `Stopped · ${made}`, price: null };
+    default:
+      return { line: ready.length === n || n === 1 ? '' : made, price: ready.length > 0 ? ready.reduce((sum, i) => sum + i.priceUsd, 0) : null };
+  }
+}
+
 /**
  * The work-in-progress line an agent declared by calling app_progress: one short line on what it
  * is doing right now, taken from the call's `text` argument (its answer is just "ok"). A failed
@@ -140,6 +191,7 @@ export function progressText(row: MessageRow): string {
 export function cardKind(row: MessageRow): CardKind | null {
   if (galleryRef(row)) return 'gallery';
   if (boardRef(row)) return 'board';
+  if (mediaRef(row)) return 'media';
   return null;
 }
 

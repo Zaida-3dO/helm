@@ -22,3 +22,16 @@ saved sign-in token or an Anthropic key, and the key is never logged.
 
 The claude child holds that key as `ANTHROPIC_AUTH_TOKEN`, so its hooks, its Bash commands and (with tools set to Full) its own
 native MCP servers inherit it; Helm's own MCP client never passes it on. It is only ever the key to a server on this machine.
+
+## A pay-as-you-go model
+
+A chat on a pay-as-you-go text model talks to a small relay inside Helm (`host/crates/paid/src/relay.rs`), never to the service
+itself. The worker is launched as for a local server: the relay's loopback address as the base URL and a token of the relay's
+own as the key, in `HELM_LOCAL_MODEL_KEY`. The chat gets no Anthropic credential of any kind.
+
+- **The service's key** (OpenRouter's; fal.ai's for clips and pictures) is typed in Settings, sealed in the credential store and
+  read only in the host, to build a request's header. No worker, claude child, tool answer, event or log line ever holds it.
+- **The relay's token** is good for one chat on one model. It stops working when the chat is launched again, moved to another
+  model, archived or deleted, and all of them end with Helm. It is not written anywhere.
+- **What inherits it:** the claude child and everything it starts, its Bash commands included. They could ask the relay for
+  answers of their own, on that model only and within the user's monthly limit, which the relay checks before it sends anything.

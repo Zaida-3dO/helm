@@ -1202,8 +1202,11 @@ impl Renderer {
         self.db
             .snapshot(|tx| {
                 tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM chats
-                     WHERE provider IS NOT NULL AND status IN ('starting', 'running', 'stopping'))",
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM chats
+                         WHERE {} AND status IN ('starting', 'running', 'stopping'))",
+                        helm_chats::local::uses_card_sql("provider")
+                    ),
                     [],
                     |r| r.get::<_, bool>(0),
                 )

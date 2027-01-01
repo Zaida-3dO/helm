@@ -49,6 +49,7 @@ helm-health = { path = "../crates/health" }
 helm-github = { path = "../crates/github" }
 helm-webtools = { path = "../crates/webtools" }
 helm-imagegen = { path = "../crates/imagegen" }
+helm-paid = { path = "../crates/paid" }
 helm-saved = { path = "../crates/saved" }
 helm-skills = { path = "../crates/skills" }
 helm-claudechats = { path = "../crates/claudechats" }

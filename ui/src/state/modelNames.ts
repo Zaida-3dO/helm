@@ -11,14 +11,14 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import type { LocalModelsState } from '../settings/localmodels/model.ts';
-import { isLocalModelId, isPictureModelId, prettyLocalModelId } from './localModel.ts';
+import { isLocalModelId, isPaidModelId, isPictureModelId, prettyLocalModelId, prettyModelName } from './localModel.ts';
 
 type Labels = Map<string, string>;
 
 const caches = new Map<string, Labels>();
-/** Image models' names by id (`image/<modelId>`), from this PC's catalogue: a picture chat's
- * waiting line names the image model with them. */
-const imageNames: Labels = new Map();
+/** The names of the image models and the pay-as-you-go models by id, from the catalogue: a chat's
+ * lines name its model with them. */
+const catalogueNames: Labels = new Map();
 const loading = new Map<string, Promise<void>>();
 let version = 0;
 const listeners = new Set<() => void>();
@@ -53,12 +53,18 @@ export function primeLocalLabels(s: LocalModelsState): void {
   bump();
 }
 
-/** Take in the image models this PC's catalogue lists, by name. */
-export function primeImageLabels(images: readonly { id: string; name: string }[] | undefined): void {
+/** What a catalogue says about the models whose names come from nowhere else. */
+interface NamedModels {
+  images?: readonly { id: string; name: string }[];
+  paid?: readonly { id: string; name: string }[];
+}
+
+/** Take in the image and pay-as-you-go models a catalogue lists, by name. */
+export function primeCatalogueLabels(c: NamedModels | null | undefined): void {
   let changed = false;
-  for (const m of images ?? []) {
-    if (m.name && imageNames.get(m.id) !== m.name) {
-      imageNames.set(m.id, m.name);
+  for (const m of [...(c?.images ?? []), ...(c?.paid ?? [])]) {
+    if (m.name && catalogueNames.get(m.id) !== m.name) {
+      catalogueNames.set(m.id, m.name);
       changed = true;
     }
   }
@@ -80,16 +86,17 @@ export function ensureLabels(api: Api, deviceUid?: string): Promise<void> {
   if (now) return now;
   const p = (
     deviceUid
-      ? api<{ local?: { id: string; name: string }[] }>('model_catalogue', { harness: 'claude', deviceUid }).then((c) => {
+      ? api<NamedModels & { local?: { id: string; name: string }[] }>('model_catalogue', { harness: 'claude', deviceUid }).then((c) => {
+          primeCatalogueLabels({ paid: c.paid });
           const m: Labels = new Map();
           for (const r of c.local ?? []) if (r.name) m.set(r.id, r.name);
           caches.set(key, m);
         })
       : api<LocalModelsState>('local_models_state', {}).then((s) => {
           primeLocalLabels(s);
-          // The image models' names come with the catalogue; a failed read only leaves them out.
-          void api<{ images?: { id: string; name: string }[] }>('model_catalogue', { harness: 'claude' })
-            .then((c) => primeImageLabels(c?.images))
+          // These models' names come with the catalogue; a failed read only leaves them out.
+          void api<NamedModels>('model_catalogue', { harness: 'claude' })
+            .then(primeCatalogueLabels)
             .catch(() => undefined);
         })
   ).then(
@@ -103,11 +110,12 @@ export function ensureLabels(api: Api, deviceUid?: string): Promise<void> {
 }
 
 /** The display name of a model id right now: the label on record if it has one, else (for a
- * local id) the short name made from the id. null when the name is only in a catalogue that is
+ * local or a pay-as-you-go id) the short name made from the id. null when the name is only in a catalogue that is
  * not read yet (a Claude id). */
 export function modelDisplayName(id: string | null | undefined, deviceUid?: string): string | null {
   if (!id) return null;
-  if (isPictureModelId(id)) return imageNames.get(id) ?? null;
+  if (isPictureModelId(id)) return catalogueNames.get(id) ?? null;
+  if (isPaidModelId(id)) return catalogueNames.get(id) ?? prettyModelName(id);
   const hit = caches.get(keyOf(deviceUid))?.get(id);
   if (hit) return hit;
   if (isLocalModelId(id)) return prettyLocalModelId(id);

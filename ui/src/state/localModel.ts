@@ -34,6 +34,19 @@ export function isLocalModelId(id: string | null | undefined): boolean {
   return !!id && id.startsWith('local/');
 }
 
+/** A model id is a pay-as-you-go one when it starts with its service (`openrouter/<maker>/<model>`).
+ * Such a model runs on the service's own computers: it is never local, and it never waits for the
+ * graphics card. */
+export function isPaidModelId(id: string | null | undefined): boolean {
+  return !!id && id.startsWith('openrouter/');
+}
+
+/** A text model that is not Claude, local or pay as you go: a chat on it has no Claude sign-in, no
+ * plan limits and no fast mode, and its words never say Claude. */
+export function isNotClaudeId(id: string | null | undefined): boolean {
+  return isLocalModelId(id) || isPaidModelId(id);
+}
+
 // A local model's own name as a person would call it, when nobody named it: the family and the
 // version (the size only when there is no version), without the quantisation, "instruct" or tags.
 // The same reading the host uses for its default names, so the app never ships a raw id like

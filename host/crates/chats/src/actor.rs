@@ -1337,7 +1337,7 @@ impl Actor {
                     let _ = reply.send(Err("Compaction waits until the turn has finished.".into()));
                     return;
                 }
-                if self.link.is_none() && self.is_local_chat() {
+                if self.link.is_none() && self.is_card_chat() {
                     // Compacting asks the model, which is only made ready when a turn opens.
                     let _ = reply.send(Err(
                         "Send a message first: Helm gets the local model ready when a turn starts, and compaction needs it."
@@ -1439,12 +1439,16 @@ impl Actor {
                 let backing_off = self
                     .spawn_failed_at
                     .is_some_and(|t| t.elapsed() < PREWARM_RETRY);
-                // A local chat's worker waits for its first send: the model is made ready then.
+                // A local chat's worker waits for its first send: the model is made ready then. A
+                // pay-as-you-go chat's start asks the service nothing, so it costs nothing.
+                let ready = self.chat().and_then(|c| local_of(&c)).is_none_or(|(s, _)| {
+                    !crate::local::on_card(&s) && self.sh.local.get().is_some_and(|l| l.knows(&s))
+                });
                 if self.link.is_none()
                     && !self.status().is_busy()
                     && !quitting
                     && !backing_off
-                    && !self.is_local_chat()
+                    && ready
                 {
                     self.ensure_worker();
                 }
@@ -1468,7 +1472,7 @@ impl Actor {
                 // What the chat is doing right now, then the silent question: a turn that is
                 // queued, generating, running a tool or waiting on the person is doing
                 // something; only the state with none of those, past its limit, is silent.
-                let base = if self.is_local_chat() {
+                let base = if self.is_card_chat() {
                     local_after
                 } else {
                     after

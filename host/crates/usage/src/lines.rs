@@ -44,15 +44,18 @@ pub fn parse_windows(line: &Value) -> Vec<Passive> {
         .unwrap_or_default()
 }
 
-/// Whether the line comes from a chat on a local model. Such a chat has no plan limits, so nothing
-/// it sends may move the plan's meter.
-fn from_local_chat(ctx: &helm_hosttools::lines::WorkerLineCtx<'_>) -> bool {
+/// Whether the line comes from a chat that does not run on Claude. Such a chat has no plan limits,
+/// so nothing it sends may move the plan's meter.
+fn off_the_plan(ctx: &helm_hosttools::lines::WorkerLineCtx<'_>) -> bool {
     ctx.services
         .get::<helm_core::db::Database>()
         .and_then(|db| {
             db.snapshot(|tx| {
                 tx.query_row(
-                    "SELECT provider IS NOT NULL FROM chats WHERE id = ?1",
+                    &format!(
+                        "SELECT {} FROM chats WHERE id = ?1",
+                        helm_chats::local::not_claude_sql("provider")
+                    ),
                     [ctx.chat_id],
                     |r| r.get::<_, bool>(0),
                 )
@@ -64,7 +67,7 @@ fn from_local_chat(ctx: &helm_hosttools::lines::WorkerLineCtx<'_>) -> bool {
 
 pub fn register_worker_lines(l: &mut WorkerLines) {
     l.register_worker_line("plan_usage", |ctx, line| {
-        if from_local_chat(ctx) {
+        if off_the_plan(ctx) {
             return;
         }
         let windows = parse_windows(line);

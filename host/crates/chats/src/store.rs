@@ -937,7 +937,7 @@ fn stack_neighbour(
 }
 
 /// The stack's newest session: walk forward from any session until the chain ends.
-fn stack_latest(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<String> {
+pub fn stack_latest(tx: &Transaction<'_>, session: &str) -> rusqlite::Result<String> {
     let mut cur = session.to_owned();
     for _ in 0..STACK_HOPS {
         match stack_neighbour(tx, &cur, true)? {

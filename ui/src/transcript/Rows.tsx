@@ -5,8 +5,9 @@
 import { memo, useState, type ReactNode, type CSSProperties } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { EditMessage, type EditState } from './EditMessage.tsx';
-import { boardRef, forwardRef, galleryRef, panelRef, progressText, sentRef, type ForwardRef } from './cards.ts';
+import { boardRef, forwardRef, galleryRef, mediaRef, panelRef, progressText, sentRef, type ForwardRef } from './cards.ts';
 import { GalleryCard } from './GalleryCard.tsx';
+import { MediaCard } from './MediaCard.tsx';
 import { Markdown, type LinkTarget } from './Markdown.tsx';
 import { MessageImages } from './MessageImages.tsx';
 import { MessageRefs } from './MessageRefs.tsx';
@@ -49,14 +50,14 @@ export interface RowContext {
   latestAssistantId: number | null;
   running: boolean;
   interactionOpen: boolean;
-  /** Offer "Sign in again" under a sign-in failure. False for a chat on a local model; missing means offer. */
+  /** Offer "Sign in again" under a sign-in failure. False for a chat on another model than Claude; missing means offer. */
   canSignIn?: boolean;
   /** The banner over the message box says Claude is signed out: the id of the person's last
    * message, after which the rows do not say it again. */
   signInBannerAfter?: number;
-  /** The chat runs on a local model now: its text before tool calls folds with the work (see
-   * `layout`). Missing means a Claude chat. */
-  localModel?: boolean;
+  /** The chat runs on another model than Claude now (local or pay as you go): its text before tool
+   * calls folds with the work (see `layout`). Missing means a Claude chat. */
+  notClaude?: boolean;
   /** A picture chat: its empty page asks what to make, not what to build. */
   picture?: boolean;
   /** Transcript element toggles; a missing key is shown. */
@@ -212,7 +213,7 @@ function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContex
 export const Row = memo(function Row({ row, ctx, final, afterTool, indent, afterFold, beforeTool, noticeLive, recap, skills }: { row: MessageRow; ctx: RowContext; skills?: string } & RowFlags) {
   const retry = row.details?.retry;
   const rowMenu = useRowMenu(row, slotContext(row, ctx));
-  const error = row.status === 'error' ? errorWords(row.details?.errorMessage, ctx.localModel ? 'The model' : 'Claude') : null;
+  const error = row.status === 'error' ? errorWords(row.details?.errorMessage, ctx.notClaude ? 'The model' : 'Claude') : null;
   const common = { 'data-testid': 'transcript-row', 'data-status': row.status, 'data-role': row.role, 'data-row-id': row.id };
   const place = `${afterTool ? ' after-tool' : ''}${final ? ' final-answer' : ''}${indent ? ' indented' : ''}${afterFold ? ' after-fold' : ''}${beforeTool ? ' before-tool' : ''}`;
   if (row.role === 'user') {
@@ -310,6 +311,14 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       return (
         <div className={`row row-card${place}`} {...common}>
           {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} round={row.details?.picture} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} remote={!!ctx.remoteDevice} />}
+        </div>
+      );
+    }
+    const media = mediaRef(row);
+    if (media) {
+      return (
+        <div className={`row row-card${place}`} {...common}>
+          <MediaCard chatId={row.chatId} runId={media.runId} device={ctx.remoteDevice} />
         </div>
       );
     }

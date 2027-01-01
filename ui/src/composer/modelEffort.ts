@@ -1,7 +1,8 @@
 // The unified model and effort picker's pure parts.
 
+import type { PaidModelInfo } from '../api/paid.ts';
 import type { ImageModelInfo, LocalModelInfo, ModelCatalogue, OffServer } from '../api/types.ts';
-import { prettyModelName } from '../state/localModel.ts';
+import { isNotClaudeId, isPaidModelId, prettyModelName } from '../state/localModel.ts';
 import { claudeModelName } from '../state/modelNames.ts';
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -21,7 +22,7 @@ export function effortLabel(effort: string): string {
 }
 
 /**
- * A local model has no effort setting; the same stops set how much it thinks before answering.
+ * A model that is not Claude has no effort setting; the same stops set how much it thinks before answering.
  * Low turns thinking off, so it reads "No thinking"; the others read as the stop plus "thinking".
  */
 export function thinkingLabel(effort: string): string {
@@ -67,11 +68,12 @@ export function localModelName(id: string): string {
   return at >= 0 ? rest.slice(at + 1) : rest;
 }
 
-/** A context size as people write it: 262144 → "256k", 1000000 → "1M". */
+/** A context size as people write it: 262144 → "256k", 200000 → "200k", 1000000 → "1M". */
 export function formatContext(tokens: number | undefined): string {
   if (!tokens || tokens <= 0) return '';
   if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`;
-  return tokens >= 1024 ? `${Math.round(tokens / 1024)}k` : String(tokens);
+  if (tokens < 1000) return String(tokens);
+  return `${Math.round(tokens / (tokens % 1000 === 0 ? 1000 : 1024))}k`;
 }
 
 /** The model's name without a parenthesised suffix ("Opus 4.5 (1M)" → "Opus 4.5"). */
@@ -80,24 +82,25 @@ export function shortName(name: string): string {
 }
 
 /**
- * The trigger's label: "Model · Effort". A local model shows its name as the user chose it (an
- * alias is kept whole) and its stop in the same words as its row ("High thinking", "No thinking").
+ * The trigger's label: "Model · Effort". A model whose stops set its thinking shows its name whole
+ * (a local one's alias is the user's own) and its stop in the same words as its row ("High
+ * thinking", "No thinking").
  */
-export function triggerLabel(modelName: string, effort: string, local = false): string {
-  const { name, rest } = triggerParts(modelName, effort, local);
+export function triggerLabel(modelName: string, effort: string, thinks = false): string {
+  const { name, rest } = triggerParts(modelName, effort, thinks);
   return `${name} · ${rest}`;
 }
 
 /** The trigger's label in two parts: the name that always shows and the effort word that gives way
  * first. A picture chat has no effort, so its label is the image model's name alone. */
-export function triggerParts(modelName: string, effort: string, local = false, picture = false): { name: string; rest: string } {
+export function triggerParts(modelName: string, effort: string, thinks = false, picture = false): { name: string; rest: string } {
   if (picture) return { name: modelName, rest: '' };
-  if (local) return { name: modelName, rest: thinkingLabel(effort) };
+  if (thinks) return { name: modelName, rest: thinkingLabel(effort) };
   return { name: shortName(modelName), rest: effortLabel(effort) };
 }
 
 /**
- * What the effort stops set for a model, or null when it has none: Claude's effort, a local
+ * What the effort stops set for a model, or null when it has none: Claude's effort, any other text
  * model's thinking (the worker turns the stop into a thinking budget), and nothing for an image
  * model or a Haiku before generation 5, which takes no effort. The bare alias means the newest
  * Haiku. The worker sends the effort by the same rule (`modelTakesEffort` in
@@ -105,7 +108,7 @@ export function triggerParts(modelName: string, effort: string, local = false, p
  */
 export function effortKind(id: string | null | undefined): 'effort' | 'thinking' | null {
   if (!id || isPictureModel(id)) return null;
-  if (isLocalModel(id)) return 'thinking';
+  if (isNotClaudeId(id)) return 'thinking';
   const haiku = /^Haiku (\d+)/.exec(claudeModelName(id) ?? '');
   return haiku && Number(haiku[1]) < 5 ? null : 'effort';
 }
@@ -129,11 +132,11 @@ export function nextChoice(
 
 /**
  * The star at a row's right: `on` for the model new chats open on (always shown), `off` for one
- * that can become it (shown on hover), null for none. A picture model can never be the default,
- * and neither can a row that only points at Settings or a model that cannot be chosen now.
+ * that can become it (shown on hover), null for none. A picture model can never be the default, nor
+ * a model that costs money each time, and neither can a row that only points at Settings or a model that cannot be chosen now.
  */
-export function starFor(row: Pick<ModelRow, 'id' | 'picture' | 'opensSettings' | 'disabled'>, defaultModel: string | null): 'on' | 'off' | null {
-  if (row.picture || row.opensSettings) return null;
+export function starFor(row: Pick<ModelRow, 'id' | 'picture' | 'paid' | 'opensSettings' | 'disabled'>, defaultModel: string | null): 'on' | 'off' | null {
+  if (row.picture || row.paid || row.opensSettings) return null;
   if (row.id === defaultModel) return 'on';
   return row.disabled ? null : 'off';
 }
@@ -165,7 +168,10 @@ export function stepEffort(efforts: string[], current: string, dir: -1 | 1): str
   return efforts[Math.max(0, Math.min(efforts.length - 1, i + dir))]!;
 }
 
-export type RowGroup = 'Claude' | 'Local' | 'Pictures';
+/** The heading over the models that cost money each time. */
+export const PAID_GROUP = 'Pay as you go';
+
+export type RowGroup = 'Claude' | 'Local' | typeof PAID_GROUP | 'Pictures';
 
 export interface ModelRow {
   id: string;
@@ -179,17 +185,19 @@ export interface ModelRow {
   /** The line under the name: what the model is best for. Every listed model has one. */
   bestFor: string;
   disabled: boolean;
-  /** The section the row sits in: Claude, Local or Pictures. Left out when the list has only one. */
+  /** The section the row sits in: Claude, Local, Pay as you go or Pictures. Left out when the list has only one. */
   group?: RowGroup;
   /** Why the row is disabled, shown as its tooltip. */
   hint?: string;
   /** A greyed row that can still be clicked: it opens the Settings page it names (where the server
-   * or image generation is turned on). It is never chosen as the model. */
-  opensSettings?: 'localmodels' | 'imagegen';
+   * or image generation is turned on, or the key it needs is typed). It is never chosen as the model. */
+  opensSettings?: 'localmodels' | 'imagegen' | 'payg';
   /** What a search matches besides the title and status: the id, the server, the model's own name. */
   search: string;
   /** The row is an image model: picking it makes the chat a picture chat. */
   picture?: boolean;
+  /** The model costs money each time it is used: its status is its price. */
+  paid?: boolean;
   /** The model is ready on the graphics card now (a loaded local model, a running ComfyUI): the
    * status wears a small mark so it stands out at a glance. */
   ready?: boolean;
@@ -301,6 +309,43 @@ function imageRow(m: ImageModelInfo, loadedText: string | null, locked: boolean)
   };
 }
 
+/** A price in US dollars as people read it: "$1.40", and "$0.075" where the cents alone would mislead. */
+export function priceText(usd: number): string {
+  return `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: usd < 1 ? 3 : 2 })}`;
+}
+
+/** What a pay-as-you-go model costs per million tokens, read and written: "$1.40 in · $4.40 out", or "free". */
+export function paidPrice(m: Pick<PaidModelInfo, 'inputUsdPerM' | 'outputUsdPerM'>): string {
+  if (m.inputUsdPerM === 0 && m.outputUsdPerM === 0) return 'free';
+  return `${priceText(m.inputUsdPerM)} in · ${priceText(m.outputUsdPerM)} out`;
+}
+
+/** Who makes a pay-as-you-go model and how much it can hold: "Z.ai · 200k context". */
+export function paidFacts(m: Pick<PaidModelInfo, 'maker' | 'contextTokens'>): string {
+  const context = formatContext(m.contextTokens);
+  return [m.maker, context && `${context} context`].filter(Boolean).join(' · ');
+}
+
+/** What the pay-as-you-go section says while its key is missing. */
+export const PAID_KEY_HINT = 'Add your OpenRouter key in Settings';
+
+/** A pay-as-you-go model's row, with its price as its tag. Until its key is saved it only opens the page where the key is typed. */
+function paidRow(m: PaidModelInfo): ModelRow {
+  return {
+    id: m.id,
+    title: m.name,
+    name: m.name,
+    detail: paidPrice(m),
+    bestFor: paidFacts(m),
+    disabled: false,
+    hint: m.ready ? 'In US dollars per million tokens it reads and writes' : PAID_KEY_HINT,
+    opensSettings: m.ready ? undefined : 'payg',
+    group: PAID_GROUP,
+    search: `${m.id} pay as you go openrouter`,
+    paid: true,
+  };
+}
+
 /** The name of the local text model loaded on the graphics card now, as the last check saw it. */
 export function loadedLocalName(catalogue: Pick<ModelCatalogue, 'local'> | null): string | null {
   return catalogue?.local?.find((m) => m.reachable && m.loaded === true)?.name ?? null;
@@ -349,7 +394,8 @@ export interface ModelChoice {
  * Every model a plain list offers (the speaker, voice and Telegram settings, the per-source lists):
  * Claude's models, then the visible local ones, then one greyed line per local server that is
  * switched off. The composer's picker reads the same catalogue the same way (`modelRows`). Image
- * models are never offered here: only a chat in the app can be a picture chat.
+ * models are never offered here (only a chat in the app can be a picture chat), nor are the
+ * pay-as-you-go ones: nothing that runs by itself may spend money.
  */
 export function catalogueChoices(c: { models: readonly { id: string; name: string; description?: string }[]; local?: readonly LocalModelInfo[]; offServers?: readonly OffServer[] }, keep?: Keep): ModelChoice[] {
   return [
@@ -369,8 +415,9 @@ function unlistedClaude(id: string): { name: string; known: boolean } {
 
 /** What the picker's rows depend on besides the catalogue and the current model. */
 export interface RowOptions {
-  /** List the image models under Pictures (a chat's picker only). */
-  pictures?: boolean;
+  /** List the image models under Pictures and the pay-as-you-go ones under theirs (a chat's picker
+   *  only): neither can be a default. */
+  ownChat?: boolean;
   /** The chat's first turn has run: a text chat that has started cannot become a picture chat. */
   started?: boolean;
   /** Local models are unloaded to free the graphics card: their rows say so, not that a server
@@ -379,8 +426,8 @@ export interface RowOptions {
 }
 
 /**
- * The rows, in three sections: Claude's models, the local ones, and (in a chat's picker) the image
- * models. When the chat's model is not among them it gets a disabled row, so the current choice is
+ * The rows, in sections: Claude's models, the local ones, and (in a chat's picker) the
+ * pay-as-you-go ones and the image models. When the chat's model is not among them it gets a disabled row, so the current choice is
  * never silently replaced. A chat can change its text model at any time, in either direction: the
  * conversation carries over. A local server that did not answer greys its rows with the reason.
  * Each row carries one friendly name (a Claude model's with its version), a line saying what it is
@@ -411,13 +458,17 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
   local.push(...(catalogue?.offServers ?? []).map(offRow));
   const locked = !!opts.started && !isPictureModel(current);
   const loadedText = loadedLocalName(catalogue);
-  const pictures = opts.pictures ? (catalogue?.images ?? []).map((m) => imageRow(m, loadedText, locked)) : [];
-  if (current && ![...claude, ...local, ...pictures].some((r) => r.id === current)) {
+  const paid = opts.ownChat ? (catalogue?.paid ?? []).map(paidRow) : [];
+  const pictures = opts.ownChat ? (catalogue?.images ?? []).map((m) => imageRow(m, loadedText, locked)) : [];
+  if (current && ![...claude, ...local, ...paid, ...pictures].some((r) => r.id === current)) {
     // A local model not listed (yet: the servers are only asked when the picker opens) reads as the
     // short name made from its id, never as the raw id.
     if (isLocalModel(current)) {
       const pretty = prettyModelName(localModelName(current));
       local.push({ id: current, title: pretty, name: pretty, detail: 'not in the list now', bestFor: 'Runs on this PC', disabled: true, group: 'Local', search: current });
+    } else if (isPaidModelId(current)) {
+      const pretty = prettyModelName(current);
+      paid.push({ id: current, title: pretty, name: pretty, detail: 'not in the list now', bestFor: 'Costs money each time it is used', disabled: true, group: PAID_GROUP, search: current, paid: true });
     } else if (isPictureModel(current)) {
       const name = current.slice(IMAGE_PREFIX.length);
       pictures.push({ id: current, title: name, name, detail: 'not in the list now', bestFor: 'Makes pictures', disabled: true, group: 'Pictures', search: current, picture: true });
@@ -426,7 +477,7 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
       claude.push({ id: current, title: name, name, detail: known ? 'no longer listed' : 'not in the list now', bestFor: 'Claude', disabled: true, group: 'Claude', search: current });
     }
   }
-  const rows = [...claude, ...local, ...pictures];
+  const rows = [...claude, ...local, ...paid, ...pictures];
   // Headings only help when there is more than one section.
   if (new Set(rows.map((r) => r.group)).size < 2) for (const r of rows) delete r.group;
   return rows;

@@ -301,6 +301,16 @@ fn from_an_agent(text: &str, kind: Option<&str>) -> bool {
         || text.starts_with("[Message from an agent acting for ")
 }
 
+/// The chat a message from another chat names as its sender, from the frame it arrives in.
+fn sending_chat(text: &str) -> Option<&str> {
+    let head = text
+        .strip_prefix("[Message from another chat: ")?
+        .lines()
+        .next()?;
+    let id = head.strip_suffix(")]")?.rsplit_once('(')?.1;
+    (id.len() == 36).then_some(id)
+}
+
 pub struct HostPort {
     dispatcher: Arc<Dispatcher>,
     /// The last few blobs read whole, so the chunks after the first are not read again.
@@ -1385,7 +1395,16 @@ impl ChatPort for HostPort {
                     None,
                 ),
             };
+            let writer = framed.then(|| sending_chat(&text).map(str::to_owned));
             tokio::task::spawn_blocking(move || {
+                if let Some(writer) = &writer {
+                    helm_chats::paid::may_send(
+                        &rt,
+                        &chat_id,
+                        SubmissionOrigin::OtherChat,
+                        writer.as_deref(),
+                    )?;
+                }
                 // The same path a send from the phone takes: the chat saves the pictures and
                 // files as a local send does, and the message carries them.
                 let images: Vec<HostImage<'_>> = files
@@ -2722,7 +2741,8 @@ impl ChatPort for HostPort {
 #[cfg(test)]
 mod tests {
     use super::{
-        devtools_ports, from_an_agent, household_message, own_pins, typed_on_message, HostPort,
+        devtools_ports, from_an_agent, household_message, own_pins, sending_chat, typed_on_message,
+        HostPort,
     };
     use serde_json::{json, Value};
 
@@ -2830,6 +2850,11 @@ mod tests {
         ] {
             assert_eq!(from_an_agent(text, kind), want, "{text}");
         }
+        // The chat that sent it, for the rule about work on a pay-as-you-go model.
+        let id = "0f5c1a52-5a5e-4c62-9f2e-3b2f6f6f0a11";
+        let named = format!("[Message from another chat: \"A (b)\" ({id})]\nx (c)]");
+        assert_eq!(sending_chat(&named), Some(id));
+        assert_eq!(sending_chat("[Message from another agent: \"a\"]\nx"), None);
         let long = "x".repeat(50);
         for (raw, want) in [
             ("Laptop", "Laptop"),

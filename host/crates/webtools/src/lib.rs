@@ -92,7 +92,8 @@ impl WebSearch {
             .unwrap_or_default()
     }
 
-    /// Whether a chat runs on a local model (its `provider` names a local server).
+    /// Whether a chat runs on a model that is not Claude (its `provider` names a local server or a
+    /// pay-as-you-go service): it has no web search of its own.
     fn is_local_chat(&self, chat_id: &str) -> bool {
         self.db
             .snapshot(|tx| {

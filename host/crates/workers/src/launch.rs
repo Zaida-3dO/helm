@@ -126,6 +126,10 @@ pub struct LocalSpec {
     /// cannot take.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
+    /// A pay-as-you-go model behind Helm's relay, not a server on this PC: the worker keeps Claude
+    /// Code's own waits and lets it try a failed request only a few times. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paid: bool,
 }
 
 /// The worker's environment variable that carries a local server's key. The worker reads it once
@@ -698,12 +702,19 @@ mod tests {
             max_output_tokens: None,
             thinking_tokens: 8192,
             vision: Some(false),
+            paid: false,
         });
         let v = serde_json::to_value(&local).unwrap();
         assert_eq!(
             v["local"],
             serde_json::json!({"baseUrl": "http://127.0.0.1:9101", "model": "qwen3:8b-helm-64k",
                                "contextTokens": 65536, "thinkingTokens": 8192, "vision": false})
+        );
+        local.local.as_mut().unwrap().paid = true;
+        let v = serde_json::to_value(&local).unwrap();
+        assert_eq!(
+            v["local"]["paid"], true,
+            "said only of a pay-as-you-go model"
         );
         assert_eq!(key_fields(&v), Vec::<String>::new());
         // Plugin folders reach the CLI only when the spawner put one in (Helm's skills plugin).

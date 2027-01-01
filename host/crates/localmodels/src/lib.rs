@@ -99,8 +99,9 @@ pub fn settings_extension() -> Arc<dyn helm_hosttools::SettingsExtension> {
     ext::extension()
 }
 
-/// The shared [`LocalService`], installed into the chat runtime so chats can use it. Needs the
-/// database, profile, platform and chat runtime to be in place. Contacts no server.
+/// The shared [`LocalService`]. Needs the database, profile and platform to be in place. Contacts
+/// no server. The caller puts it into the chat runtime ([`ChatRuntime::set_local_models`]), on its
+/// own or behind something that answers for other models too.
 pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     let (Some(db), Some(profile), Some(platform)) = (
         services.get::<Database>(),
@@ -129,9 +130,6 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         svc = svc.with_card(card::Card::at(card::ADDRESS));
     }
     let svc = Arc::new(svc);
-    if let Some(rt) = services.get::<ChatRuntime>() {
-        rt.set_local_models(svc.clone());
-    }
     // The cost report prices local tokens against the model chosen here.
     let chosen = svc.clone();
     services.insert(Arc::new(helm_usage::CompareChoice(Arc::new(move || {

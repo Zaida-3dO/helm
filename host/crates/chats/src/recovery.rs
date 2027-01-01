@@ -84,7 +84,9 @@ continue the task.";
 
 fn continuation_text(fault: Fault) -> &'static str {
     match fault {
-        Fault::Connection | Fault::Service | Fault::LocalServer => OUTAGE_CONTINUATION_TEXT,
+        Fault::Connection | Fault::Service | Fault::LocalServer | Fault::PaidService => {
+            OUTAGE_CONTINUATION_TEXT
+        }
         Fault::WorkerExit | Fault::Start => WORKER_EXIT_CONTINUATION_TEXT,
         Fault::Limit => LIMIT_CONTINUATION_TEXT,
         _ => ERROR_CONTINUATION_TEXT,
@@ -162,20 +164,20 @@ fn note(
     run: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Option<Fault>> {
-    let chat: Option<(bool, Option<String>)> = tx
+    let chat: Option<(String, Option<String>)> = tx
         .query_row(
             &format!(
-                "SELECT COALESCE(c.provider, '') <> '', {} FROM chats c WHERE c.id = ?1",
+                "SELECT COALESCE(c.provider, ''), {} FROM chats c WHERE c.id = ?1",
                 crate::local::MODEL_ID_SQL
             ),
             [chat_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((local, model)) = chat else {
+    let Some((provider, model)) = chat else {
         return Ok(None);
     };
-    let fault = failure::read(error, local);
+    let fault = failure::read(error, failure::On::of(&provider));
     let open: Option<(i64, String, u32, u32, String)> = tx
         .query_row(
             "SELECT id, kind, tries, total, models FROM chat_failures
@@ -573,7 +575,10 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         // Only a move off the plan puts a chat it stopped on a local model.
         let moved = f.fault == Fault::Limit
             && tx.query_row(
-                "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                &format!(
+                    "SELECT {} FROM chats WHERE id = ?1",
+                    crate::local::on_card_sql("provider")
+                ),
                 [&f.chat_id],
                 |r| r.get(0),
             )?;
@@ -715,7 +720,10 @@ fn move_off_plan(
         .db()
         .snapshot(|tx| {
             tx.query_row(
-                "SELECT model, thinking FROM chats WHERE id = ?1 AND COALESCE(provider, '') = ''",
+                &format!(
+                    "SELECT model, thinking FROM chats WHERE id = ?1 AND NOT {}",
+                    crate::local::not_claude_sql("provider")
+                ),
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -777,7 +785,7 @@ fn go_back(rt: &ChatRuntime, now: i64) {
         Err(e) => return log::warn!("the chats moved off the plan could not be read: {e}"),
     };
     for (chat_id, model, effort, moved_to, provider, name, busy) in due {
-        let still = format!("{}{provider}/{name}", crate::local::PREFIX) == moved_to;
+        let still = crate::local::id(&provider, &name) == moved_to;
         // The plan's clock may have moved on since the move.
         let shut = helm_core::plan_limits::claude_shut(rt.db(), now).is_some();
         if still && (busy || shut) {

@@ -517,6 +517,11 @@ fn check_work(def: &mut Definition) -> Result<(), SErr> {
     }
     for (i, m) in def.models.iter().enumerate() {
         let id = m.model.as_str();
+        if id.trim().starts_with(helm_chats::local::PAID_PREFIX) {
+            return Err(bad(
+                "A schedule cannot start chats on a pay-as-you-go model: a run nobody asked for would cost money each time. List a Claude model id or local/<server>/<model>.",
+            ));
+        }
         let known_shape = !id.trim().is_empty()
             && id.len() <= MAX_MODEL_ID
             && !id.chars().any(char::is_control)

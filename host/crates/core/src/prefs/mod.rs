@@ -188,6 +188,9 @@ pub const NO_PROFILE: &str = "default";
 /// A chat model that names a picture model; one can never be the default for new chats.
 const PICTURE_MODEL_PREFIX: &str = "image/";
 
+/// A chat model that is billed by the answer; one can never be the default for new chats.
+const PAID_MODEL_PREFIX: &str = "openrouter/";
+
 /// A size a chat may roll over at: 0 for never, and nothing below the context a fresh chat starts
 /// with, where it would roll over every other turn.
 fn rollover_tokens(value: &Value) -> bool {
@@ -550,6 +553,10 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 key: k,
                 why: "a picture model cannot be the default for new chats",
             }),
+            Some(m) if m.trim().starts_with(PAID_MODEL_PREFIX) => Err(PrefError::Invalid {
+                key: k,
+                why: "a pay-as-you-go model cannot be the default for new chats: pick it for each chat that should use it",
+            }),
             _ => Ok(()),
         },
         "modelEfforts" => validate_model_efforts(value),
@@ -662,6 +669,7 @@ fn validate_profile_defaults(value: &Value) -> Result<(), PrefError> {
                             m.len() <= 200
                                 && !m.chars().any(char::is_control)
                                 && !m.trim().starts_with(PICTURE_MODEL_PREFIX)
+                                && !m.trim().starts_with(PAID_MODEL_PREFIX)
                         })
                 }
                 "effort" => v.as_str().is_some_and(|e| !e.is_empty() && e.len() <= 16),

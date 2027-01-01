@@ -221,11 +221,11 @@ impl Actor {
         );
     }
 
-    /// A local model's turn that ended with a tool call written out as text did nothing: the
-    /// chat is sent one line to make the call itself. A second such turn right after it means
-    /// the model cannot, so the chat is flagged for the person ("the local model's tool calls
+    /// A turn of a model that is not Claude, ended with a tool call written out as text, did
+    /// nothing: the chat is sent one line to make the call itself. A second such turn right after
+    /// it means the model cannot, so the chat is flagged for the person ("the model's tool calls
     /// failed") and the parent, if any, is told. Only a chat that is idle, not archived, and
-    /// runs on a local model is looked at; a turn that ends any other way clears the count.
+    /// runs on such a model is looked at; a turn that ends any other way clears the count.
     pub(super) fn check_tool_call_text(&mut self) {
         if self.archived || self.retiring || !self.is_local_chat() {
             return;
@@ -270,7 +270,7 @@ impl Actor {
             crate::flags::file(
                 t,
                 &id,
-                "The local model's tool calls failed: it wrote them out as text again after being asked not to.",
+                "The model's tool calls failed: it wrote them out as text again after being asked not to.",
                 "Tool calls came out as text twice in a row, so nothing ran.",
                 "normal",
                 now(),
@@ -326,6 +326,7 @@ impl Actor {
         let Some(server) = self
             .launched_local
             .as_ref()
+            .filter(|(server, _)| crate::local::on_card(server))
             .map(|(server, _)| server.clone())
         else {
             self.set_local_ahead(None);
@@ -360,7 +361,7 @@ impl Actor {
         let server = self
             .launched_local
             .as_ref()
-            .filter(|_| self.agents_running())
+            .filter(|(server, _)| crate::local::on_card(server) && self.agents_running())
             .map(|(server, _)| server.clone());
         let (Some(server), Some(seam)) = (server, self.sh.local.get().cloned()) else {
             self.helpers_server = Default::default();

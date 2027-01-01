@@ -1858,14 +1858,39 @@ pub struct ModelCatalogue {
     /// say why the row cannot be chosen.
     #[serde(default)]
     pub images: Vec<ImageModelInfo>,
+    /// The pay-as-you-go models from Settings > Pay as you go, listed in a group of their own.
+    #[serde(default)]
+    pub paid: Vec<PaidModelInfo>,
     /// The model new chats open on for the person asking (a Claude alias or a local model's id);
-    /// `null` is Claude Code's own default. The picker fills that row's star. Never a picture model.
+    /// `null` is Claude Code's own default. The picker fills that row's star. Never a picture model
+    /// or a pay-as-you-go one.
     #[serde(default)]
     pub default_model: Option<String>,
     /// The last effort picked for each model by the person asking, by model id: switching a chat to
     /// a model, or making it the default, starts at its entry.
     #[serde(default)]
     pub last_efforts: std::collections::BTreeMap<String, String>,
+}
+
+/// One pay-as-you-go text model: its answers are billed to the person's own account with the
+/// service, by the token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PaidModelInfo {
+    /// `openrouter/<maker>/<model>`: the id a chat is created or switched with.
+    pub id: String,
+    pub name: String,
+    /// Who makes the model, by name: "Z.ai".
+    pub maker: String,
+    /// US dollars per million tokens read and written, at the service's list price.
+    pub input_usd_per_m: f64,
+    pub output_usd_per_m: f64,
+    #[ts(type = "number")]
+    pub context_tokens: u64,
+    /// Whether it can look at pictures.
+    pub vision: bool,
+    /// Whether a chat can use it now: the service's key is saved.
+    pub ready: bool,
 }
 
 /// One image model as the picker lists it.

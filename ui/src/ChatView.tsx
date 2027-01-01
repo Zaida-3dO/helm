@@ -20,7 +20,7 @@ import type { SendShortcut } from './composer/keymap.ts';
 import { claudeHold, holdLine, waitReason } from './composer/inFlight.ts';
 import { QueueList } from './composer/QueueList.tsx';
 import { useActiveHold } from './composer/GpuHold.tsx';
-import { LOCAL_WORKING_LABEL, isLocalModelId, isPictureModelId, localWaitLabel } from './state/localModel.ts';
+import { LOCAL_WORKING_LABEL, isLocalModelId, isNotClaudeId, isPictureModelId, localWaitLabel } from './state/localModel.ts';
 import { useModelDisplayName } from './state/modelNames.ts';
 import type { Flushers } from './shell/quit.ts';
 import type { ChatStore } from './state/store.ts';
@@ -425,14 +425,14 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const mentionRepo = useMentionRepo(shell.api, remote ? undefined : chat?.cwd);
   // chatState rides along so the waiting lines can show the queue hold's own copy (and arm its
   // Start anyway button) instead of only what the live rows say. The reader names whose model
-  // reads a waiting message: a local chat never says Claude.
-  const local = isLocalModelId(chat?.model);
-  const reader = useMemo(() => ({ local, name: modelName }), [local, modelName]);
+  // reads a waiting message: only a Claude chat says Claude.
+  const notClaude = isNotClaudeId(chat?.model);
+  const reader = useMemo(() => ({ notClaude, name: modelName }), [notClaude, modelName]);
   // A saved message waits on purpose while the graphics card is held, while it waits for a
   // picture (the loading line says so), and always on a picture chat (its messages go in turn):
   // Send again would only fight the wait.
   const picture = isPictureModelId(chat?.model);
-  const cardHold = useActiveHold((local || picture) && !remote);
+  const cardHold = useActiveHold((isLocalModelId(chat?.model) || picture) && !remote);
   const held = picture || cardHold !== null || thread?.loading != null;
   const queue = useMemo(
     () =>
@@ -450,15 +450,15 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const people = usePeople(shell.api, shell.bus);
   const several = useMemo(() => severalWrote(view.rows), [view.rows]);
   const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
-  const signedOut = chat?.status === 'interrupted' && !isLocalModelId(chat.model) && isSignInError(chat.error);
+  const signedOut = chat?.status === 'interrupted' && !notClaude && isSignInError(chat.error);
   const signInBannerAfter = signedOut ? (lastUser?.id ?? 0) : undefined;
   const ctx: RowContext = useMemo(
     () => ({
       chatId,
       mentionRepo,
-      canSignIn: !isLocalModelId(chat?.model),
+      canSignIn: !notClaude,
       signInBannerAfter,
-      localModel: isLocalModelId(chat?.model),
+      notClaude,
       picture,
       latestAssistantId,
       running: busy,

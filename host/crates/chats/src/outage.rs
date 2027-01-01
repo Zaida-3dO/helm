@@ -321,15 +321,16 @@ impl OutageWatch {
 }
 
 /// The chats working on Claude right now: a chat on a local model server does not depend on the
-/// internet.
+/// internet, and a pay-as-you-go one says nothing about Claude's service.
 fn on_the_internet(rt: &ChatRuntime) -> Vec<String> {
     rt.db()
         .snapshot(|tx| {
-            let mut st = tx.prepare(
+            let mut st = tx.prepare(&format!(
                 "SELECT id FROM chats WHERE archived = 0 AND status IN ('starting', 'running')
-                   AND COALESCE(provider, '') = ''
+                   AND NOT {}
                  ORDER BY updated_at DESC LIMIT 300",
-            )?;
+                crate::local::not_claude_sql("provider")
+            ))?;
             let rows = st.query_map([], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<Vec<String>>>()
         })

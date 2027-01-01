@@ -5,6 +5,7 @@ import { parseSendBehavior, sendBehaviorDiff, waitLimitLabel } from './chat/send
 import { changedBy, changeText, describeValue, parseChanges } from './changed/model.ts';
 import { parseNameList } from './applied.ts';
 import { stepZoom } from './generalOptions.ts';
+import { limitText, parseLimit, spendPrice, spentText } from './payg/model.ts';
 import { pairedLine } from './hub/pairedLine.ts';
 import { defaultProfileId, linkLine, linkable, profileChoices, promptState, takeOptions, takeValue, telegramTake } from './hub/channelScope.ts';
 import type { ProfileSummary } from '../api/profiles.ts';
@@ -132,4 +133,14 @@ test('a channel prompt box saves only a real change, refuses a too-long one and 
   for (const [draft, p, max, dirty, tooLong, canReset] of cases) {
     assert.deepEqual(promptState(draft, p, max), { dirty, tooLong, canReset }, draft);
   }
+});
+
+test('the monthly limit takes an amount from $0 to $1,000, and the spend reads as money', () => {
+  for (const [typed, want] of [['25', 25], ['$25', 25], [' 12.50 ', 12.5], ['0', 0], ['1000', 1000], ['1000.01', null], ['-1', null], ['1e3', null], ['12.345', null], ['', null], ['lots', null]] as const) {
+    assert.equal(parseLimit(typed), want, typed);
+  }
+  assert.deepEqual([limitText(25), limitText(12.5), limitText(1000)], ['$25', '$12.50', '$1,000']);
+  assert.equal(spentText({ spentUsd: 3.2, monthlyLimitUsd: 25, reservedUsd: 0 }), '$3.20 of $25 spent this month');
+  assert.equal(spentText({ spentUsd: 3.2, monthlyLimitUsd: 25, reservedUsd: 4.7 }), '$3.20 of $25 spent this month, $4.70 held for work still running');
+  assert.deepEqual([spendPrice({ usd: 1.18, estimated: false }), spendPrice({ usd: 0.004, estimated: true })], ['$1.18', 'about $0.004']);
 });

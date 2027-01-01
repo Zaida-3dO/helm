@@ -43,7 +43,7 @@ minutes count double. Never add a `push` or plain `pull_request` trigger. Everyt
 1. **Claude sign-in.** Claude is used only through the unmodified `claude` binary under the user's own account. Never read
    `~/.claude/.credentials.json` or any other token store of Claude Code's, and never call `api.anthropic.com/api/oauth/*`.
    The worker strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN` and
-   `CLAUDECODE` from the claude child's environment, except in API-key mode and these two cases:
+   `CLAUDECODE` from the claude child's environment, except in API-key mode and these three cases:
    - **A saved sign-in token** (`claude setup-token`) is sealed in Helm's credential store and handed over in
      `HELM_CLAUDE_TOKEN`, only to a process that launches claude. That process removes it from its own environment and sets
      `CLAUDE_CODE_OAUTH_TOKEN` on the claude child alone. It never reaches Helm's MCP client or the servers it starts, a chat
@@ -51,6 +51,9 @@ minutes count double. Never add a `push` or plain `pull_request` trigger. Everyt
    - **A local model server** on this machine: the chat gets its loopback address (plain http to `127.0.0.1`, `localhost` or
      `::1`; anything else is refused) and that server's own key, through `HELM_LOCAL_MODEL_KEY`. It never gets the user's
      sign-in, the saved token or an Anthropic key, and the key is never logged.
+   - **A pay-as-you-go model** (OpenRouter): the chat gets the loopback address of Helm's own relay and a token only that
+     relay knows, through the same `HELM_LOCAL_MODEL_KEY`. The service's key stays in the host, which adds it to each request
+     after checking the user's monthly limit. No Claude model is offered this way: Claude is used only as the first line says.
 
    Whatever the claude child starts (hooks, Bash commands, its own MCP servers) inherits what the child holds. Read the
    hand-over in `docs/sign-in.md` before you change any of this.

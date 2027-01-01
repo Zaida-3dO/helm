@@ -672,8 +672,12 @@ pub fn telegram_view(
 
 impl RealPort<'_> {
     /// Whether a saved model can be used for a new chat now: a Claude model always, a local one
-    /// when its server is set up and switched on and still lists it.
+    /// when its server is set up and switched on and still lists it, and a pay-as-you-go one
+    /// never: it is picked for a chat, and no chat opens on one by itself.
     fn model_usable(&self, model: &str) -> bool {
+        if model.starts_with(helm_chats::local::PAID_PREFIX) {
+            return false;
+        }
         let Some((server, name)) = helm_chats::local::split(model) else {
             return !model.starts_with(helm_chats::local::PREFIX);
         };

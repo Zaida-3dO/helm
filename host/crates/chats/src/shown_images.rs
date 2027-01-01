@@ -125,9 +125,9 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 pub struct Picture {
     name: String,
     caption: String,
-    mime: &'static str,
-    width: u32,
-    height: u32,
+    pub mime: &'static str,
+    pub width: u32,
+    pub height: u32,
     data: Vec<u8>,
     thumb: Option<(&'static str, Vec<u8>)>,
     /// The file the picture was read from; `None` for a picture that arrived as bytes.

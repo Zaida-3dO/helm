@@ -195,7 +195,7 @@ pub const TOOL_CALL_NUDGE: &str = "Helm noticed that your last reply was a tool 
 /// The note the parent gets when its child's tool calls kept coming out as text.
 pub fn tool_call_note(title: &str) -> String {
     format!(
-        "Helm noticed: your subchat \"{title}\" is on a local model whose tool calls came out as \
+        "Helm noticed: your subchat \"{title}\" is on a model whose tool calls came out as \
          text, twice in a row, so the work did not run. It is idle now. Read it, then send it a \
          message to carry on, switch its model, or take the work back."
     )

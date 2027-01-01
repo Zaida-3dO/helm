@@ -202,8 +202,28 @@ fn qmarks(n: usize) -> String {
     vec!["?"; n].join(",")
 }
 
-/// A chat, its title, model, day and sums, and whether the chat runs on a local model.
-type Row = (String, String, String, i64, Sums, bool);
+/// What answered a turn. Claude's turns come out of the plan, a local model's cost nothing, and a
+/// pay-as-you-go model's are billed by its service: three counts that are never added together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    Claude,
+    Local,
+    Paid,
+}
+
+impl Ran {
+    /// By a turn's stored `chat_turn_usage.provider`.
+    fn of(provider: &str) -> Self {
+        match provider {
+            "claude" => Self::Claude,
+            helm_chats::local::PAID_PROVIDER => Self::Paid,
+            _ => Self::Local,
+        }
+    }
+}
+
+/// A chat, its title, model, day and sums, and what those turns ran on.
+type Row = (String, String, String, i64, Sums, Ran);
 
 /// The chat ids and the note that came with resolving them.
 struct Scope {
@@ -229,7 +249,7 @@ fn read_rows(
         };
         let mut st = tx.prepare(&format!(
             "SELECT c.id, c.title, COALESCE(c.model, 'default'), (u.timestamp + ?1) / 86400000,
-                    COUNT(*), {SUMS}, u.provider <> 'claude'
+                    COUNT(*), {SUMS}, u.provider
              FROM chat_turn_usage u JOIN chats c ON c.id = u.chat_id
              WHERE {OWN_USAGE} AND u.timestamp >= ?2 AND u.timestamp < ?3 AND {pred}
              GROUP BY c.id, 3, 4, u.provider"
@@ -252,7 +272,7 @@ fn read_rows(
                     cache_write: r.get(8)?,
                     cost: r.get(9)?,
                 },
-                r.get::<_, bool>(10)?,
+                Ran::of(&r.get::<_, String>(10)?),
             ))
         })?;
         it.collect::<rusqlite::Result<Vec<Row>>>()
@@ -414,12 +434,18 @@ pub fn digest(db: &Database, a: &Value, compare: &str, env: &DigestEnv) -> ToolR
     let mut local_models: BTreeMap<String, Sums> = BTreeMap::new();
     let mut local_chats: BTreeMap<String, (String, Sums)> = BTreeMap::new();
 
+    let mut paid = Sums::default();
+
     let mut total = Sums::default();
     let mut by_model: BTreeMap<String, Sums> = BTreeMap::new();
     let mut by_day: BTreeMap<i64, Sums> = BTreeMap::new();
     let mut by_chat: BTreeMap<String, (String, Sums)> = BTreeMap::new();
-    for (id, title, model, day, s, is_local) in &rows {
-        if *is_local {
+    for (id, title, model, day, s, ran) in &rows {
+        if *ran == Ran::Paid {
+            paid.add(s);
+            continue;
+        }
+        if *ran == Ran::Local {
             local.add(s);
             local_models.entry(model.clone()).or_default().add(s);
             local_chats
@@ -495,6 +521,15 @@ pub fn digest(db: &Database, a: &Value, compare: &str, env: &DigestEnv) -> ToolR
     if local.turns > 0 {
         out["local"] = local_block(&local, &local_models, local_chats, &p);
     }
+    if paid.turns > 0 {
+        let mut m = paid.json();
+        m.remove("costUsd");
+        m.insert(
+            "note".into(),
+            json!("Turns on pay-as-you-go models, in no other figure here. What they cost is counted in dollars in Settings > Pay as you go; app_make_media with action models says what is left this month."),
+        );
+        out["paid"] = Value::Object(m);
+    }
     if let Some(s) = &scope {
         out["forChat"] = json!(s.primary);
         out["scopeChats"] = json!(s.ids.len());
@@ -558,9 +593,13 @@ pub fn chat_context(
             Some(helm_chats::turn_usage::claude_window(&model_id)),
             "the standard window for this kind of Claude model id".to_owned(),
         ),
-        (Some(_), _) => (
+        (Some(p), _) => (
             local_window(&model_id),
-            "the size the local model server last reported".to_owned(),
+            if helm_chats::local::on_card(p) {
+                "the size the local model server last reported".to_owned()
+            } else {
+                "the size the model's service lists".to_owned()
+            },
         ),
     };
     // How well this model is set up to carry a chat: what the user says it works well up to, else
@@ -610,17 +649,17 @@ fn chat_block(
 ) -> Result<Value, ToolError> {
     let mut toks = Sums::default();
     let mut cost = 0.0;
-    let mut has_local = false;
-    for (_, _, _, _, s, is_local) in rows {
+    let (mut has_local, mut has_paid) = (false, false);
+    for (_, _, _, _, s, ran) in rows {
         toks.turns += s.turns;
         toks.input += s.input;
         toks.output += s.output;
         toks.cache_read += s.cache_read;
         toks.cache_write += s.cache_write;
-        if *is_local {
-            has_local = true;
-        } else {
-            cost += s.cost;
+        match ran {
+            Ran::Claude => cost += s.cost,
+            Ran::Local => has_local = true,
+            Ran::Paid => has_paid = true,
         }
     }
     // The chat's title.
@@ -672,6 +711,10 @@ fn chat_block(
                 "weeklySharePct is an estimate: the plan reports one percentage for the whole week, split by cost since the window began across all Helm chats.".to_owned(),
             );
         }
+    } else if provider.as_deref() == Some(helm_chats::local::PAID_PROVIDER) {
+        notes.push(
+            "A chat on a pay-as-you-go model takes no share of the plan; each answer is billed by its service.".to_owned(),
+        );
     } else {
         notes.push(
             "A chat on a local model costs nothing and takes no share of the plan.".to_owned(),
@@ -686,6 +729,12 @@ fn chat_block(
     if has_local {
         notes.push(
             "A chat on a local model is in the token counts but not the cost or the weekly share."
+                .to_owned(),
+        );
+    }
+    if has_paid {
+        notes.push(
+            "Turns on a pay-as-you-go model are in the token counts but not in costUsd: what they cost is in Settings > Pay as you go."
                 .to_owned(),
         );
     }
@@ -932,7 +981,8 @@ fn totals(s: &Sums) -> CostTotals {
 /// split in proportion to cost since the window began (its reset time minus seven days), across all
 /// Helm chats. Cost rather than tokens, because cost already weighs model and cache pricing, which
 /// is closer to how the limit is spent than a raw token count. It assumes the week's usage all
-/// came through Helm.
+/// came through Helm. Turns on a pay-as-you-go model are left out: they have a count of their own,
+/// in real dollars (Settings > Pay as you go).
 pub fn cost_report(
     db: &Database,
     scope: CostScope,
@@ -973,8 +1023,9 @@ pub fn cost_report(
                     SUM(CASE WHEN u.timestamp >= ?2 THEN u.cost_usd ELSE 0.0 END),
                     u.provider <> 'claude'
              FROM chat_turn_usage u JOIN chats c ON c.id = u.chat_id
-             WHERE {chats} AND {OWN_USAGE}
-             GROUP BY c.id, u.provider"
+             WHERE {chats} AND {OWN_USAGE} AND u.provider <> '{}'
+             GROUP BY c.id, u.provider",
+            helm_chats::local::PAID_PROVIDER
         ))?;
         let lines = st
             .query_map(rusqlite::params![id, since], |r| {
@@ -1107,14 +1158,18 @@ fn local_offset_ms() -> i64 {
     chrono::Local::now().offset().local_minus_utc() as i64 * 1000
 }
 
-/// Where to look up a local model's context window by its one-string id: the chat runtime's
-/// configured servers, their last-loaded catalogues (never a request at tool or op time).
+/// Where to look up the context window of a model that is not Claude by its one-string id: the chat
+/// runtime's configured servers, their last-loaded catalogues (never a request at tool or op time),
+/// and for a pay-as-you-go model its service's list.
 pub(crate) fn local_windows(services: &helm_ipc::Services) -> impl Fn(&str) -> Option<u64> {
     let rt = services.get::<helm_chats::ChatRuntime>();
     move |model_id| {
-        helm_chats::local::split(model_id)?;
-        rt.as_ref()?
-            .local_models()?
+        let (server, model) = helm_chats::local::split(model_id)?;
+        let local = rt.as_ref()?.local_models()?;
+        if !helm_chats::local::on_card(server) {
+            return local.window(server, model);
+        }
+        local
             .catalogue(false)
             .into_iter()
             .find(|m| m.id == model_id)
@@ -1546,7 +1601,11 @@ mod tests {
             let usage = json!({"inputTokens": i, "outputTokens": o, "cacheReadTokens": 1,
                                "cacheWriteTokens": 2, "costUsd": c});
             // The provider is the one the turn ran on, which a fixture's local chat is.
-            let provider = if chat == "loc" { "local" } else { "claude" };
+            let provider = match chat {
+                "loc" => "local",
+                "pay" => "openrouter",
+                _ => "claude",
+            };
             let raw = json!({"type": "usage", "id": key, "timestamp": ts, "nativeSession": sess,
                              "usage": usage, "running": usage, "provider": provider});
             helm_chats::session_log::project(tx, dir.path(), chat, raw.as_object().unwrap(), 1)
@@ -1578,6 +1637,13 @@ mod tests {
                 [],
             )?;
             turn(tx, "loc", "s", "s:9", 10 * DAY_MS, 1_000_000, 100_000, 0.0)?;
+            // And one on a pay-as-you-go model, with the cost Claude Code guesses for it.
+            tx.execute(
+                "INSERT INTO chats(id, project_id, title, provider, model, created_at, updated_at)
+                 VALUES ('pay', 'p', 'Paid one', 'openrouter', 'z-ai/glm-5', 1, 1)",
+                [],
+            )?;
+            turn(tx, "pay", "s", "s:p", 10 * DAY_MS, 300, 30, 7.0)?;
             turn(tx, "a", "s", "s:1", 10 * DAY_MS, 100, 10, 0.5)?;
             turn(tx, "a", "s", "s:2", 9 * DAY_MS, 50, 5, 0.25)?;
             turn(tx, "b", "s", "s:3", 9 * DAY_MS, 7, 1, 0.01)?;
@@ -1634,6 +1700,11 @@ mod tests {
             (l["wouldCostUsd"].as_f64().unwrap() - 3.000_005_2).abs() < 1e-9,
             "{l}"
         );
+        // So is the paid one, with its tokens and no guessed cost.
+        assert_eq!(all["paid"]["inputTokens"], 300);
+        assert!(all["paid"].get("costUsd").is_none(), "{}", all["paid"]);
+        let report = cost_report(&db, CostScope::Chat, "pay", None, "sonnet", now).unwrap();
+        assert!(report.chats.is_empty(), "{report:?}");
         assert_eq!(l["byModel"][0]["model"], "qwen3:8b");
         assert_eq!(l["chats"][0]["title"], "Local one");
         let haiku = digest(&db, &json!({"range": "7d"}), "haiku", &env).unwrap();

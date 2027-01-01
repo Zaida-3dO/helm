@@ -3,7 +3,8 @@
 export type Json = Record<string, unknown>;
 
 /**
- * A chat that runs on a local model server instead of Anthropic's. The key is not here: the host
+ * A chat that runs on a local model server, or through Helm's relay to a pay-as-you-go one, instead
+ * of Anthropic's. The key (for a paid model, the relay's token) is not here: the host
  * hands it to the worker in HELM_LOCAL_MODEL_KEY, which the worker reads once and removes.
  */
 export interface LocalLaunch {
@@ -17,6 +18,9 @@ export interface LocalLaunch {
   thinkingTokens?: number;
   /** Whether the model can view pictures; absent when nobody can tell. `false` refuses a Read of a picture file. */
   vision?: boolean;
+  /** A pay-as-you-go model behind Helm's own relay on this machine, not a server that shares the
+   * graphics card: it keeps Claude Code's usual waits and is tried again only a few times. */
+  paid?: boolean;
 }
 
 export interface ClaudeLaunch {

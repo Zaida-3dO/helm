@@ -991,6 +991,16 @@ pub fn upkeep(db: &Database, kinds: &AllowKinds, now: i64) -> Result<Upkeep, Api
     .map_err(|e| ApiError::internal(e.to_string()))
 }
 
+/// Take back a request nobody has answered: its card goes, and its chat, which took it back, is
+/// told nothing. `false` when it was answered or had run out already.
+pub fn withdraw(tx: &Transaction<'_>, request_id: &str, now: i64) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
+        "UPDATE consent_requests SET state = 'expired', delivered_at = ?2
+         WHERE id = ?1 AND state = 'pending'",
+        params![request_id, now],
+    )? == 1)
+}
+
 pub fn mark_delivered(db: &Database, request_id: &str, now: i64) -> Result<(), ApiError> {
     db.write::<_, rusqlite::Error>(|tx| {
         tx.execute(

@@ -17,6 +17,11 @@ pub enum Fault {
     Service,
     /// The local model server could not be reached, was still loading, or failed.
     LocalServer,
+    /// A pay-as-you-go model was not asked, or not answered, over money: no key is saved, the
+    /// monthly limit is reached, or the person's account with the service is empty.
+    Paid,
+    /// The service of a pay-as-you-go model answered with a failure of its own.
+    PaidService,
     /// The worker or Claude Code went away in the middle of a turn.
     WorkerExit,
     /// The turn never began: the worker or Claude Code did not start, or did not take the message.
@@ -59,6 +64,31 @@ pub struct Plan {
     pub advice: &'static str,
 }
 
+/// What a fault is read against: the thing the chat's model runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum On {
+    Claude,
+    /// A server on this PC: a refused connection or a server error is its own, not the internet's.
+    Local,
+    /// A pay-as-you-go service, asked through Helm's relay.
+    Paid,
+}
+
+impl On {
+    /// By the chat's stored `provider`.
+    pub fn of(provider: &str) -> Self {
+        if !crate::local::not_claude(provider) {
+            Self::Claude
+        } else if provider == crate::local::PAID_PROVIDER {
+            Self::Paid
+        } else {
+            Self::Local
+        }
+    }
+}
+
+/// How the relay begins every answer that is about money, so it is read as [`Fault::Paid`].
+pub const PAID_STOPPED: &str = "Pay as you go:";
 /// How the end of a turn whose local model server kept failing begins.
 pub(crate) const SERVER_KEPT_FAILING: &str = "The local model server kept failing for";
 /// The worker's answer to a message that reached it while it was closing.
@@ -69,10 +99,12 @@ const MIN: i64 = 60 * SEC;
 const SEND: &str = "Send a message when you want it to go on.";
 
 impl Fault {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Connection,
         Self::Service,
         Self::LocalServer,
+        Self::Paid,
+        Self::PaidService,
         Self::WorkerExit,
         Self::Start,
         Self::Limit,
@@ -89,6 +121,8 @@ impl Fault {
             Self::Connection => "connection",
             Self::Service => "service",
             Self::LocalServer => "local-server",
+            Self::Paid => "paid",
+            Self::PaidService => "paid-service",
             Self::WorkerExit => "worker-exit",
             Self::Start => "start",
             Self::Limit => "limit",
@@ -113,7 +147,8 @@ impl Fault {
         use Weight::{High, Known, Normal};
         match self {
             Self::Connection => plan(&[20 * SEC, MIN, 5 * MIN], false, Normal, SEND),
-            Self::Service => plan(&[2 * MIN, 5 * MIN, 15 * MIN], true, Normal, SEND),
+            Self::Service | Self::PaidService => plan(&[2 * MIN, 5 * MIN, 15 * MIN], true, Normal, SEND),
+            Self::Paid => plan(&[], false, Normal, "Raise the limit or add credit in Settings > Pay as you go."),
             Self::LocalServer => plan(
                 &[30 * SEC, 2 * MIN, 5 * MIN, 15 * MIN], true, Normal,
                 "Check the server in Settings > Local models, or give the chat another model.",
@@ -139,6 +174,8 @@ impl Fault {
             Self::Connection => "The connection was lost",
             Self::Service => "Claude's service failed",
             Self::LocalServer => "The local model did not answer",
+            Self::Paid => "The pay-as-you-go model was not asked",
+            Self::PaidService => "The model's service failed",
             Self::WorkerExit => "Claude Code stopped unexpectedly",
             Self::Start => "Claude Code did not start",
             Self::Limit => "Claude's plan allowance is used up",
@@ -151,9 +188,9 @@ impl Fault {
     }
 }
 
-/// Which fault `error` is. `local`: the chat runs on a local model server, whose refused
-/// connections and server errors are that server's own, not the internet's.
-pub fn read(error: &str, local: bool) -> Fault {
+/// Which fault `error` is, for a chat that runs on `on`.
+pub fn read(error: &str, on: On) -> Fault {
+    let local = on == On::Local;
     // A notice Helm built keeps the raw error after its first line; the first line is the news.
     if error.starts_with(crate::outage::PLAN_LIMIT_HEAD) {
         return Fault::Limit;
@@ -163,10 +200,14 @@ pub fn read(error: &str, local: bool) -> Fault {
     let api = e.contains("api error") || e.contains("request failed");
     let code = |codes: &[&str]| api && codes.iter().any(|c| has_number(&e, c));
 
+    // The money, before anything else: the relay says so in words of its own.
+    if on == On::Paid && e.contains(&PAID_STOPPED.to_ascii_lowercase()) {
+        return Fault::Paid;
+    }
     // The plan: "You've hit your session limit", "... weekly limit", "... monthly spend limit",
-    // "usage limit reached". A local server has no such thing.
+    // "usage limit reached". Only Claude has such a thing.
     let hit = any(&["hit your ", "reached your "]) && e.contains("limit");
-    if !local && (hit || any(&["usage limit reached", "out of extra usage"])) {
+    if on == On::Claude && (hit || any(&["usage limit reached", "out of extra usage"])) {
         return Fault::Limit;
     }
     if crate::model_refusal::refused_by_turn(error).is_some()
@@ -210,11 +251,14 @@ pub fn read(error: &str, local: bool) -> Fault {
     }
     // A refresh that lost a race with another program is a moment's trouble; any other sign-in
     // failure is a real sign-out.
-    if e.contains("failed to refresh oauth token") {
-        return Fault::Service;
-    }
-    if is_sign_in(&e) {
-        return Fault::SignIn;
+    let refresh = e.contains("failed to refresh oauth token");
+    if refresh || is_sign_in(&e) {
+        return match (on, refresh) {
+            // No sign-in is used here: what reads like one is the way to the service failing.
+            (On::Paid, _) => Fault::PaidService,
+            (_, true) => Fault::Service,
+            (_, false) => Fault::SignIn,
+        };
     }
     if any(&[
         "claude exited unexpectedly",
@@ -276,10 +320,13 @@ pub fn read(error: &str, local: bool) -> Fault {
         "stream idle timeout",
     ]);
     if server || line {
-        return match (local, server) {
-            (true, _) => Fault::LocalServer,
-            (false, true) => Fault::Service,
-            (false, false) => Fault::Connection,
+        return match (on, server) {
+            (On::Local, _) => Fault::LocalServer,
+            (On::Claude, true) => Fault::Service,
+            // The relay itself is on this PC: the line it reports lost is the internet's.
+            (On::Paid, _) if line => Fault::Connection,
+            (On::Paid, _) => Fault::PaidService,
+            (On::Claude, false) => Fault::Connection,
         };
     }
     if code(&["400", "403", "404", "413", "422"]) || e.contains("invalid_request") {
@@ -326,7 +373,7 @@ mod tests {
     #[test]
     #[rustfmt::skip]
     fn every_error_has_one_reading() {
-        // (the error, on Claude, on a local server)
+        // (the error, on Claude, on a local server); the pay-as-you-go readings are below.
         let rows = [
             ("You've hit your session limit · resets 1:40am (Europe/Paris)", F::Limit, F::Unknown),
             ("You've hit your 5-hour limit · resets 1am", F::Limit, F::Unknown),
@@ -365,8 +412,31 @@ mod tests {
             ("The task ended without completing.", F::Unknown, F::Unknown),
         ];
         for (error, claude, local) in rows {
-            assert_eq!(read(error, false), claude, "{error}");
-            assert_eq!(read(error, true), local, "local: {error}");
+            assert_eq!(read(error, On::Claude), claude, "{error}");
+            assert_eq!(read(error, On::Local), local, "local: {error}");
+            // Money aside, a pay-as-you-go service fails as Claude's does, under its own name, and
+            // has no plan to use up and nobody to sign in.
+            let paid = match claude {
+                F::Service | F::SignIn => F::PaidService,
+                F::Limit if !error.starts_with(crate::outage::PLAN_LIMIT_HEAD) => F::Unknown,
+                same => same,
+            };
+            assert_eq!(read(error, On::Paid), paid, "paid: {error}");
+        }
+        for (error, paid) in [
+            ("API Error: 400 Pay as you go: the monthly limit of $25 is reached.", F::Paid),
+            ("Pay as you go: no OpenRouter key is saved.", F::Paid),
+            ("API Error: 502 Connection error: OpenRouter could not be reached.", F::Connection),
+        ] {
+            assert_eq!(read(error, On::Paid), paid, "{error}");
+        }
+        for (provider, on) in [
+            ("", On::Claude),
+            ("ollama", On::Local),
+            ("image", On::Local),
+            ("openrouter", On::Paid),
+        ] {
+            assert_eq!(On::of(provider), on, "{provider}");
         }
         for f in Fault::ALL {
             assert_eq!(Fault::parse(f.as_str()), f);

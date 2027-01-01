@@ -987,9 +987,7 @@ pub(crate) fn check_target(
             let (server, _) = crate::local::columns(Some(m)).map_err(ApiError::bad_args)?;
             if let Some(server) = &server {
                 if rt.local_models().is_some_and(|l| !l.knows(server)) {
-                    return Err(ApiError::bad_args(
-                        "That local model server is not set up. Add it in Settings > Local models.",
-                    ));
+                    return Err(ApiError::bad_args(crate::paid::not_set_up(server)));
                 }
             }
             Some(m.to_owned())

@@ -176,15 +176,22 @@ export function localPinnedEnv(local: LocalLaunch): Record<string, string> {
     ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
     CLAUDE_CODE_SUBAGENT_MODEL: model,
     ...Object.fromEntries(OTHER_PROVIDERS.map((k) => [k, "0"])),
-    // A request can wait a long time for the graphics card, so a chat standing in line, or a
-    // sub-agent of it, must outlast three limits of Claude Code's: ten minutes for a whole request
-    // (an hour here), five minutes without a word from the server (30, the most it allows), and ten
-    // tries at a server that is busy or away (now hundreds, over many hours).
-    API_TIMEOUT_MS: "3600000",
-    CLAUDE_STREAM_IDLE_TIMEOUT_MS: "1800000",
-    CLAUDE_CODE_RETRY_WATCHDOG: "1",
+    ...(local.paid === true ? PAID_WAITS : CARD_WAITS),
   };
 }
+
+/** A request can wait a long time for the graphics card, so a chat standing in line, or a sub-agent
+ * of it, must outlast three limits of Claude Code's: ten minutes for a whole request (an hour here),
+ * five minutes without a word from the server (30, the most it allows), and ten tries at a server
+ * that is busy or away (now hundreds, over many hours). */
+const CARD_WAITS = {
+  API_TIMEOUT_MS: "3600000",
+  CLAUDE_STREAM_IDLE_TIMEOUT_MS: "1800000",
+  CLAUDE_CODE_RETRY_WATCHDOG: "1",
+} as const;
+
+/** Each try at a paid model may cost money, so there are few of them. */
+const PAID_WAITS = { CLAUDE_CODE_MAX_RETRIES: "3" } as const;
 
 /** Refusals that say the prompt outgrew the model's window (the server's own wording, matched loosely).
  * The renderer matches the same phrasings to pick which banner an interrupted chat shows; keep the two

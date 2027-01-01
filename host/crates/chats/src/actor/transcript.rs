@@ -173,6 +173,8 @@ impl Actor {
     /// The turn's result: record what it used as a `usage` entry (see [`crate::turn_usage`]).
     pub(super) fn on_turn_usage(&mut self, v: &Value) {
         let main = crate::turn_usage::parse(v).unwrap_or_default();
+        // A local turn costs nothing. What a pay-as-you-go one costs is counted where the service
+        // answers, never from Claude Code's guess for a model it does not know.
         let local = self.launched_local.is_some();
         let turn = match v.get("running").and_then(crate::turn_usage::parse) {
             Some(running) => {
@@ -220,7 +222,14 @@ impl Actor {
             native_session: self.native_session.clone(),
             usage: turn,
             running: self.cost_base.clone(),
-            provider: Some(if local { "local" } else { "claude" }.to_owned()),
+            provider: Some(
+                match &self.launched_local {
+                    None => "claude",
+                    Some((server, _)) if crate::local::on_card(server) => "local",
+                    Some(_) => crate::local::PAID_PROVIDER,
+                }
+                .to_owned(),
+            ),
             model,
             context_window: window,
         }));

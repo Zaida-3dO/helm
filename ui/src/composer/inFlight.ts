@@ -55,15 +55,15 @@ export interface InFlightContext {
   held?: boolean;
 }
 
-/** Whose model reads a waiting message: a local chat's own model, named where its name is known. */
+/** Whose model reads a waiting message: one that is not Claude is named where its name is known. */
 export interface Reader {
-  local: boolean;
+  notClaude: boolean;
   name?: string | null;
 }
 
-/** The plain waiting sentence. A local chat never says Claude: it names its model, or says "The model". */
+/** The plain waiting sentence. Only a Claude chat says Claude: any other names its model, or says "The model". */
 export function nextStepLine(reader?: Reader): string {
-  if (!reader?.local) return 'Claude reads it at its next step';
+  if (!reader?.notClaude) return 'Claude reads it at its next step';
   return `${reader.name || 'The model'} reads it at its next step`;
 }
 

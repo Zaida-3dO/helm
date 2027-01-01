@@ -357,6 +357,11 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 "A picture model cannot be the default for new chats: pick a text model.",
             ));
         }
+        if m.trim().starts_with(crate::local::PAID_PREFIX) {
+            return Err(ApiError::bad_args(
+                "A pay-as-you-go model cannot be the default for new chats: pick it for each chat that should use it.",
+            ));
+        }
     }
     if let Some(x) = p.executable.as_deref() {
         let x = x.trim();
@@ -685,37 +690,36 @@ mod tests {
             .unwrap()
             .iter()
             .all(|m| !m["bestFor"].as_str().unwrap_or("").is_empty()));
-        // A picture model can never be the default for new chats: a save refuses it, and a stored
-        // one (an older install, or a chat's direct write) starts the chat on Claude's default.
-        let bad = api("runtime_settings_save", json!({"model": "image/ming"}))
-            .await
-            .unwrap_err();
-        assert_eq!(bad.code, "bad_args");
-        h.db.write(|tx| {
-            helm_core::prefs::set_raw(
-                tx,
-                NEW_CHAT,
-                &json!({"harness": "claude", "model": "image/ming", "effort": "high"}),
-            )
-            .map_err(|_| rusqlite::Error::InvalidQuery)
-        })
-        .unwrap();
-        let pic = api("chat_create", json!({"cwd": h.work.to_string_lossy()}))
-            .await
+        // Neither a picture model nor one billed by the answer can be the default for new chats: a
+        // save refuses it, and a stored one (an older install, or a chat's direct write) starts the
+        // chat on Claude's default.
+        for never in ["image/ming", "openrouter/z-ai/glm-5"] {
+            let bad = api("runtime_settings_save", json!({"model": never}))
+                .await
+                .unwrap_err();
+            assert_eq!(bad.code, "bad_args", "{never}");
+            h.db.write(|tx| {
+                helm_core::prefs::set_raw(
+                    tx,
+                    NEW_CHAT,
+                    &json!({"harness": "claude", "model": never, "effort": "high"}),
+                )
+                .map_err(|_| rusqlite::Error::InvalidQuery)
+            })
             .unwrap();
-        assert_eq!(
-            pic["model"],
-            Value::Null,
-            "an image model is never the default"
-        );
-        let cat = api("model_catalogue", json!({"harness": "claude"}))
-            .await
-            .unwrap();
-        assert_eq!(
-            cat["defaultModel"],
-            Value::Null,
-            "and the picker is not told it is"
-        );
+            let made = api("chat_create", json!({"cwd": h.work.to_string_lossy()}))
+                .await
+                .unwrap();
+            assert_eq!(made["model"], Value::Null, "{never} is never the default");
+            let cat = api("model_catalogue", json!({"harness": "claude"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                cat["defaultModel"],
+                Value::Null,
+                "and the picker is not told {never} is"
+            );
+        }
         // The last effort kept per model is a runtime test: it needs the chat runtime.
         // Other fields of the preference survive a save.
         h.db.write(|tx| {

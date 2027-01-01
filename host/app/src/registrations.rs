@@ -33,6 +33,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_github::register_ops(reg);
     helm_webtools::register_ops(reg);
     helm_imagegen::register_ops(reg);
+    helm_paid::register_ops(reg);
     helm_saved::register_ops(reg);
     helm_library::register_ops(reg);
     helm_logins::register_ops(reg);
@@ -75,6 +76,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_waits::register_migrations(reg);
     helm_webtools::register_migrations(reg);
     helm_imagegen::register_migrations(reg);
+    helm_paid::register_migrations(reg);
     helm_saved::register_migrations(reg);
     helm_library::register_migrations(reg);
     helm_logins::register_migrations(reg);
@@ -110,6 +112,9 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // The question gate, installed on the chat runtime before any chat can raise a card.
     helm_gatekeeper::register_services(services, events);
     helm_localmodels::register_services(services, events);
+    // The pay-as-you-go service, and the one door chats reach every model but Claude through.
+    helm_paid::register_services(services, events);
+    install_models(services);
     // The Spanish layer: the learner and its timer. After the local models, before the relay.
     helm_spanish::register_services(services, events);
     // The live-dictation session slot the composer's microphone drives.
@@ -211,6 +216,9 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
             img.private_roots().to_vec(),
         ));
     }
+    extensions.push(helm_paid::settings_extension(
+        services.get::<helm_paid::Paid>(),
+    ));
     // What a chat may only stage for the user to approve: where the voice goes for dictation.
     extensions.push(helm_dictation::ext::settings_extension());
     // Servers a chat has opted in to plain http on the private network, with Undo.
@@ -431,6 +439,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_usage::register_host_tools(&mut reg);
     helm_localmodels::register_host_tools(&mut reg);
     helm_webtools::register_host_tools(&mut reg);
+    helm_paid::register_host_tools(&mut reg);
     helm_skills::register_host_tools(&mut reg);
     helm_dictation::register_host_tools(&mut reg);
     helm_desktop::register_host_tools(&mut reg);
@@ -499,6 +508,21 @@ impl helm_skills::launch::ChatLookup for RuleFacts {
     }
 }
 
+/// Give the chats their models: the local servers, with the pay-as-you-go ones beside them where
+/// that service is in place.
+fn install_models(services: &Services) {
+    let (Some(rt), Some(local)) = (
+        services.get::<helm_chats::ChatRuntime>(),
+        services.get::<helm_localmodels::LocalService>(),
+    ) else {
+        return;
+    };
+    match services.get::<helm_paid::Paid>() {
+        Some(paid) => rt.set_local_models(helm_paid::router::Router::new(local, paid)),
+        None => rt.set_local_models(local),
+    }
+}
+
 /// Attach host tools to the chat runtime once the op dispatcher exists.
 pub fn attach_host_tools(
     runtime: &helm_chats::ChatRuntime,
@@ -524,6 +548,8 @@ pub fn attach_host_tools(
     // The plan-usage meter's own reads, and when a chat the plan's limits stopped may go on.
     helm_usage::start(runtime, &dispatcher.ctx().services);
     helm_localmodels::start(runtime, dispatcher);
+    // Clips and pictures that were being made when Helm last stopped.
+    helm_paid::start(runtime, &dispatcher.ctx().services);
     // The outbound line to the hub (off until a connection is saved).
     helm_relay::start(
         runtime.handle(),
@@ -661,6 +687,7 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
     helm_mcp::server_change::register_allow_kinds(&mut k);
     helm_memindex::register_allow_kinds(&mut k);
     helm_logins::register_allow_kinds(&mut k);
+    helm_paid::register_allow_kinds(&mut k);
     k
 }
 
@@ -914,6 +941,7 @@ mod host_tool_tests {
             "app_usage_summary",
             "app_gpu",
             "app_watch_video",
+            "app_make_media",
             "app_list_knowledge",
             "app_save_rule",
             "app_save_memory",
@@ -1167,8 +1195,9 @@ mod surface_tests {
             // One more for app_palettes, one for app_health: never core, read by the phone app.
             // One more for app_logins: never core, found on demand under logins.
             // One more for app_spanish_votes: never core, read by the scheduled review.
-            ("default", LaunchKeys::default(), 12_500, 62),
-            ("everything on", everything_on(), 13_500, 74),
+            // One more for app_make_media: never core, found on demand under media.
+            ("default", LaunchKeys::default(), 12_500, 63),
+            ("everything on", everything_on(), 13_500, 75),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

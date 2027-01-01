@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { catalogueChoices, commitPatch, effortKind, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localModelChoices, localModelName, localNote, localServerId, modelRows, nextChoice, openGroupsFor, resolveModel, shortName, starFor, stepEffort, thinkingLabel, triggerLabel, triggerParts, UNLOADED_HINT, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
+import { catalogueChoices, commitPatch, effortKind, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localModelChoices, localModelName, localNote, localServerId, modelRows, nextChoice, openGroupsFor, PAID_GROUP, PAID_KEY_HINT, paidPrice, resolveModel, shortName, starFor, stepEffort, thinkingLabel, triggerLabel, triggerParts, UNLOADED_HINT, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
 import { afterTurn, newPick, permissionTooltip, pickedMode, setPickedMode, shownMode } from './permission.ts';
 import { sendLabel } from './keymap.ts';
 import { prettyLocalModelId, prettyModelName } from '../state/localModel.ts';
-import { ensureLabels, invalidateLocalLabels, modelDisplayName, primeLocalLabels } from '../state/modelNames.ts';
+import { ensureLabels, invalidateLocalLabels, modelDisplayName, primeCatalogueLabels, primeLocalLabels } from '../state/modelNames.ts';
 import { foldBand, holdHeading, restsOn } from '../ui/pickerHold.ts';
 import type { Api } from '../api/client.ts';
 import type { ModelCatalogue } from '../api/types.ts';
@@ -21,6 +21,7 @@ const cat: ModelCatalogue = {
   local: [],
   offServers: [],
   images: [],
+  paid: [],
   defaultModel: null,
   lastEfforts: {},
 };
@@ -165,7 +166,7 @@ test('the picker rows: no row for the CLI default, stars, effort only where a mo
     images: [{ id: 'image/ming', name: 'Ming', status: 'running', bestFor: 'Makes pictures from a description' }],
     lastEfforts: { haiku: 'low', opus: 'medium', 'local/strata/qwen-coder': 'high' },
   };
-  const rows = modelRows(withDefault, 'opus', { pictures: true });
+  const rows = modelRows(withDefault, 'opus', { ownChat: true });
   // No "Default" row; every row has a best-for line, an older host's empty one filled from what is known.
   assert.equal(rows.some((r) => r.id === 'default'), false);
   assert.deepEqual(rows.filter((r) => !r.bestFor).map((r) => r.id), []);
@@ -331,6 +332,10 @@ test('model display names: the settings alias first, else the name made from the
   assert.equal(modelDisplayName('local/strata/gemma-3-27b-it-q4_k_m'), 'Gemma 3');
   // A Claude id has no name of its own here; the catalogue carries those.
   assert.equal(modelDisplayName('opus'), null);
+  // A pay-as-you-go model: the catalogue's name once it has been read, the short name of its id before.
+  assert.equal(modelDisplayName('openrouter/z-ai/glm-5.2'), 'Glm 5.2');
+  primeCatalogueLabels({ paid: [{ id: 'openrouter/z-ai/glm-5.2', name: 'GLM 5.2' }] });
+  assert.equal(modelDisplayName('openrouter/z-ai/glm-5.2'), 'GLM 5.2');
   // Another PC's labels come from that PC's own list, so its aliases show here as they do there.
   const api = (async (op: string) => {
     if (op === 'model_catalogue') return { local: [{ id: 'local/strata/qwen3.8-coder-iq3_s', name: 'Rex' }] };
@@ -394,7 +399,7 @@ test('pictures: image models are ordinary rows under their own heading, only for
   // A new chat: every image row choosable, marked "image only" with how ComfyUI stands on one short
   // line, and its tooltip naming the loaded text model it unloads while it makes pictures. Image
   // generation switched off points at Settings.
-  const fresh = modelRows(withImages, 'opus', { pictures: true });
+  const fresh = modelRows(withImages, 'opus', { ownChat: true });
   const pics = fresh.filter((r) => r.group === 'Pictures');
   const unloads = 'Unloads Qwen Flash while it makes pictures.';
   assert.deepEqual(
@@ -408,19 +413,19 @@ test('pictures: image models are ordinary rows under their own heading, only for
   );
   assert.equal(loadedLocalName(withImages), 'Qwen Flash');
   // Nothing loaded: no unload hint.
-  const idle = modelRows({ ...withImages, local: [] }, 'opus', { pictures: true }).find((r) => r.id === 'image/ming')!;
+  const idle = modelRows({ ...withImages, local: [] }, 'opus', { ownChat: true }).find((r) => r.id === 'image/ming')!;
   assert.deepEqual([idle.detail, idle.hint], ['ComfyUI running', undefined]);
   // A text chat that has started: the image rows are greyed, with the reason in view and in the tooltip.
-  const started = modelRows(withImages, 'opus', { pictures: true, started: true }).filter((r) => r.picture);
+  const started = modelRows(withImages, 'opus', { ownChat: true, started: true }).filter((r) => r.picture);
   assert.deepEqual([...new Set(started.map((r) => [r.disabled, r.detail].join(' | ')))], ['true | only in a new chat']);
   assert.match(started[0]!.hint ?? '', /Start a new chat/);
   // A picture chat that has started can still move to a text model, or to another image model.
-  const pictureChat = modelRows(withImages, 'image/ming', { pictures: true, started: true });
+  const pictureChat = modelRows(withImages, 'image/ming', { ownChat: true, started: true });
   assert.equal(pictureChat.some((r) => r.disabled && r.id !== 'local/office/big:30b'), false);
   // A picture chat on an image model no longer listed keeps it, greyed, under Pictures.
-  assert.deepEqual(modelRows(cat, 'image/gone', { pictures: true }).map((r) => [r.id, r.group, r.disabled]).at(-1), ['image/gone', 'Pictures', true]);
+  assert.deepEqual(modelRows(cat, 'image/gone', { ownChat: true }).map((r) => [r.id, r.group, r.disabled]).at(-1), ['image/gone', 'Pictures', true]);
   // Only Claude and Pictures: still two sections, so the headings stay.
-  assert.deepEqual([...new Set(modelRows({ ...cat, images: withImages.images }, 'opus', { pictures: true }).map((r) => r.group))], ['Claude', 'Pictures']);
+  assert.deepEqual([...new Set(modelRows({ ...cat, images: withImages.images }, 'opus', { ownChat: true }).map((r) => r.group))], ['Claude', 'Pictures']);
   // A picture chat's trigger is the image model's name alone: it has no effort.
   assert.deepEqual(triggerParts('Ming-Image', 'xhigh', false, true), { name: 'Ming-Image', rest: '' });
   // A switch onto a local model that is not loaded unloads the loaded one, so the picker asks first.
@@ -433,6 +438,33 @@ test('pictures: image models are ordinary rows under their own heading, only for
   ] as const) assert.equal(unloadsFor(withImages, target), want, target);
   assert.equal(unloadsFor({ local: [] }, 'local/strata/qwen-coder'), null, 'nothing loaded: nothing to ask');
   assert.equal(unloadsFor(null, 'local/strata/qwen-coder'), null);
+});
+
+test('pay as you go: a section of its own with the price on each row, never a default, and a way to the key until it is saved', () => {
+  const glm = { id: 'openrouter/z-ai/glm-5.2', name: 'GLM 5.2', maker: 'Z.ai', inputUsdPerM: 1.4, outputUsdPerM: 4.4, contextTokens: 200_000, vision: false, ready: true };
+  const small = { id: 'openrouter/mistralai/small', name: 'Small', maker: 'Mistral', inputUsdPerM: 0.075, outputUsdPerM: 0.3, contextTokens: 1_048_576, vision: true, ready: false };
+  const withPaid: ModelCatalogue = { ...localCat, paid: [glm, small] };
+  const rows = modelRows(withPaid, 'opus', { ownChat: true });
+  assert.deepEqual(
+    rows.filter((r) => r.group === PAID_GROUP).map((r) => [r.id, r.detail, r.bestFor, r.disabled, r.opensSettings ?? null, r.hint ?? null, starFor(r, glm.id)]),
+    [
+      [glm.id, '$1.40 in · $4.40 out', 'Z.ai · 200k context', false, null, 'In US dollars per million tokens it reads and writes', null],
+      [small.id, '$0.075 in · $0.30 out', 'Mistral · 1M context', false, 'payg', PAID_KEY_HINT, null],
+    ],
+  );
+  assert.equal(paidPrice({ inputUsdPerM: 0, outputUsdPerM: 0 }), 'free');
+  assert.deepEqual(filterRows(rows, 'openrouter').map((r) => r.id), [glm.id, small.id]);
+  assert.deepEqual(openGroupsFor(rows, glm.id), [PAID_GROUP]);
+  // Nothing that picks a default or runs by itself is offered one.
+  assert.equal(modelRows(withPaid, 'opus').some((r) => r.paid), false);
+  assert.equal(catalogueChoices(withPaid).some((c) => c.id.startsWith('openrouter/')), false);
+  // A chat whose model was taken off the list keeps it, by the short name made from its id.
+  const gone = modelRows(localCat, 'openrouter/z-ai/glm-4.9', { ownChat: true }).find((r) => r.paid)!;
+  assert.deepEqual([gone.title, gone.group, gone.disabled, gone.detail], ['Glm 4.9', PAID_GROUP, true, 'not in the list now']);
+  // It is neither local nor Claude: its stops set thinking, and it unloads nothing from the graphics card.
+  assert.deepEqual([isLocalModel(glm.id), isPictureModel(glm.id), effortKind(glm.id), unloadsFor(withPaid, glm.id)], [false, false, 'thinking', null]);
+  // An older host on another PC lists none.
+  assert.equal(modelRows({ ...withPaid, paid: undefined } as unknown as ModelCatalogue, 'opus', { ownChat: true }).some((r) => r.paid), false);
 });
 
 test('the picker is as tall as its rows, and the clicked heading stays put as far as there is room', () => {

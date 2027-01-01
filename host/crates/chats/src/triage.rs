@@ -303,8 +303,8 @@ pub struct Cand {
     /// Addressed or snoozed since the last activity.
     pub quiet: bool,
     pub has_request: bool,
-    /// The chat runs on a local model. The check sends the end of the chat to Claude's small
-    /// model, so a local chat's words never go there.
+    /// The chat runs on a model that is not Claude. The check sends the end of the chat to
+    /// Claude's small model, so a local chat's words never go there.
     pub local: bool,
     /// The later of the chat's last update and its last worker output.
     pub stamp: i64,
@@ -400,13 +400,15 @@ fn candidates(tx: &Transaction<'_>, needs: &Needs, now: i64) -> rusqlite::Result
                   OR EXISTS(SELECT 1 FROM chat_completions k WHERE k.chat_id = c.id AND k.read = 0), ",
         crate::quiet_sql!(),
         ", EXISTS(SELECT 1 FROM messages x WHERE x.chat_id = c.id AND x.role = 'user' AND x.active = 1 AND x.text <> ''), \
-           MAX(c.updated_at, COALESCE(a.last_activity_at, 0)), t.stamp, c.provider IS NOT NULL,            COALESCE(t.checked_at, 0), COALESCE(t.failed, 0), COALESCE(t.tries, 0), {helpers}, t.kind \
+           MAX(c.updated_at, COALESCE(a.last_activity_at, 0)), t.stamp, {not_claude}, \
+           COALESCE(t.checked_at, 0), COALESCE(t.failed, 0), COALESCE(t.tries, 0), {helpers}, t.kind \
          FROM chats c LEFT JOIN chat_activity a ON a.chat_id = c.id \
                       LEFT JOIN chat_triage t ON t.chat_id = c.id \
          WHERE MAX(c.updated_at, COALESCE(a.last_activity_at, 0)) > ?1 - ?2 \
          ORDER BY COALESCE(t.checked_at, 0), MAX(c.updated_at, COALESCE(a.last_activity_at, 0)) DESC \
          LIMIT 200"
         ),
+        not_claude = crate::local::not_claude_sql("c.provider"),
         helpers = helpers_working_sql(tx)?
     ))?;
     let rows = st.query_map(params![now, WINDOW_MS], |r| {

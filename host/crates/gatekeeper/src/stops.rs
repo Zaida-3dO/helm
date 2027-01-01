@@ -544,8 +544,10 @@ impl StopGate {
         let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
         self.db.snapshot(|tx| {
             let (title, model, local): (String, Option<String>, bool) = tx.query_row(
-                "SELECT title, model, provider IS NOT NULL AND provider != '' FROM chats
-                 WHERE id = ?1",
+                &format!(
+                    "SELECT title, model, {} FROM chats WHERE id = ?1",
+                    helm_chats::local::not_claude_sql("provider")
+                ),
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
@@ -1043,11 +1045,15 @@ fn phone_of(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<(Optio
 /// no server is asked.
 fn local_working(tx: &rusqlite::Connection) -> rusqlite::Result<i64> {
     tx.query_row(
-        "SELECT COUNT(*) FROM chats c
-         WHERE c.provider IS NOT NULL AND c.archived = 0
-           AND (c.status IN ('starting', 'running', 'stopping')
-                OR EXISTS(SELECT 1 FROM submissions s
-                          WHERE s.chat_id = c.id AND s.state IN ('saved', 'dispatching', 'accepted')))",
+        &format!(
+            "SELECT COUNT(*) FROM chats c
+             WHERE {} AND c.archived = 0
+               AND (c.status IN ('starting', 'running', 'stopping')
+                    OR EXISTS(SELECT 1 FROM submissions s
+                              WHERE s.chat_id = c.id
+                                AND s.state IN ('saved', 'dispatching', 'accepted')))",
+            helm_chats::local::uses_card_sql("c.provider")
+        ),
         [],
         |r| r.get(0),
     )

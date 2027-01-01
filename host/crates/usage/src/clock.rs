@@ -65,13 +65,13 @@ impl LimitClock for Clock {
 
 /// `now` when the turn may start at once.
 fn opens_at(tx: &rusqlite::Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<i64> {
-    let (provider, model): (Option<String>, Option<String>) = tx.query_row(
-        "SELECT NULLIF(provider, ''), model FROM chats WHERE id = ?1",
+    let (provider, model): (String, Option<String>) = tx.query_row(
+        "SELECT COALESCE(provider, ''), model FROM chats WHERE id = ?1",
         [chat_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if provider.is_some() {
-        return Ok(now); // moved to a local model since: nothing to wait for
+    if helm_chats::local::not_claude(&provider) {
+        return Ok(now); // moved off Claude since: nothing to wait for
     }
     let next = helm_chats::recovery::goes_on_with(tx, chat_id)?;
     let who = helm_chats::starter::who(tx, chat_id, next.as_deref(), now)?;

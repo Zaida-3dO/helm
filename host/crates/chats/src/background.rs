@@ -79,7 +79,10 @@ pub(crate) fn on_local(sh: &Shared, kind: Small, job: &mut Value) -> Result<(), 
 /// there is no such chat.
 pub fn on_local_model(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<Option<bool>> {
     tx.query_row(
-        "SELECT provider IS NOT NULL AND provider != '' FROM chats WHERE id = ?1",
+        &format!(
+            "SELECT {} FROM chats WHERE id = ?1",
+            crate::local::uses_card_sql("provider")
+        ),
         [chat_id],
         |r| r.get(0),
     )

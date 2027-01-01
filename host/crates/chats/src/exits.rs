@@ -482,7 +482,7 @@ To eliminate this warning, add \"type\": \"module\" to C:\\Users\\x\\package.jso
         let said = exit_reason(&f);
         assert!(said.contains(killed), "{said}");
         assert_eq!(
-            crate::failure::read(&said, false),
+            crate::failure::read(&said, crate::failure::On::Claude),
             crate::failure::Fault::WorkerExit
         );
         // What the worker said itself comes first.

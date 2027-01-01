@@ -130,6 +130,7 @@ export function remoteFakeCatalogue(deviceUid: string): ModelCatalogue {
     local: [],
     offServers: [],
     images: [],
+    paid: [],
     defaultModel: null,
     lastEfforts: {},
   } as ModelCatalogue;

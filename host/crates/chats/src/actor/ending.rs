@@ -165,13 +165,16 @@ impl Actor {
     /// or its model could not be made ready): an automatic send to a chat on another local
     /// server waited for the graphics card meanwhile and may go now.
     pub(super) fn card_freed(&self) {
-        let local = self.launched_local.is_some() || {
+        let local = self.launched_on_card() || {
             let id = self.chat_id.clone();
             self.sh
                 .db
                 .snapshot(|t| {
                     t.query_row(
-                        "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                        &format!(
+                            "SELECT {} FROM chats WHERE id = ?1",
+                            crate::local::on_card_sql("provider")
+                        ),
                         [&id],
                         |r| r.get::<_, bool>(0),
                     )

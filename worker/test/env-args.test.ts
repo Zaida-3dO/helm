@@ -159,6 +159,11 @@ test("a local launch: loopback http only, every model slot local, the effort as 
     CLAUDE_CODE_RETRY_WATCHDOG: "1",
   });
   assert.equal(a.join(" ").includes("ANTHROPIC_AUTH_TOKEN"), false, "no token on the command line");
+  // A paid model waits for no graphics card, and each try may cost money: the same pins, with
+  // Claude Code's own time limits and few tries.
+  const { API_TIMEOUT_MS: _a, CLAUDE_STREAM_IDLE_TIMEOUT_MS: _s, CLAUDE_CODE_RETRY_WATCHDOG: _w, KEEP: _k, ...same } = pinned;
+  const paid = JSON.parse(flag(buildClaudeArgs({ model: "qwen:8b", local: { ...local, paid: true } }), "--settings") ?? "null").env;
+  assert.deepEqual(paid, { ...same, CLAUDE_CODE_MAX_RETRIES: "3" });
   // The parse-only body is pinned in the settings env too, over anything a user's settings file
   // sets there, and absent for a local chat with nothing to hand over.
   const pinnedBody = JSON.parse(flag(buildClaudeArgs({ model: "qwen:8b", local, settings: { env: { CLAUDE_CODE_EXTRA_BODY: "other" } } }, { localExtraBody: body }), "--settings") ?? "null").env;

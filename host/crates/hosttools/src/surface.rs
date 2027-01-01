@@ -223,6 +223,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("web", &["app_web_search"]),
+    ("media", &["app_make_media"]),
     (
         "logins",
         &["app_logins", "app_login_ticket", "app_login_result"],

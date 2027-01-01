@@ -76,8 +76,8 @@ export function Transcript({ onFolded, rows, live, hasOlder, ctx, onLoadOlder, h
     () => new Map((sessionMarks ?? []).map((m) => [m.sessionId, { rolledOverAt: m.rolledOverAt }])),
     [sessionMarks],
   );
-  const local = ctx.localModel === true;
-  const items = useMemo(() => layout(rows, live, expanded, dividers, local), [rows, live, expanded, dividers, local]);
+  const notClaude = ctx.notClaude === true;
+  const items = useMemo(() => layout(rows, live, expanded, dividers, notClaude), [rows, live, expanded, dividers, notClaude]);
   // A row inside a subagent group, or on a shared nudge line, is found under that item's key.
   const byKey = useMemo(() => {
     const m = new Map<string, Item>();

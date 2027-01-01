@@ -216,7 +216,7 @@ impl Actor {
                 };
                 self.mark_retry(state, attempt);
                 self.retrying = Some(attempt);
-                if self.launched_local.is_some() {
+                if self.launched_on_card() {
                     // A busy server is worth any wait: the chat keeps its place there.
                     let status = v.get("errorStatus").and_then(Value::as_u64);
                     if matches!(status, Some(429 | 503 | 529)) {

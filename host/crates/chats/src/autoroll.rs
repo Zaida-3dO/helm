@@ -115,9 +115,10 @@ pub fn size(
     let row: Option<(Option<i64>, String, bool)> = tx
         .query_row(
             &format!(
-                "SELECT c.rollover_tokens, COALESCE({}, 'default'), c.provider IS NOT NULL
+                "SELECT c.rollover_tokens, COALESCE({}, 'default'), {}
                  FROM chats c WHERE c.id = ?1",
-                crate::local::MODEL_ID_SQL
+                crate::local::MODEL_ID_SQL,
+                crate::local::not_claude_sql("c.provider")
             ),
             [chat_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -166,9 +167,10 @@ pub(crate) fn model_window(sh: &Shared, chat_id: &str) -> Option<u64> {
             let row: Option<(String, bool)> = tx
                 .query_row(
                     &format!(
-                        "SELECT COALESCE({}, 'default'), c.provider IS NOT NULL
+                        "SELECT COALESCE({}, 'default'), {}
                          FROM chats c WHERE c.id = ?1",
-                        crate::local::MODEL_ID_SQL
+                        crate::local::MODEL_ID_SQL,
+                        crate::local::not_claude_sql("c.provider")
                     ),
                     [chat_id],
                     |r| Ok((r.get(0)?, r.get(1)?)),
@@ -263,7 +265,8 @@ fn raise_hint(rolls: i64) -> String {
 }
 
 /// The window of a local chat's model: the figure its server last reported (the one the context
-/// line is measured against). `None` for a Claude chat, and when a local server does not say.
+/// line is measured against); of a pay-as-you-go one, its service's. `None` for a Claude chat, and
+/// when a local server does not say.
 pub(crate) fn window_of(sh: &Shared, chat_id: &str) -> Option<Window> {
     let (model_id, provider): (String, Option<String>) = sh
         .db
@@ -278,10 +281,13 @@ pub(crate) fn window_of(sh: &Shared, chat_id: &str) -> Option<Window> {
             )
         })
         .ok()?;
-    provider.as_ref()?;
-    let tokens = sh
-        .local
-        .get()?
+    let local = sh.local.get()?;
+    let provider = provider.filter(|p| crate::local::not_claude(p))?;
+    if let Some(model) = crate::local::paid_split(&model_id) {
+        let tokens = local.window(&provider, model)?;
+        return Some(Window { tokens });
+    }
+    let tokens = local
         .catalogue(false)
         .into_iter()
         .find(|m| m.id == model_id)?

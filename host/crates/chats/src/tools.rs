@@ -1557,6 +1557,13 @@ fn send_local_message(
     if to == ctx.caller_chat_id {
         return Err(refuse("A chat cannot message itself."));
     }
+    crate::paid::may_send(
+        &*rt(ctx)?,
+        &to,
+        SubmissionOrigin::OtherChat,
+        Some(&ctx.caller_chat_id),
+    )
+    .map_err(|e| refuse(e.message))?;
     // A chat on a local model server is not woken while a GPU hold runs: the host-send path
     // saves the message and answers why it waits; it goes over when the hold ends.
     limits.admit(&ctx.caller_chat_id, Some(to.as_str()), Instant::now())?;
@@ -2192,6 +2199,8 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
             "endCheck is stored on the PC the chat runs on, so this PC cannot set it for a chat over there. Start the chat without it, and ask it with app_send_message to set its own (app_chat, action update, endCheck).",
         ));
     }
+    // Before anything is made, here or on another PC.
+    crate::paid::may_pick(&*rt(&ctx)?, str_arg(&a, "model")).map_err(refuse)?;
     if let Some(device) = device {
         let store = db(&ctx)?;
         let want = device.clone();
@@ -2372,6 +2381,9 @@ fn watch_new_chat(ctx: &ToolCtx, child: &str, meta: &Value) -> Value {
 
 async fn fork_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
+    // The copy runs on the same model, so a copy of a paid chat is more paid work.
+    let m = meta(&ctx, &id)?;
+    crate::paid::may_pick(&*rt(&ctx)?, m["model"].as_str()).map_err(refuse)?;
     let mut args = json!({"chatId": id, "forkId": uuid::Uuid::new_v4().to_string()});
     if let Some(m) = a.get("messageId").and_then(Value::as_i64) {
         args["messageId"] = json!(m);
@@ -2563,6 +2575,10 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                 "That chat is archived, so {k} cannot change: restore it first (app_chat archive, archived false). Its project, title, mute, owner and sharing can change as it is."
             )));
         }
+    }
+    // Naming the model the chat is on already changes nothing.
+    if let Some(model) = str_arg(&a, "model").filter(|n| m["model"].as_str() != Some(*n)) {
+        crate::paid::may_pick(&*rt(&ctx)?, Some(model)).map_err(refuse)?;
     }
     // Mute, roll-over size, profile and sharing have no Undo of their own: the user is shown a
     // notice with Undo.
@@ -2877,6 +2893,13 @@ async fn roll_over_self(ctx: ToolCtx, a: Value) -> ToolResult {
     let (model, effort) =
         crate::rollover::check_target(&rt, str_arg(&a, "model"), str_arg(&a, "effort"))
             .map_err(|e| refuse(e.message))?;
+    // A chat already on a paid model carries its own work on there.
+    if let Some(named) = &model {
+        let own = meta(&ctx, &ctx.caller_chat_id)?;
+        if own["model"].as_str() != Some(named) {
+            crate::paid::may_pick(&rt, Some(named)).map_err(refuse)?;
+        }
+    }
     crate::rollover::tool_request(&rt, &ctx.caller_chat_id, model, effort);
     Ok(json!({
         "scheduled": true,
@@ -4922,6 +4945,25 @@ mod tests {
         call(h, t, caller, "app_create_chat", args).await
     }
 
+    /// Put `chat` on a board whose folder is its own.
+    fn at_home(h: &H, fake: &FakeBoards, chat: &str) {
+        let folder = h
+            .col(&format!("SELECT project_id FROM chats WHERE id = '{chat}'"))
+            .pop()
+            .unwrap();
+        let work = h.work.to_string_lossy().into_owned();
+        fake.boards.lock().unwrap().push(board(
+            "b-home",
+            "Home",
+            None,
+            Some((folder.as_str(), work.as_str())),
+        ));
+        fake.groups
+            .lock()
+            .unwrap()
+            .insert(chat.to_owned(), "b-home".into());
+    }
+
     /// A local-model server that knows only the graphics-card hold.
     struct HeldCard(Mutex<Option<crate::local::GpuHold>>);
     impl crate::local::LocalModels for HeldCard {
@@ -4969,23 +5011,7 @@ mod tests {
             )
         })
         .unwrap();
-        let folder = h
-            .col(&format!(
-                "SELECT project_id FROM chats WHERE id = '{maker}'"
-            ))
-            .pop()
-            .unwrap();
-        let work = h.work.to_string_lossy().into_owned();
-        fake.boards.lock().unwrap().push(board(
-            "b-home",
-            "Home",
-            None,
-            Some((folder.as_str(), work.as_str())),
-        ));
-        fake.groups
-            .lock()
-            .unwrap()
-            .insert(maker.clone(), "b-home".into());
+        at_home(&h, &fake, &maker);
         let send =
             |to: &str| json!({"chatId": to, "message": "go", "kind": "update", "mode": "steer"});
         // A message to the local chat is saved but kept from its chat: the answer says why.
@@ -5056,6 +5082,107 @@ mod tests {
             })
         })
         .await;
+    }
+
+    /// A service whose answers cost money, with the graphics card held and a local model busy, and
+    /// the person's switch for chats.
+    struct PaidService(std::sync::atomic::AtomicBool);
+    impl crate::local::LocalModels for PaidService {
+        fn knows(&self, _: &str) -> bool {
+            true
+        }
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::local::LocalServer, String> {
+            Err("not used".into())
+        }
+        fn prepare(&self, _: &crate::local::LocalTurn, _: &dyn Fn(&str)) -> Result<String, String> {
+            Err("not used".into())
+        }
+        fn finished(&self, _: &str, _: &str, _: &str) {}
+        fn catalogue(&self, _: bool) -> Vec<crate::types::LocalModelInfo> {
+            Vec::new()
+        }
+        fn gpu_hold(&self) -> Option<crate::local::GpuHold> {
+            Some(crate::local::GpuHold {
+                reason: "Benchmark running".into(),
+                until: helm_core::now_ms() + 3_600_000,
+                owner: None,
+            })
+        }
+        fn card_busy(&self, _: &str, _: &str) -> Option<crate::local::CardBusy> {
+            Some(crate::local::CardBusy {
+                chat_id: "other".into(),
+                title: "Other".into(),
+                model: "qwen".into(),
+            })
+        }
+        fn chats_may_pay(&self) -> bool {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// Work on a pay-as-you-go model costs the person money, so a chat may not start any without
+    /// their switch, whichever tool it uses, and the refusal names the call that asks for it. A
+    /// helper of a paid chat still reports to it. Such a chat never waits for the graphics card.
+    #[tokio::test(start_paused = true)]
+    async fn paid_models_need_the_switch_and_never_wait_for_the_card() {
+        const PAID: &str = "openrouter/z-ai/glm-5";
+        let (h, fake) = gated();
+        let paid = Arc::new(PaidService(false.into()));
+        h.rt.set_local_models(paid.clone());
+        let t = tools(&h);
+        let (maker, on_paid, helper) = (h.create().await, h.create().await, h.create().await);
+        at_home(&h, &fake, &maker);
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET provider = 'openrouter', model = 'z-ai/glm-5' WHERE id = ?1",
+                [&on_paid],
+            )?;
+            tx.execute(
+                "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
+                [&on_paid, &helper],
+            )
+        })
+        .unwrap();
+        let send =
+            |to: &str| json!({"chatId": to, "message": "go", "kind": "update", "mode": "steer"});
+        let calls = [
+            (
+                "app_create_chat",
+                json!({"model": PAID, "message": "Start here."}),
+            ),
+            ("app_update_chat", json!({"chatId": maker, "model": PAID})),
+            ("app_roll_over", json!({"model": PAID, "brief": "Go on."})),
+            ("app_fork_chat", json!({"chatId": on_paid})),
+            ("app_send_message", send(&on_paid)),
+        ];
+        for (tool, args) in &calls {
+            let r = call(&h, &t, &maker, tool, args.clone()).await;
+            let said = r.to_string();
+            assert_eq!(r["ok"], false, "{tool}: {r}");
+            assert!(
+                said.contains("app_stage_settings") && said.contains("chatsMayUse"),
+                "{tool}: {said}"
+            );
+        }
+        let reported = call(&h, &t, &helper, "app_send_message", send(&on_paid)).await;
+        assert_eq!(reported["ok"], true, "{reported}");
+        for origin in [SubmissionOrigin::Schedule, SubmissionOrigin::Typed] {
+            let may = crate::paid::may_send(&h.rt, &on_paid, origin, None);
+            assert_eq!(may.is_ok(), origin == SubmissionOrigin::Typed, "{origin:?}");
+        }
+
+        paid.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        let sent = call(&h, &t, &maker, "app_send_message", send(&on_paid)).await;
+        assert_eq!(sent["ok"], true, "{sent}");
+        assert!(sent["result"].get("held").is_none(), "{sent}");
+        let made = create(&h, &t, &maker, json!({"model": PAID})).await;
+        assert_eq!(made["ok"], true, "{made}");
+        assert!(made["result"].get("held").is_none(), "{made}");
     }
 
     #[tokio::test(start_paused = true)]

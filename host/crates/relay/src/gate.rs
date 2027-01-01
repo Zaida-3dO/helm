@@ -113,6 +113,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_login_result", Class::Denied(LOCAL)),
     ("app_login_ticket", Class::Denied(LOCAL)),
     ("app_logins", Class::Denied(LOCAL)),
+    ("app_make_media", Class::Denied(LOCAL)),
     ("app_make_room_for_speech", Class::Allowed),
     ("app_mcp_call", Class::Denied(MCP)),
     ("app_mcp_oauth_header", Class::Denied(LOCAL)),

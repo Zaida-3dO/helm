@@ -406,6 +406,7 @@ pub(crate) fn apply_local_launch(
         max_output_tokens: server.max_output_tokens,
         thinking_tokens: l.thinking_tokens,
         vision: server.vision,
+        paid: server.paid,
     });
     env.set(helm_workers::launch::LOCAL_KEY_ENV, server.key.clone());
     Ok(())
@@ -2083,22 +2084,24 @@ impl ChatRuntime {
     }
 
     /// Every message a shutdown left unsent, oldest first, one chat's messages together, with
-    /// whether that chat runs on a local model server. Rows still in the retired `queued` state
-    /// (left by an older version) count too. A chat that had failed and waits for its next try
-    /// keeps its messages for that ([`crate::recovery`]), unless it is among the `continued`.
+    /// whether that chat needs the graphics card (a local text model or pictures). Rows still in
+    /// the retired `queued` state (left by an older version) count too. A chat that had failed and
+    /// waits for its next try keeps its messages for that ([`crate::recovery`]), unless it is among
+    /// the `continued`.
     fn left_unsent(&self, continued: &[String]) -> Vec<(String, String, bool)> {
         self.sh
             .db
             .snapshot(|tx| {
-                let mut st = tx.prepare(
-                    "SELECT s.chat_id, s.id, COALESCE(c.provider, '') <> '',
-                            EXISTS(SELECT 1 FROM chat_failures f
-                                   WHERE f.chat_id = c.id AND f.state = 'retrying')
-                     FROM submissions s
-                     JOIN chats c ON c.id = s.chat_id
-                     WHERE s.state IN ('saved', 'queued') AND c.archived = 0
-                     ORDER BY s.chat_id, s.created_at, s.rowid",
-                )?;
+                let mut st = tx.prepare(&format!(
+                    "SELECT s.chat_id, s.id, {},
+                                EXISTS(SELECT 1 FROM chat_failures f
+                                       WHERE f.chat_id = c.id AND f.state = 'retrying')
+                         FROM submissions s
+                         JOIN chats c ON c.id = s.chat_id
+                         WHERE s.state IN ('saved', 'queued') AND c.archived = 0
+                         ORDER BY s.chat_id, s.created_at, s.rowid",
+                    crate::local::uses_card_sql("c.provider")
+                ))?;
                 let rows = st.query_map([], |r| {
                     Ok((
                         r.get::<_, String>(0)?,

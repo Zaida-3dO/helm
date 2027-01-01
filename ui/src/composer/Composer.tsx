@@ -24,6 +24,7 @@ import { addRef, dropLandsIn, parseFileDrop, pathName, REF_KIND_LABEL, roomLeft,
 import { chatHref } from '../markdown/links.ts';
 import { messageExcerpt, onReply, replyFile, type ReplyTarget } from './reply.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import { isNotClaudeId } from '../state/localModel.ts';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { PictureCount, PictureReference } from './PictureCount.tsx';
 import { clearPictureReference, usePictureState } from './pictureState.ts';
@@ -762,14 +763,14 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   };
 
   // Autocomplete: 350 ms after typing pauses, only with the window in front, no skill menu open,
-  // and not for a chat on a local model (the completion is written by a Claude helper, not by the
-  // chat's model); the host owns the 10-per-minute budget. Tab accepts while the draft is
+  // and only for a Claude chat (the completion is written by a Claude helper, not by the chat's
+  // model); the host owns the 10-per-minute budget. Tab accepts while the draft is
   // unchanged; Escape or any edit drops the suggestion.
   const [ghost, setGhost] = useState<{ base: string; completion: string } | null>(null);
   /** Live dictation's sentence in progress; settled sentences go straight into the draft. */
   const [liveText, setLiveText] = useState('');
   const asked = useRef<string>('');
-  const suggesting = autocomplete && !remote && !isLocalModel(chat.model);
+  const suggesting = autocomplete && !remote && !isNotClaudeId(chat.model);
   const askSuggestion = (base: string, retry = false) =>
     void ops
       .autocomplete(chat.id, base, retry)
@@ -1179,7 +1180,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={line}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy && chat.state?.kind !== 'queued' ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy && chat.state?.kind !== 'queued' ? 'Steer the running task…' : isNotClaudeId(chat.model) ? 'Send a message…' : 'Message Claude…')}
           // A rolled-over session is on its way to its successor: the box never locks meanwhile.
           editable={!chat.archived || chat.nextSessionId !== null}
           onChange={onChange}

@@ -611,13 +611,16 @@ fn automatic(origin: SubmissionOrigin) -> bool {
     )
 }
 
-/// Whether the chat runs on a local text model (a local server, not a picture model).
+/// Whether the chat runs on a text model on this PC's graphics card.
 fn local_text_chat(rt: &ChatRuntime, chat_id: &str) -> bool {
     rt.db()
         .snapshot(|tx| {
             tx.query_row(
-                "SELECT COALESCE(provider, '') NOT IN ('', ?2) FROM chats WHERE id = ?1",
-                params![chat_id, crate::local::PICTURE_PROVIDER],
+                &format!(
+                    "SELECT {} FROM chats WHERE id = ?1",
+                    crate::local::on_card_sql("provider")
+                ),
+                params![chat_id],
                 |r| r.get::<_, bool>(0),
             )
             .optional()
@@ -722,13 +725,14 @@ fn hold_for(
         })
         .ok()
         .flatten()?;
-    if provider.is_empty() {
+    let picture = provider == crate::local::PICTURE_PROVIDER;
+    if !picture && !crate::local::on_card(&provider) {
         return None;
     }
     if let Some(hold) = local.gpu_hold() {
         return Some(Held::Card(hold));
     }
-    if provider == crate::local::PICTURE_PROVIDER {
+    if picture {
         return None;
     }
     if origin.is_none_or(automatic) && local.picture_in_progress() {
@@ -785,22 +789,16 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
                  JOIN chats c ON c.id = s.chat_id
                  LEFT JOIN submission_meta m ON m.submission_id = s.id
                  WHERE s.state = 'saved' AND c.archived = 0 AND c.id <> ?1
-                   AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
+                   AND {} AND c.provider <> ?2
                    AND c.status NOT IN ('starting', 'running', 'stopping')
-                   AND s.created_at < ?4 AND s.created_at >= ?5
+                   AND s.created_at < ?3 AND s.created_at >= ?4
                    AND {NOT_KEPT_BY_FAILURE_SQL}
-                 ORDER BY s.created_at, s.rowid"
+                 ORDER BY s.created_at, s.rowid",
+                crate::local::on_card_sql("c.provider")
             ))?;
-            let rows = st.query_map(
-                params![
-                    chat_id,
-                    provider,
-                    crate::local::PICTURE_PROVIDER,
-                    at,
-                    at - GOES_FIRST_MS
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            let rows = st.query_map(params![chat_id, provider, at, at - GOES_FIRST_MS], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap_or_default();
@@ -835,11 +833,14 @@ pub(crate) fn hand_over_missed(rt: &ChatRuntime, before: i64) {
     }
     let missed = rt.db().snapshot(|tx| {
         tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM submissions s JOIN chats c ON c.id = s.chat_id
-             WHERE s.state = 'saved' AND c.archived = 0 AND s.created_at <= ?1
-               AND COALESCE(c.provider, '') NOT IN ('', ?2)
-               AND c.status NOT IN ('starting', 'running', 'stopping'))",
-            params![before, crate::local::PICTURE_PROVIDER],
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM submissions s JOIN chats c ON c.id = s.chat_id
+                 WHERE s.state = 'saved' AND c.archived = 0 AND s.created_at <= ?1
+                   AND {}
+                   AND c.status NOT IN ('starting', 'running', 'stopping'))",
+                crate::local::on_card_sql("c.provider")
+            ),
+            params![before],
             |r| r.get::<_, bool>(0),
         )
     });
@@ -869,9 +870,10 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
              JOIN chats c ON c.id = s.chat_id
              LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
-               AND COALESCE(c.provider, '') <> ''
+               AND {}
                AND {NOT_KEPT_BY_FAILURE_SQL}
-             ORDER BY s.created_at, s.rowid"
+             ORDER BY s.created_at, s.rowid",
+            crate::local::uses_card_sql("c.provider")
         ))?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -2023,9 +2025,7 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
         .filter(|p| p.as_str() != crate::local::PICTURE_PROVIDER)
     {
         if rt.local_models().is_some_and(|l| !l.knows(server)) {
-            return Err(ApiError::bad_args(
-                "That local model server is not set up. Add it in Settings > Local models.",
-            ));
+            return Err(ApiError::bad_args(crate::paid::not_set_up(server)));
         }
     }
     // Picture models: a chat becomes a picture chat only before its conversation starts, and the
@@ -2110,6 +2110,12 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
             }
             let model_text = model.as_ref().map(|m| {
                 let label = match (crate::local::split(m), crate::local::picture_split(m)) {
+                    (Some((server, name)), _) if !crate::local::on_card(server) => {
+                        let name = rt
+                            .local_models()
+                            .map_or_else(|| name.to_owned(), |l| l.label(server, name));
+                        format!("Model changed to {name} (pay as you go)")
+                    }
                     (Some((_, name)), _) => format!("Model changed to {name} (local)"),
                     (None, Some(id)) => crate::pictures::changed_label(rt, id),
                     (None, None) => format!("Model changed to {}", crate::catalogue::label(m)),

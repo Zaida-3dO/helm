@@ -654,8 +654,8 @@ pub(crate) fn not_found() -> ApiError {
 }
 
 /// A model id that names a local model must be well formed and, once the servers are installed,
-/// name a server that is set up. A picture model must be listed in the image settings while image
-/// generation is on.
+/// name a server that is set up; a pay-as-you-go one needs its service's key. A picture model must
+/// be listed in the image settings while image generation is on.
 pub(crate) fn check_local_model(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiError> {
     let (provider, _) = crate::local::columns(model).map_err(ApiError::bad_args)?;
     if model.is_some_and(crate::local::is_picture_model) {
@@ -670,9 +670,7 @@ pub(crate) fn check_local_model(ctx: &OpCtx, model: Option<&str>) -> Result<(), 
         .get::<ChatRuntime>()
         .and_then(|rt| rt.local_models());
     if seam.is_some_and(|l| !l.knows(&server)) {
-        return Err(ApiError::bad_args(
-            "That local model server is not set up. Add it in Settings > Local models.",
-        ));
+        return Err(ApiError::bad_args(crate::paid::not_set_up(&server)));
     }
     Ok(())
 }
@@ -689,6 +687,11 @@ fn check_still_installed(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiErro
         .get::<ChatRuntime>()
         .and_then(|rt| rt.local_models());
     if seam.is_some_and(|l| l.missing(server, name)) {
+        if !crate::local::on_card(server) {
+            return Err(ApiError::bad_args(format!(
+                "{name} is not offered as a pay-as-you-go model any more. Pick another model."
+            )));
+        }
         return Err(ApiError::bad_args(format!(
             "{name} is not installed on the {server} server any more. Pick another model."
         )));
@@ -698,9 +701,12 @@ fn check_still_installed(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiErro
 
 /// Whether a default model can be used for a new chat: a Claude model always, a local one when its
 /// server is set up and switched on and still lists it. An image model never: a chat that names no
-/// model must not turn into a picture chat.
+/// model must not turn into a picture chat. A pay-as-you-go one never either: nothing costs money
+/// unless it was picked for that chat.
 fn default_usable(ctx: &OpCtx, model: &str) -> bool {
-    if model.starts_with(crate::local::PICTURE_PREFIX) {
+    if model.starts_with(crate::local::PICTURE_PREFIX)
+        || model.starts_with(crate::local::PAID_PREFIX)
+    {
         return false;
     }
     if !model.starts_with(crate::local::PREFIX) {
@@ -901,7 +907,7 @@ fn create_with_pick(
     check_still_installed(ctx, model.as_deref())?;
     // An automatic source that opens on a local text model needs the graphics card: a ComfyUI
     // Helm started gives it up once the pictures being made are done. One the user started stays.
-    if source != ChatSource::App && model.as_deref().and_then(crate::local::split).is_some() {
+    if source != ChatSource::App && model.as_deref().is_some_and(crate::local::on_card_model) {
         if let Some(p) = crate::pictures::seam_of(&ctx.services) {
             crate::pictures::evict_with(&p);
         }
@@ -1216,6 +1222,7 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     {
         cat.local = local.catalogue(a.refresh == Some(true));
         cat.off_servers = local.off_servers();
+        cat.paid = local.paid_catalogue();
     }
     // The image models for the picker's Pictures section, each with whether ComfyUI answers.
     if let Some(p) = crate::pictures::seam_of(&ctx.services) {
@@ -1243,7 +1250,10 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }) {
             cat.default_effort = effort;
             cat.default_model = model
-                .filter(|m| !m.starts_with(crate::local::PICTURE_PREFIX))
+                .filter(|m| {
+                    !m.starts_with(crate::local::PICTURE_PREFIX)
+                        && !m.starts_with(crate::local::PAID_PREFIX)
+                })
                 .map(|m| offered_now(ctx, m));
             cat.last_efforts = last;
         }

@@ -1,0 +1,28 @@
+[package]
+name = "helm-paid"
+description = "Pay-as-you-go models: text through OpenRouter, clips and pictures through fal.ai, the monthly limit both keep to, and Settings > Pay as you go."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+helm-core.workspace = true
+helm-ipc.workspace = true
+helm-platform.workspace = true
+helm-chats.workspace = true
+helm-hosttools = { path = "../hosttools" }
+helm-consent = { path = "../consent" }
+helm-imagegen = { path = "../imagegen" }
+helm-localmodels = { path = "../localmodels" }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+log.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+ts-rs = { version = "10.1", features = ["serde-json-impl", "no-serde-warnings"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -879,6 +879,8 @@ struct FakeLimits {
     answers: Option<bool>,
     /// What `small_job_model` answers.
     small_job: Option<(String, String)>,
+    /// Whether chats may start work on a pay-as-you-go model.
+    chats_may_pay: bool,
 }
 
 impl Default for FakeLimits {
@@ -890,18 +892,23 @@ impl Default for FakeLimits {
             unloaded: false,
             answers: None,
             small_job: None,
+            chats_may_pay: false,
         }
     }
 }
 
 impl crate::local::LocalModels for FakeLocal {
     fn knows(&self, server_id: &str) -> bool {
-        matches!(server_id, "ollama" | "strata")
+        matches!(server_id, "ollama" | "strata" | "openrouter")
+    }
+
+    fn chats_may_pay(&self) -> bool {
+        self.limits.lock().unwrap().chats_may_pay
     }
 
     fn server(
         &self,
-        _: &str,
+        server_id: &str,
         _: &str,
         _: Option<&str>,
     ) -> Result<crate::local::LocalServer, String> {
@@ -912,6 +919,7 @@ impl crate::local::LocalModels for FakeLocal {
             max_output_tokens: Some(16_384),
             lean: true,
             vision: None,
+            paid: server_id == crate::local::PAID_PROVIDER,
         })
     }
 

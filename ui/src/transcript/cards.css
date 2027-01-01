@@ -544,6 +544,119 @@ button.gc-thumb:hover {
   }
 }
 
+/* ---- A paid run of clips and pictures ---- */
+.media-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 12px 6px;
+}
+
+.media-line .ui-btn {
+  margin-left: auto;
+}
+
+.media-plan {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.media-plan .media-item {
+  padding: 8px 12px;
+}
+
+.media-plan .media-item + .media-item {
+  border-top: 1px solid var(--line);
+}
+
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 2px 12px 12px;
+}
+
+.media-grid[data-single] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.media-item {
+  min-width: 0;
+}
+
+/* One frame for every item, so a run does not change shape as its clips land. */
+.media-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface-alt);
+}
+
+.media-stage-note {
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  line-height: 1.45;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.media-item[data-state='failed'] .media-stage-note {
+  color: var(--error);
+}
+
+.media-stage video,
+.media-stage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.media-about {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+/* As tall with the file buttons as without them, so the words of a row line up. */
+.media-grid .media-about {
+  min-height: 32px;
+  padding-top: 4px;
+}
+
+.media-facts {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-price {
+  font-variant-numeric: tabular-nums;
+}
+
+.media-file {
+  display: flex;
+}
+
+.media-prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-height: 1.45;
+}
+
 /* ---- Picture round: a grid of the pictures one message asked for ---- */
 .picture-round {
   max-width: 520px;

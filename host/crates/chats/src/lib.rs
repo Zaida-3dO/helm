@@ -100,6 +100,7 @@ pub mod ops;
 pub mod outage;
 pub mod outcome;
 pub mod output_save;
+pub mod paid;
 pub mod palettes;
 pub mod pictures;
 pub mod queue;

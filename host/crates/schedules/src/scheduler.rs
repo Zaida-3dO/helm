@@ -108,6 +108,7 @@ impl Sender for ChatRuntime {
         repeats: bool,
     ) -> Result<(), ApiError> {
         let run = request(chat_id, submission_id, text);
+        helm_chats::paid::may_send(self, chat_id, run.origin, None)?;
         if repeats {
             host_send_repeating(self, run)
         } else {
@@ -350,8 +351,7 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
             }
             let local = model
                 .as_deref()
-                .and_then(helm_chats::local::split)
-                .is_some();
+                .is_some_and(helm_chats::local::on_card_model);
             // Shown on a board like every other chat.
             let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
             if let Some(b) = board_for(svc, tx, project, chosen)? {

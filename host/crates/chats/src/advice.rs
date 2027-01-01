@@ -48,7 +48,10 @@ impl AddendumSection for AdviceSection {
             .db
             .snapshot(|tx| {
                 tx.query_row(
-                    "SELECT model FROM chats WHERE id = ?1 AND COALESCE(provider, '') = ''",
+                    &format!(
+                        "SELECT model FROM chats WHERE id = ?1 AND NOT {}",
+                        crate::local::not_claude_sql("provider")
+                    ),
                     [ctx.chat_id],
                     |r| r.get::<_, Option<String>>(0),
                 )

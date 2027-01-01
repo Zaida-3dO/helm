@@ -2425,9 +2425,12 @@ impl LocalService {
         self.db
             .snapshot(|tx| {
                 tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM chats
-                     WHERE provider IS NOT NULL AND archived = 0
-                       AND status IN ('starting', 'running', 'stopping'))",
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM chats
+                         WHERE {} AND archived = 0
+                           AND status IN ('starting', 'running', 'stopping'))",
+                        helm_chats::local::uses_card_sql("provider")
+                    ),
                     [],
                     |r| r.get::<_, bool>(0),
                 )
@@ -2670,10 +2673,12 @@ impl LocalService {
     fn busy_local(&self, st: &LocalSettings) -> Vec<String> {
         self.db
             .snapshot(|tx| {
-                let mut q = tx.prepare(
+                let mut q = tx.prepare(&format!(
                     "SELECT id, provider FROM chats
-                     WHERE archived = 0 AND status IN ('starting', 'running', 'stopping')",
-                )?;
+                         WHERE {} AND archived = 0
+                           AND status IN ('starting', 'running', 'stopping')",
+                    helm_chats::local::on_card_sql("provider")
+                ))?;
                 let rows =
                     q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -3166,6 +3171,7 @@ impl LocalModels for LocalService {
             // Room for the answer without crowding the window out.
             max_output_tokens: context.map(|c| (c / 4).clamp(1024, 32_000)),
             lean: st.tools == ToolsSetup::Lean,
+            paid: false,
         })
     }
 

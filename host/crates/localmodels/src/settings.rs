@@ -519,8 +519,12 @@ pub fn move_glimmer_to_llamacpp(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 /// Server ids no server may take. `image` is what a picture chat stores where a local chat keeps
-/// its server's id, so a server with that id would be mistaken for the picture models.
-pub const RESERVED_IDS: &[&str] = &["image"];
+/// its server's id, so a server with that id would be mistaken for the picture models; the same
+/// goes for what a chat on a pay-as-you-go model stores.
+pub const RESERVED_IDS: &[&str] = &[
+    helm_chats::local::PICTURE_PROVIDER,
+    helm_chats::local::PAID_PROVIDER,
+];
 
 fn id_ok(id: &str) -> bool {
     !RESERVED_IDS.contains(&id)
@@ -670,9 +674,13 @@ fn routine_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
 /// A model id a source list may name: a local model id (`local/<server>/<model>`) that is well
 /// formed, or a Claude model id (any plain text that is not a malformed local id). Never a picture
 /// model (`image/<id>`): a chat from these places would send its messages to ComfyUI word for word.
+/// Never a pay-as-you-go one either: these chats open by themselves.
 fn source_model_ok(m: &str) -> bool {
     let m = m.trim();
-    if !plain_text(m, MAX_MODEL_ID) || m.starts_with(helm_chats::local::PICTURE_PREFIX) {
+    if !plain_text(m, MAX_MODEL_ID)
+        || m.starts_with(helm_chats::local::PICTURE_PREFIX)
+        || m.starts_with(helm_chats::local::PAID_PREFIX)
+    {
         return false;
     }
     if m.starts_with(helm_chats::local::PREFIX) {
@@ -738,6 +746,11 @@ fn check_source_models(sm: &SourceModels, servers: &[Server]) -> Result<SourceMo
             if m.starts_with(helm_chats::local::PICTURE_PREFIX) {
                 return Err(format!(
                     "A picture model cannot be listed for {name}: picture chats are only started in the app, by picking the picture model for a new chat."
+                ));
+            }
+            if m.starts_with(helm_chats::local::PAID_PREFIX) {
+                return Err(format!(
+                    "A pay-as-you-go model cannot be listed for {name}: each of its answers costs money, so it is picked for one chat at a time."
                 ));
             }
             if !source_model_ok(m) {
@@ -2533,7 +2546,7 @@ mod tests {
                 {"model": "local/a/4"},
                 {"model": "local/a/5"},
             ],
-            "telegram": [{"model": "image/ming"}, {"model": "local/ollama/b", "effort": "max"}],
+            "telegram": [{"model": "image/ming"}, {"model": "openrouter/z-ai/glm-5"}, {"model": "local/ollama/b", "effort": "max"}],
         }}));
         assert_eq!(
             read.source_models.app,
@@ -2609,6 +2622,13 @@ mod tests {
                     effort: None,
                 },
                 "must be a Claude model id",
+            ),
+            (
+                SourceEntry {
+                    model: "openrouter/z-ai/glm-5".into(),
+                    effort: None,
+                },
+                "pay-as-you-go",
             ),
             (
                 SourceEntry {

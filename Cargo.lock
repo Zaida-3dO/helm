@@ -1816,6 +1816,7 @@ dependencies = [
  "helm-mcp",
  "helm-memindex",
  "helm-pages",
+ "helm-paid",
  "helm-panel",
  "helm-platform",
  "helm-profiles",
@@ -2307,6 +2308,29 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "helm-paid"
+version = "3.2.8"
+dependencies = [
+ "chrono",
+ "helm-chats",
+ "helm-consent",
+ "helm-core",
+ "helm-hosttools",
+ "helm-imagegen",
+ "helm-ipc",
+ "helm-localmodels",
+ "helm-platform",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
+ "ureq",
  "uuid",
 ]
 

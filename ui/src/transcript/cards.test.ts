@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askedChoice, autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, loopbackLink, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
+import { askedChoice, autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, loopbackLink, mediaFacts, mediaRef, mediaStep, mediaSummary, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
+import type { PaidRunItem } from '../api/paid.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
 import { row } from '../dev/fixtures.ts';
@@ -13,7 +14,12 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
   const board = tool('app_offer_options', '{"boardId":"b1","next":"wait"}');
   assert.deepEqual(galleryRef(gallery), { galleryId: 'g1', count: 3 });
   assert.deepEqual(boardRef(board), { boardId: 'b1' });
-  assert.deepEqual([cardKind(gallery), cardKind(board)], ['gallery', 'board']);
+  // A paid run: only the call that asked for it is its card, not one that looks at it or stops it.
+  const media = (args: object, answer: object) => tool('app_make_media', JSON.stringify(answer), { details: { toolArgs: JSON.stringify(args) } });
+  const asked = media({ action: 'make', title: 'Harbour' }, { runId: 'r1', state: 'waiting', priceUsd: 4.7 });
+  const lateMedia = tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k9', tool: 'app_make_media', result: { runId: 'r2', state: 'waiting', priceUsd: 1 } }));
+  assert.deepEqual([mediaRef(asked), mediaRef(lateMedia)], [{ runId: 'r1' }, { runId: 'r2' }]);
+  assert.deepEqual([cardKind(gallery), cardKind(board), cardKind(asked)], ['gallery', 'board', 'media']);
   // A gallery call that finished in the background still makes its card, from the answer in the
   // app_background_result row.
   const late = tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k1', tool: 'app_show_images', result: { galleryId: 'g3', count: 4 } }));
@@ -31,12 +37,34 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
     tool('app_show_images', 'Refused: no pictures', { status: 'error' }),
     tool('app_show_images', '{"count":3}'),
     tool('app_library', '{"items":[],"albums":[]}'),
+    media({ action: 'status', runId: 'r1' }, { runId: 'r1', state: 'making', items: [] }),
+    media({ action: 'stop', runId: 'r1' }, { runId: 'r1', state: 'stopped', priceUsd: 4.7 }),
+    media({ action: 'models' }, { models: [] }),
     tool('app_offer_options', 'not json'),
     tool('app_list_chats', '{"galleryId":"g1"}'),
     row({ role: 'toolResult', toolName: 'Bash', text: '{"galleryId":"g1"}' }),
     row({ role: 'assistant', text: '1. Red\n2. Blue' }),
   ];
   assert.deepEqual(plain.map(cardKind), plain.map(() => null));
+});
+
+test('a paid run says what it waits for, how far it is and what it came to', () => {
+  const item = (state: PaidRunItem['state'], priceUsd = 1): PaidRunItem => ({ index: 0, kind: 'video', modelName: 'Kling 4', prompt: '', resolution: '1080p', priceUsd, state });
+  for (const [state, items, line, price] of [
+    ['waiting', [item('waiting'), item('waiting')], 'Waits for your yes', 9],
+    ['declined', [item('waiting')], 'Not approved, so nothing was made or charged', null],
+    ['making', [item('ready'), item('making')], '1 of 2 ready', 9],
+    ['making', [item('making')], '', 9],
+    ['done', [item('ready', 2), item('ready', 3)], '', 5],
+    // One that failed costs nothing, so the sum is what was made.
+    ['done', [item('ready', 2), item('failed', 3)], '1 of 2 made', 2],
+    ['done', [item('failed')], '', null],
+    // What had begun may still be charged: no sum is claimed.
+    ['stopped', [item('ready'), item('stopped')], 'Stopped · 1 of 2 made', null],
+  ] as const) assert.deepEqual(mediaSummary({ state, priceUsd: 9, items: [...items] }), { line, price }, `${state} ${line}`);
+  assert.equal(mediaFacts({ modelName: 'Kling 4', seconds: 5, resolution: '1080p' }), 'Kling 4 · 5 s · 1080p');
+  assert.equal(mediaFacts({ modelName: 'Seedream 5.5', resolution: '2K' }), 'Seedream 5.5 · 2K');
+  assert.deepEqual([mediaStep('queued', '3s'), mediaStep('making', '1m 20s'), mediaStep('making', null)], ['In the queue', 'Making · 1m 20s', 'Making']);
 });
 
 test('a finished app_send_message is the message it sent, naming its target; an unfinished or odd call is not', () => {

@@ -341,8 +341,9 @@ export class ClaudeDriver implements Driver {
       });
       // A local model server is told the whole surface as parse-only names: a reply that writes a
       // call for a tool the chat was not shown should be understood, not printed. It rides every
-      // request as an extra body field; a server that does not know the field ignores it.
-      if (this.isLocal) this.localExtraBody = localExtraBody(this.hostTools.surfaceNames());
+      // request as an extra body field; a server that does not know the field ignores it. A paid
+      // model is not one of these servers.
+      if (c.local && c.local.paid !== true) this.localExtraBody = localExtraBody(this.hostTools.surfaceNames());
     }
     // Rule notes ride on their own: a chat needs host tools for neither the hook nor the answer.
     if (typeof c.ruleMatcher === "string" && c.ruleMatcher) {
