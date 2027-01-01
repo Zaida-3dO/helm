@@ -29,7 +29,8 @@ pub struct ClaudeLaunch {
     /// every other chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
-    /// A lean chat: Claude Code's built-in tools are off and nothing is appended to its prompt.
+    /// A lean chat: Claude Code's built-in tools are off. With a system prompt of its own,
+    /// nothing is appended to that.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lean: bool,
     /// Claude Code's fast mode from `claude-runtime.json`; always sent (`--settings`).

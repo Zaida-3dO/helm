@@ -52,6 +52,20 @@ test("a preset's guidance comes back with discovery", async () => {
   assert.equal(d.guidance, "Dry runs only.");
 });
 
+test("a server the chat may only read from offers only the tools that say they change nothing, and a withheld tool is not offered", async () => {
+  const h = harness();
+  open.push(h.bridge);
+  h.bridge.configure({ revision: "r1", servers: [stdioServer("ro", { tools: 2 }, { readOnly: true })] });
+  const d = await h.bridge.tools({ server: "ro" });
+  assert.deepEqual(d.loaded.map((t) => t.label), ["Fake ro · structured"]);
+  await assert.rejects(h.bridge.call(generatedName("ro", "echo"), {}), /app_mcp_tools first/);
+  h.bridge.configure({ revision: "r2", servers: [stdioServer("wo", {}, { withoutTools: ["echo"] })] });
+  const all = await h.bridge.tools({ server: "wo" });
+  assert.equal(all.total, FIXED_TOOLS - 1);
+  assert.ok(!all.loaded.some((t) => t.label === "Fake wo · echo"));
+  await assert.rejects(h.bridge.call(generatedName("wo", "echo"), {}), /app_mcp_tools first/);
+});
+
 test("a tool must be discovered before it can be called", async () => {
   const h = harness();
   open.push(h.bridge);

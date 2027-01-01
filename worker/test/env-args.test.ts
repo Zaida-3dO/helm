@@ -34,6 +34,9 @@ test("credential and nesting variables are stripped by default", () => {
 
 test("stripping is case-insensitive (Windows env names)", () => {
   const env = buildClaudeEnv({ anthropic_api_key: "k", ClaudeCode: "1" }, {});
+  // A lean chat's prompts open no file by an @path in them; any other chat's still do.
+  assert.equal(buildClaudeEnv({}, { lean: true }).CLAUDE_CODE_DISABLE_ATTACHMENTS, "1");
+  assert.ok(!("CLAUDE_CODE_DISABLE_ATTACHMENTS" in env));
   assert.deepEqual(Object.keys(env).filter((k) => /anthropic|claudecode/i.test(k)), []);
 });
 
@@ -192,6 +195,9 @@ test("stream-json both ways, partial messages, replayed user messages, stdio per
   assert.equal(flag(lean, "--tools"), "");
   assert.equal(flag(lean, "--system-prompt"), "Persona.");
   assert.ok(!lean.includes("--append-system-prompt") && !lean.includes("--append-system-prompt-file"));
+  // One with no prompt of its own keeps the usual one, and still has no built-in tools.
+  const usual = buildClaudeArgs({ lean: true, appendSystemPrompt: "rules" }, {});
+  assert.deepEqual([flag(usual, "--tools"), flag(usual, "--append-system-prompt"), usual.includes("--system-prompt")], ["", "rules", false]);
   const normal = buildClaudeArgs({ appendSystemPrompt: "rules" });
   assert.ok(!normal.includes("--tools") && !normal.includes("--system-prompt"), "an ordinary chat keeps Claude Code's own tools and prompt");
 });

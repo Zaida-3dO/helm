@@ -29,6 +29,30 @@ pub fn parent_only(name: &str) -> String {
     format!("{name} is only available to the parent chat.")
 }
 
+/// Tools that start a chat, or leave words where another chat takes them for an instruction. A
+/// setting and a project's description are such places, and a setting can also lengthen the
+/// chat's own list; the computer tool can type anywhere.
+pub const REACHES_CHATS: [&str; 15] = [
+    "app_create_chat",
+    "app_fork_chat",
+    "app_roll_over",
+    "app_send_message",
+    "app_queue_action",
+    "app_update_chat",
+    "app_telegram_ask",
+    "app_telegram_gate",
+    "app_save_rule",
+    "app_save_memory",
+    "app_add_skill",
+    "app_update_project_context",
+    "app_update_project",
+    "app_update_settings",
+    "app_computer",
+];
+
+const NO_CHATS_FROM_HERE: &str = "Anyone may be speaking in this chat, so it starts no other chat and changes nothing one goes by. Offer to send it to the person's phone with app_telegram_send: they can ask for it there.";
+const ONLY_REMINDERS: &str = "Anyone may be speaking in this chat, so a schedule made or changed here is a reminder: call this again with kind \"reminder\".";
+
 /// One `chat_request` line.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ChatRequest {
@@ -148,6 +172,20 @@ impl HostTools {
             },
             None => req.clone(),
         })
+    }
+
+    /// Why a chat that anyone may speak in cannot make this call, if it cannot: whatever its own
+    /// list allows, it may not put a prompt into another chat. A schedule has to be a reminder,
+    /// which shows a note and sends nothing to a chat.
+    pub fn reaches_chats(&self, req: &ChatRequest) -> Option<ToolError> {
+        let req = self.rewrite(req).ok()?;
+        let name = req.operation.as_str();
+        if REACHES_CHATS.contains(&name) {
+            return Some(ToolError::refused(NO_CHATS_FROM_HERE));
+        }
+        let schedules = ["app_create_schedule", "app_update_schedule"].contains(&name);
+        let reminder = req.args.get("kind").and_then(Value::as_str) == Some("reminder");
+        (schedules && !reminder).then(|| ToolError::refused(ONLY_REMINDERS))
     }
 
     /// The gates, in order. `Ok` names the tool to run.
@@ -450,6 +488,115 @@ mod tests {
         assert_eq!(r["ok"], true);
         assert_eq!(r["result"]["caller"], "chat-1");
         assert_eq!(r["id"], "00000000-0000-4000-8000-000000000001");
+    }
+
+    /// A chat that anyone may speak in puts no prompt into another, under either name of a tool,
+    /// and the merged names on its list stand for their members.
+    #[test]
+    fn a_chat_anyone_may_speak_in_reaches_no_other_chat() {
+        let mut r = HostToolRegistry::new();
+        for name in [
+            "app_create_schedule",
+            "app_update_schedule",
+            "app_list_schedules",
+            "app_send_message",
+            "app_create_chat",
+            "app_update_chat",
+            "app_open_chat",
+        ] {
+            r.blocking(ToolSpec::write(name, "T.", obj()), |_, _| Ok(json!("ok")));
+        }
+        let facade = |name, actions| crate::facade::FacadeSpec {
+            name,
+            group: "g",
+            description: "Merged.",
+            guidelines: "",
+            core: false,
+            actions,
+            fixed: &[],
+        };
+        r.facade(facade(
+            "app_schedule",
+            &[
+                ("create", "app_create_schedule"),
+                ("update", "app_update_schedule"),
+                ("list", "app_list_schedules"),
+            ],
+        ));
+        r.facade(facade(
+            "app_chat",
+            &[("update", "app_update_chat"), ("show", "app_open_chat")],
+        ));
+        let t = HostTools::new(Arc::new(r));
+        for (op, args, why) in [
+            ("app_send_message", json!({}), Some("no other chat")),
+            (
+                "app_create_chat",
+                json!({"kind": "reminder"}),
+                Some("no other chat"),
+            ),
+            (
+                "app_chat",
+                json!({"action": "update"}),
+                Some("no other chat"),
+            ),
+            ("app_chat", json!({"action": "show"}), None),
+            (
+                "app_schedule",
+                json!({"action": "create"}),
+                Some("reminder"),
+            ),
+            (
+                "app_schedule",
+                json!({"action": "create", "kind": "prompt"}),
+                Some("reminder"),
+            ),
+            (
+                "app_schedule",
+                json!({"action": "update", "scheduleId": "s"}),
+                Some("reminder"),
+            ),
+            (
+                "app_update_schedule",
+                json!({"kind": ["reminder"]}),
+                Some("reminder"),
+            ),
+            (
+                "app_schedule",
+                json!({"action": "create", "kind": "reminder"}),
+                None,
+            ),
+            ("app_schedule", json!({"action": "list"}), None),
+        ] {
+            let got = t.reaches_chats(&req(op, args.clone(), false));
+            match (&got, why) {
+                (None, None) => {}
+                (Some(e), Some(why)) => {
+                    assert!(e.text().contains(why), "{op} {args}: {}", e.text())
+                }
+                _ => panic!("{op} {args}: {got:?}"),
+            }
+        }
+        let names = t.registry().with_members(vec!["app_schedule".into()]);
+        assert_eq!(
+            names,
+            [
+                "app_schedule",
+                "app_create_schedule",
+                "app_update_schedule",
+                "app_list_schedules"
+            ]
+        );
+        let kept = Caller {
+            chat_id: "c".into(),
+            restricted: Some(names),
+        };
+        let gate = |op: &str, args: Value| {
+            let r = t.rewrite(&req(op, args, false)).unwrap();
+            t.gate(&kept, &r).is_ok()
+        };
+        assert!(gate("app_schedule", json!({"action": "create"})));
+        assert!(!gate("app_chat", json!({"action": "show"})));
     }
 
     #[tokio::test]

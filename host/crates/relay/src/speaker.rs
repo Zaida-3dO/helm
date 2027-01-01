@@ -13,7 +13,7 @@
 //! - **The policy** ([`PolicyFile`], `relay/people/<profileId>/speaker-policy.json`) is read
 //!   again on every delivery: the model and effort a new speaker chat opens with (the sink hands
 //!   them at the first send), whether this PC takes its person's speaker at all, the board a new
-//!   speaker chat is shown on, and whether speaker chats run lean (a thin prompt and few tools).
+//!   speaker chat is shown on, and whether speaker chats run lean (a thin prompt), and the tools they may use.
 //! - **Records.** An exchange the speaker answered by itself arrives as a record. It is written
 //!   into its talk's chat as a plain transcript (origin [`SPEAKER_ORIGIN`]) with no model run,
 //!   and a talk that left something open ([`Talk::leftover`]) is not archived when it ends.
@@ -79,17 +79,16 @@ pub struct PolicyFile {
     /// How long a talk that just ended may be named to the next one.
     #[serde(default = "default_previous")]
     pub previous_hours: i64,
-    /// Lean speaker chats: a short prompt of its own and a small tool set (see
-    /// [`crate::lean`]). A chat started under another setting keeps what it started with.
+    /// Lean speaker chats: a short prompt of its own (see [`crate::lean`]). A chat started under another setting keeps what it started with.
     #[serde(default)]
     pub lean: bool,
     /// The system prompt a lean speaker chat gets; blank: the built-in speaker prompt. Lean mode
     /// only; the ordinary channel prompt still shapes non-lean speaker chats.
     #[serde(default)]
     pub lean_prompt: String,
-    /// What a lean speaker chat may use: host-tool names and MCP server names or ids (the Home
+    /// What a speaker chat may use, lean or not: host-tool names and MCP server names or ids (the Home
     /// Assistant server is matched by its preset). `None`: the built-in default set; an empty
-    /// list: nothing beyond the tools every chat keeps for finding more. Lean mode only.
+    /// list: nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lean_tools: Option<Vec<String>>,
     /// The board a new speaker chat is shown on; `None` leaves it to the app (the board over the

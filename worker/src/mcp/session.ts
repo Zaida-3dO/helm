@@ -187,6 +187,7 @@ export class McpSession {
           title: typeof t.title === "string" ? t.title : undefined,
           description: typeof t.description === "string" ? t.description : undefined,
           inputSchema: schema,
+          readOnly: (t.annotations as Json | undefined)?.readOnlyHint === true,
         });
       }
       cursor = typeof r?.nextCursor === "string" && r.nextCursor !== "" ? r.nextCursor : undefined;

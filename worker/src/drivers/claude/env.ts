@@ -46,6 +46,11 @@ export const FORCED: Readonly<Record<string, string>> = {
   DISABLE_AUTOUPDATER: "1",
 };
 
+/** Claude Code opens the files and folders a prompt names with `@path` itself, whatever tools are
+ * off, and puts their content in front of the model. A lean chat hears people who are not its
+ * owner, so for it that is switched off. */
+const NO_ATTACHMENTS = { CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" };
+
 /**
  * Reads the local server key the host passed in `env` and removes it there, so nothing the worker
  * starts later (claude, MCP servers, hooks) can see it. Undefined when the launch brought none.
@@ -113,7 +118,7 @@ export function localExtraBody(names: string[]): string {
 
 export function buildClaudeEnv(
   base: Record<string, string | undefined>,
-  opts: { apiKeyMode?: boolean; chatId?: string; local?: LocalLaunch; localKey?: string; claudeToken?: string; effort?: string; localExtraBody?: string },
+  opts: { apiKeyMode?: boolean; chatId?: string; local?: LocalLaunch; localKey?: string; claudeToken?: string; effort?: string; localExtraBody?: string; lean?: boolean },
 ): Record<string, string> {
   const local = opts.local;
   const strip = new Set<string>(ALWAYS_STRIPPED.map((k) => k.toUpperCase()));
@@ -130,6 +135,7 @@ export function buildClaudeEnv(
     out[k] = v;
   }
   for (const [k, v] of Object.entries(FORCED)) out[k] = v;
+  if (opts.lean) Object.assign(out, NO_ATTACHMENTS);
   if (opts.chatId) out.HELM_CHAT_ID = opts.chatId;
   if (local) applyLocal(out, local, opts.localKey, opts.effort, opts.localExtraBody);
   // The saved token is set after the stripping above, and only where it is the sign-in to use: not

@@ -311,8 +311,7 @@ pub trait Spawner: Send + Sync {
 }
 
 /// Which chats may call only the host tools their launch listed, recorded as each worker is
-/// launched. A lean launch that says `only_listed` keeps its chat to its own list; any other
-/// launch of that chat lifts what an earlier one recorded. The host's tool gate reads it for
+/// launched. A lean launch keeps its chat to its own list; any other launch of that chat lifts what an earlier one recorded. The host's tool gate reads it for
 /// every call the chat's worker makes ([`crate::hostcalls`]).
 #[derive(Default)]
 pub struct RestrictedChats(Mutex<HashMap<String, Vec<String>>>);
@@ -322,7 +321,7 @@ impl RestrictedChats {
     /// that worker can come in ahead of it.
     pub fn note_launch(&self, chat_id: &str, extras: &contrib::LaunchExtras) {
         let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        match extras.lean.as_ref().filter(|l| l.only_listed) {
+        match &extras.lean {
             Some(l) => {
                 m.insert(chat_id.to_owned(), l.host_tools.clone());
             }
@@ -578,9 +577,7 @@ impl Spawner for ProcessSpawner {
                 helm_core::privfs::create_private_dir_all(&dir)
                     .map_err(|e| format!("Helm could not make the host-tool folder: {e}"))?;
                 let mut tools = h.tools.clone();
-                // A lean chat is shown only the host tools named for it; the rest stay in the
-                // catalogue, hidden from its list but reachable on demand through app_list_tools
-                // and app_mcp_call.
+                // A lean chat is shown only the host tools named for it.
                 if let Some(l) = &extras.lean {
                     helm_hosttools::spec::hide_outside(&mut tools, &l.host_tools);
                 }
@@ -613,14 +610,16 @@ impl Spawner for ProcessSpawner {
         {
             claude.strict_mcp_config = true;
         }
-        // A lean chat has a prompt of its own and none of the knowledge layers or Claude Code's
-        // own settings files: nothing else reaches its system prompt. Claude Code's own MCP
-        // servers stay off (Helm's own server is not among them).
-        if let Some(l) = &extras.lean {
-            claude.system_prompt = Some(l.system_prompt.clone());
-            claude.append_system_prompt = None;
+        // A lean chat has none of Claude Code's own tools or MCP servers (Helm's own server is not
+        // among them). One with a prompt of its own has none of the knowledge layers or Claude
+        // Code's own settings files either: nothing else reaches its system prompt.
+        if extras.lean.is_some() {
             claude.lean = true;
             claude.strict_mcp_config = true;
+        }
+        if let Some(prompt) = extras.lean.as_ref().and_then(|l| l.system_prompt.clone()) {
+            claude.system_prompt = Some(prompt);
+            claude.append_system_prompt = None;
             claude.plugin_dirs.clear();
             claude.agents_file = None;
             claude.setting_sources = Some(vec!["local".to_owned()]);

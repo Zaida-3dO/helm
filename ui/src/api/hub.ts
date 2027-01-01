@@ -169,16 +169,16 @@ export interface SpeakerSettings {
   takeSpeaker: boolean;
   /** How long a talk that just ended may be named to the next one; 0 never names it. */
   previousHours: number;
-  /** Lean speaker chats: a short prompt of its own and a small tool set. */
+  /** Lean speaker chats: a short prompt of its own. */
   lean: boolean;
   /** The lean prompt in force; blank: the built-in speaker prompt (`leanPromptDefault`). */
   leanPrompt: string;
   /** The built-in lean prompt, for showing and resetting to it. */
   leanPromptDefault: string;
-  /** What a lean chat may use: host-tool names and MCP server names or ids; resolved to the
+  /** What a speaker chat may use, lean or not: host-tool names and MCP server names or ids; resolved to the
    * defaults when nothing custom is saved. `memory_search` means the connected memory server. */
   leanTools: string[];
-  /** The app's default lean tool set, for the chips. */
+  /** The app's default tool set, for the chips. */
   leanToolsDefault: string[];
   /** Whether the saved list is a custom one. Only a custom list is stored: saving other speaker
    * settings must not pin the defaults, or later changes to them would never reach this person. */

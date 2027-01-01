@@ -30,6 +30,11 @@ export interface ResolvedServer {
   /** The server's services are built into Helm: never start it, never report it, never list a
    * tool for it — the host answers for it with its own tools. Skip it quietly. */
   hostServed?: boolean;
+  /** This chat may only read from the server: a tool that does not say it changes nothing is not
+   * offered, and so cannot be called. */
+  readOnly?: boolean;
+  /** Tools, by their own name, this chat is not offered from the server. */
+  withoutTools?: string[];
 }
 
 /** A server Claude Code already loads natively: from the CLI's start-up report or a
@@ -62,6 +67,8 @@ export interface McpTool {
   title?: string;
   description?: string;
   inputSchema: Json;
+  /** The server says the tool changes nothing. */
+  readOnly?: boolean;
 }
 
 /** One tool loaded for the model by `app_mcp_tools`. */

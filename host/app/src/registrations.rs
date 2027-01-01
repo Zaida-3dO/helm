@@ -788,10 +788,9 @@ pub fn launch_contributors(
         db: db.clone(),
     }));
     c.add(Arc::new(a));
-    // A speaker chat the settings make lean gets a prompt and a tool list of its own.
+    // A speaker chat is kept to its tool list, and a lean one gets a prompt of its own.
     if let Some(profile_dir) = db.path().parent() {
         c.add(Arc::new(helm_relay::lean::LeanSpeaker::new(
-            db.clone(),
             profile_dir.to_path_buf(),
         )));
         // A Telegram group's chat runs lean and is kept to its group's few tools. The last
@@ -820,6 +819,10 @@ mod host_tool_tests {
         let reg = super::host_tools();
         for name in reg.names() {
             assert!(name.starts_with("app_"));
+        }
+        // A tool renamed out from under this list would be open to chats anyone may speak in.
+        for name in helm_hosttools::dispatch::REACHES_CHATS {
+            assert!(reg.names().any(|n| n == name), "{name} is no tool");
         }
         let names = |k: helm_hosttools::LaunchKeys| -> Vec<String> {
             reg.for_launch(&k).into_iter().map(|e| e.name).collect()
@@ -1074,7 +1077,6 @@ mod launch_tests {
             })
             .lean
             .expect("a group chat runs lean");
-        assert!(lean.only_listed);
         assert_eq!(
             lean.host_tools,
             ["app_telegram_group_send", "app_telegram_group_react"]

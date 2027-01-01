@@ -48,7 +48,7 @@ function toolList(cfg: FakeConfig): Json[] {
     { name: "tool_error", description: "Returns isError true.", inputSchema: obj() },
     { name: "big", description: "Returns a long text.", inputSchema: obj({ lines: { type: "number" }, bytes: { type: "number" } }) },
     { name: "image", description: "Returns images.", inputSchema: obj({ count: { type: "number" } }) },
-    { name: "structured", description: "Returns structured content.", inputSchema: obj() },
+    { name: "structured", description: "Returns structured content.", inputSchema: obj(), annotations: { readOnlyHint: true } },
     { name: "slow", description: "Waits before answering.", inputSchema: obj() },
     { name: "env", description: "Says whether an environment variable is set.", inputSchema: obj({ name: { type: "string" } }) },
     { name: "bad_schema", description: "Has a non-object schema and must be skipped.", inputSchema: { type: "string" } },

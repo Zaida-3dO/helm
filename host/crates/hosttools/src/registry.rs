@@ -354,6 +354,18 @@ impl HostToolRegistry {
         })
     }
 
+    /// A list of tool names with the members of every merged tool it names added: calls are
+    /// checked by the member's own name.
+    pub fn with_members(&self, names: Vec<String>) -> Vec<String> {
+        let members: Vec<String> = self
+            .facades
+            .iter()
+            .filter(|f| names.iter().any(|n| n == f.name))
+            .flat_map(|f| f.actions.iter().map(|(_, m)| (*m).to_owned()))
+            .collect();
+        names.into_iter().chain(members).collect()
+    }
+
     /// A call to a merged tool, rewritten to the member tool its action names. `Ok(None)` when
     /// `name` is not a merged tool: the call stands as it is.
     pub fn rewrite(

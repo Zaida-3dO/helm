@@ -101,7 +101,7 @@ async fn a_web_search_change_restarts_a_running_chat_at_its_next_turn() {
     assert_eq!(w3.req.resume_session_id.as_deref(), Some("native-w2"));
 }
 
-/// A chat whose launch keeps it to its listed host tools (a lean launch saying `only_listed`) is
+/// A chat whose launch keeps it to its listed host tools (a lean launch) is
 /// refused every other host tool by the host itself, whichever way its worker asks, while its
 /// listed tools and the worker's own hook calls run. A chat in any other folder is not touched,
 /// and a later launch of the same chat that keeps it to no list lifts the restriction.
@@ -116,9 +116,8 @@ async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
             }
             LaunchExtras {
                 lean: Some(LeanLaunch {
-                    system_prompt: "Lean.".into(),
+                    system_prompt: Some("Lean.".into()),
                     host_tools: vec!["app_telegram_group_send".into()],
-                    only_listed: true,
                 }),
                 ..LaunchExtras::default()
             }

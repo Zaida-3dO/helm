@@ -75,9 +75,11 @@ pub fn config_line_for_chat(
     chat_id: &str,
 ) -> Option<Value> {
     let mut line = config_line_for(services, store, who)?;
-    let allowed = services
-        .get::<helm_hosttools::McpServerFilterGate>()
-        .and_then(|g| g.0.allowed(chat_id));
+    let gate = services.get::<helm_hosttools::McpServerFilterGate>();
+    let allowed = gate.as_ref().and_then(|g| g.0.allowed(chat_id));
+    let (read_only, without) = gate
+        .map(|g| (g.0.read_only(chat_id), g.0.without_tools(chat_id)))
+        .unwrap_or_default();
     if let (Some(allowed), Some(list)) = (
         allowed,
         line.get_mut("servers").and_then(Value::as_array_mut),
@@ -89,6 +91,19 @@ pub fn config_line_for_chat(
                     .is_some_and(|v| allowed.iter().any(|a| a.eq_ignore_ascii_case(v)))
             })
         });
+    }
+    for s in line
+        .get_mut("servers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if read_only.iter().any(|id| s["id"] == id.as_str()) {
+            s["readOnly"] = json!(true);
+        }
+        if !without.is_empty() {
+            s["withoutTools"] = json!(without);
+        }
     }
     Some(line)
 }
@@ -245,6 +260,17 @@ mod tests {
             fn allowed(&self, chat: &str) -> Option<Vec<String>> {
                 (chat == "narrow").then(|| vec!["OTHER".to_owned()])
             }
+            fn read_only(&self, chat: &str) -> Vec<String> {
+                let only = (chat == "reader").then(|| "helm_hub".to_owned());
+                only.into_iter().collect()
+            }
+            fn without_tools(&self, chat: &str) -> &'static [&'static str] {
+                if chat == "reader" {
+                    &["app_send_message"]
+                } else {
+                    &[]
+                }
+            }
             fn any(&self) -> bool {
                 true
             }
@@ -280,6 +306,18 @@ mod tests {
         };
         assert_eq!(ids("narrow"), ["other"], "ids match without regard to case");
         assert_eq!(ids("free"), ["helm_hub", "other"]);
+        let marked = |chat: &str| -> Vec<(bool, Value)> {
+            let line = &l.start_lines(chat, &services)[0];
+            let servers = line["servers"].as_array().unwrap();
+            let marks = |s: &Value| (s["readOnly"] == true, s["withoutTools"].clone());
+            servers.iter().map(marks).collect()
+        };
+        let without = json!(["app_send_message"]);
+        assert_eq!(
+            marked("reader"),
+            [(true, without.clone()), (false, without)]
+        );
+        assert_eq!(marked("free"), [(false, Value::Null), (false, Value::Null)]);
     }
 
     #[test]

@@ -189,9 +189,9 @@ pub fn reset_override(
     }
 }
 
-/// The channel a working folder belongs to, and the profile named in it (`None`: the chat's own
-/// profile applies).
-pub fn channel_of_folder(profile_dir: &Path, cwd: &str) -> Option<(Channel, Option<String>)> {
+/// The folders below `dir` that `cwd` is in (empty: `cwd` is `dir` itself); `None` when it is
+/// somewhere else. Case is ignored in the prefix only (Windows paths), the rest is kept.
+pub(crate) fn folders_below(dir: &Path, cwd: &str) -> Option<Vec<String>> {
     // Forward slashes and no `\\?\` verbatim prefix: the profile folder is held in its canonical,
     // verbatim form while a chat's folder is stored plain, and the two must compare equal.
     let norm = |s: &str| {
@@ -203,24 +203,26 @@ pub fn channel_of_folder(profile_dir: &Path, cwd: &str) -> Option<(Channel, Opti
         s.trim_end_matches('/').to_owned()
     };
     let cwd = norm(cwd);
-    // The folders below `dir` that `cwd` is in (empty: `cwd` is `dir` itself); `None` when it is
-    // somewhere else. Case is ignored in the prefix only (Windows paths), the rest is kept.
-    let below = |dir: PathBuf| -> Option<Vec<String>> {
-        let base = norm(&dir.to_string_lossy());
-        if cwd.len() < base.len() || !cwd[..base.len()].eq_ignore_ascii_case(&base) {
-            return None;
-        }
-        let rest = &cwd[base.len()..];
-        if !rest.is_empty() && !rest.starts_with('/') {
-            return None;
-        }
-        Some(
-            rest.split('/')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        )
-    };
+    let base = norm(&dir.to_string_lossy());
+    let same = cwd
+        .get(..base.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(&base));
+    let rest = cwd.get(base.len()..).filter(|_| same)?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    Some(
+        rest.split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The channel a working folder belongs to, and the profile named in it (`None`: the chat's own
+/// profile applies).
+pub fn channel_of_folder(profile_dir: &Path, cwd: &str) -> Option<(Channel, Option<String>)> {
+    let below = |dir: PathBuf| folders_below(&dir, cwd);
     if below(crate::voice::folder(profile_dir)).is_some() {
         return Some((Channel::Voice, None));
     }

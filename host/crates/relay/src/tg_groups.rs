@@ -32,7 +32,7 @@
 //!
 //! **Group text is untrusted**: anyone in a group can write anything. So a group chat runs lean
 //! ([`GroupLaunch`]): its own short system prompt, none of Claude Code's built-in tools or native
-//! MCP servers, and a host-tool list it is kept to (`only_listed`), so the host refuses every other
+//! MCP servers, and a host-tool list it is kept to, so the host refuses every other
 //! host tool however it is asked for. Of Helm's MCP servers it reaches none, except that a
 //! listening or capturing group whose owner turned on "may use memory and the board" reaches the
 //! shared memories and the board ([`GROUP_SERVERS`]); a mention group never does, because that is
@@ -312,32 +312,7 @@ pub fn note_seen(path: &Path, group_id: &str, title: &str, now: i64) -> std::io:
 /// The folders below the groups' area that `cwd` is in (empty: the area itself), or `None` for a
 /// chat anywhere else. Case is ignored in the profile part only, as for the channel folders.
 pub(crate) fn below_area(profile_dir: &Path, cwd: &str) -> Option<Vec<String>> {
-    let norm = |s: &str| {
-        let s = s.replace('\\', "/");
-        let s = match s.strip_prefix("//?/UNC/") {
-            Some(rest) => format!("//{rest}"),
-            None => s.strip_prefix("//?/").map(str::to_owned).unwrap_or(s),
-        };
-        s.trim_end_matches('/').to_owned()
-    };
-    let cwd = norm(cwd);
-    let base = norm(&profile_dir.join(AREA).to_string_lossy());
-    if cwd.len() < base.len() || !cwd.is_char_boundary(base.len()) {
-        return None;
-    }
-    if !cwd[..base.len()].eq_ignore_ascii_case(&base) {
-        return None;
-    }
-    let rest = &cwd[base.len()..];
-    if !rest.is_empty() && !rest.starts_with('/') {
-        return None;
-    }
-    Some(
-        rest.split('/')
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    )
+    crate::channel::folders_below(&profile_dir.join(AREA), cwd)
 }
 
 /// The person and group a folder below the area names: `<profileId>/g<digits>`.
@@ -352,7 +327,7 @@ fn parse_area(parts: &[String]) -> Option<(String, String)> {
 /// The folder a chat runs in, from its project: `Ok(None)` for a chat with no row or no folder,
 /// `Err` when the database could not be read, so a caller that guards something can tell the two
 /// apart.
-fn cwd_of(db: &Database, chat_id: &str) -> rusqlite::Result<Option<String>> {
+pub(crate) fn cwd_of(db: &Database, chat_id: &str) -> rusqlite::Result<Option<String>> {
     db.snapshot(|tx| {
         tx.query_row(
             "SELECT p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?1",
@@ -1113,9 +1088,8 @@ impl LaunchContributor for GroupLaunch {
         let group = group_of_area(&self.profile_dir, &parts);
         LaunchExtras {
             lean: Some(LeanLaunch {
-                system_prompt: group_prompt(group.as_ref()),
+                system_prompt: Some(group_prompt(group.as_ref())),
                 host_tools: tools_for(group.as_ref()),
-                only_listed: true,
             }),
             ..LaunchExtras::default()
         }
@@ -2061,38 +2035,40 @@ mod tests {
         )
         .unwrap();
         let at = |pid: &str, gid: &str| folder(&p, pid, gid).to_string_lossy().into_owned();
-        let l = launch(at("p1", "-100200")).expect("lean");
-        assert!(l.only_listed);
+        let lean = |cwd: String| {
+            let l = launch(cwd).expect("lean");
+            let prompt = l.system_prompt.clone().expect("a prompt of its own");
+            (l, prompt)
+        };
+        let (l, prompt) = lean(at("p1", "-100200"));
         assert_eq!(l.host_tools, [SEND_TOOL, REACT_TOOL, WEB_SEARCH]);
-        assert!(l.system_prompt.starts_with(GROUP_PROMPT));
-        assert!(l.system_prompt.contains(mode_text(GroupMode::Listen)));
-        assert!(l
-            .system_prompt
-            .ends_with("Your owner's instructions for this group:\nKeep the minutes."));
-        assert!(l.system_prompt.contains(MEMORY_AND_BOARD_TEXT));
-        let c = launch(at("p1", "-300")).expect("lean");
+        assert!(prompt.starts_with(GROUP_PROMPT));
+        assert!(prompt.contains(mode_text(GroupMode::Listen)));
+        assert!(prompt.ends_with("Your owner's instructions for this group:\nKeep the minutes."));
+        assert!(prompt.contains(MEMORY_AND_BOARD_TEXT));
+        let (c, c_prompt) = lean(at("p1", "-300"));
         assert_eq!(c.host_tools, [SEND_TOOL, REACT_TOOL]);
-        assert!(c.system_prompt.contains(mode_text(GroupMode::Capture)));
-        assert!(c.system_prompt.contains(REACT_TEXT));
-        let m = launch(at("p1", "-400")).expect("lean");
+        assert!(c_prompt.contains(mode_text(GroupMode::Capture)));
+        assert!(c_prompt.contains(REACT_TEXT));
+        let (m, m_prompt) = lean(at("p1", "-400"));
         assert_eq!(m.host_tools, [SEND_TOOL, REACT_TOOL, WEB_SEARCH]);
-        for prompt in [&c.system_prompt, &m.system_prompt] {
+        for prompt in [&c_prompt, &m_prompt] {
             assert!(!prompt.contains(MEMORY_AND_BOARD_TEXT), "{prompt}");
         }
         // A capture group that keeps a log note keeps the note tool and no react tool, and is
         // told about the note instead of the capture mode's reaction.
-        let n = launch(at("p1", "-700")).expect("lean");
+        let (n, n_prompt) = lean(at("p1", "-700"));
         assert_eq!(n.host_tools, [SEND_TOOL, NOTE_TOOL]);
-        assert!(n.system_prompt.contains(NOTE_MODE_TEXT));
-        assert!(!n.system_prompt.contains(mode_text(GroupMode::Capture)));
-        assert!(!n.system_prompt.contains(REACT_TEXT));
-        assert!(!n.system_prompt.contains(REACT_TOOL));
+        assert!(n_prompt.contains(NOTE_MODE_TEXT));
+        assert!(!n_prompt.contains(mode_text(GroupMode::Capture)));
+        assert!(!n_prompt.contains(REACT_TEXT));
+        assert!(!n_prompt.contains(REACT_TOOL));
         // An archive group's chat keeps no tools at all, and its prompt says it never speaks.
-        let a = launch(at("p1", "-500")).expect("lean");
+        let (a, a_prompt) = lean(at("p1", "-500"));
         assert!(a.host_tools.is_empty(), "an archive group keeps no tools");
-        assert!(a.system_prompt.contains(mode_text(GroupMode::Archive)));
-        assert!(!a.system_prompt.contains(MEMORY_AND_BOARD_TEXT));
-        assert!(!a.system_prompt.contains(REACT_TEXT));
+        assert!(a_prompt.contains(mode_text(GroupMode::Archive)));
+        assert!(!a_prompt.contains(MEMORY_AND_BOARD_TEXT));
+        assert!(!a_prompt.contains(REACT_TEXT));
         // A group no longer set up, a malformed folder, or the area itself: still lean and kept
         // to the two tools, with the built-in text and the react tool's sentence.
         for cwd in [
@@ -2102,17 +2078,16 @@ mod tests {
             format!("{}/{AREA}", p.display()),
         ] {
             let l = launch(cwd.clone()).unwrap_or_else(|| panic!("{cwd}"));
-            assert!(l.only_listed, "{cwd}");
             assert_eq!(l.host_tools, [SEND_TOOL, REACT_TOOL], "{cwd}");
             assert_eq!(
                 l.system_prompt,
-                format!("{GROUP_PROMPT}\n\n{REACT_TEXT}"),
+                Some(format!("{GROUP_PROMPT}\n\n{REACT_TEXT}")),
                 "{cwd}"
             );
         }
         // Back slashes and a deeper folder still count.
         let deep = format!("{}\\{AREA}\\p1\\g100200\\sub", p.display());
-        assert!(launch(deep).is_some_and(|l| l.only_listed));
+        assert!(launch(deep).is_some());
         // Anywhere else, the private Telegram folder included: not a group chat.
         for cwd in [
             format!("{}/telegram/p1", p.display()),

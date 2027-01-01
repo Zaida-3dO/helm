@@ -1,7 +1,7 @@
 //! The chats that belong to this PC because the hub sends their messages here: a Telegram group's,
 //! and each person's Telegram, voice and speaker chats. They do not move to another PC, where the
-//! next message would not find them. A group's chat also keeps its folder: what it may do hangs on
-//! that ([`crate::tg_groups`]).
+//! next message would not find them. A group's chat and a speaker's also keep their folder: what they
+//! may do hangs on that ([`crate::tg_groups`], [`crate::lean`]).
 
 use helm_chats::moving::PcTies;
 use helm_core::db::Database;
@@ -63,10 +63,14 @@ impl PcTies for ChannelTies {
     }
 
     fn keeps_folder(&self, chat_id: &str) -> Option<String> {
-        self.is_groups(chat_id).then(|| {
-            "This is a Telegram group's chat and works only in the group's own folder. Start a new chat to work in another one."
-                .to_owned()
-        })
+        let whose = if self.is_groups(chat_id) {
+            "This is a Telegram group's chat and works only in the group's own folder."
+        } else if crate::lean::is_speaker_chat(&self.db, &self.profile_dir, chat_id) {
+            "This is a room speaker's chat and works only in the speakers' own folder."
+        } else {
+            return None;
+        };
+        Some(format!("{whose} Start a new chat to work in another one."))
     }
 }
 
@@ -95,6 +99,11 @@ mod tests {
             .unwrap()
             .id;
         let group = make(&crate::tg_groups::folder(dir.path(), &pid, "-100200").to_string_lossy());
+        let spoken = make(
+            &crate::channel::speaker_folder(dir.path())
+                .join(&pid)
+                .to_string_lossy(),
+        );
         let [telegram, voice, talk, kept, plain] = [(); 5].map(|()| make("C:/work/other"));
         let tag = |chat: &str| json!({"chatId": chat, "startedAt": 1, "lastTurnAt": 1, "tokensAtStart": 0, "conversation": "c"});
         let talks = json!({
@@ -150,13 +159,15 @@ mod tests {
             .unwrap();
         let to = dir.path().join("elsewhere");
         std::fs::create_dir_all(&to).unwrap();
-        let e = rt
-            .block_on(api.call_host("chat_set_folder", json!({"chatId": group, "cwd": to})))
-            .unwrap_err();
-        assert!(
-            e.message.contains("only in the group's own folder"),
-            "{e:?}"
-        );
+        for (chat, why) in [
+            (&group, "only in the group's own folder"),
+            (&spoken, "only in the speakers' own folder"),
+        ] {
+            let e = rt
+                .block_on(api.call_host("chat_set_folder", json!({"chatId": chat, "cwd": to})))
+                .unwrap_err();
+            assert!(e.message.contains(why), "{e:?}");
+        }
         assert!(crate::tg_groups::in_group_area(&db, dir.path(), &group));
     }
 }

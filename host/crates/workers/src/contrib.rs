@@ -19,18 +19,17 @@ pub struct LaunchCtx<'a> {
     pub cwd: &'a str,
 }
 
-/// A chat that runs lean: its own short system prompt in place of Claude Code's, Claude Code's
-/// built-in tools and native MCP servers off, and Helm's own tools cut to the ones named.
+/// A chat that runs lean: Claude Code's built-in tools and native MCP servers off, Helm's own
+/// tools cut to the ones named and, when it has one, its own short system prompt in place of
+/// Claude Code's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeanLaunch {
-    /// The chat's whole system prompt.
-    pub system_prompt: String,
-    /// The host tools the chat keeps (by name); every other host tool is left out of its list.
+    /// The chat's whole system prompt; `None` keeps the one an ordinary chat gets.
+    pub system_prompt: Option<String>,
+    /// The host tools the chat keeps (by name). Every other one is left out of its list, and
+    /// refused when called, even on demand through `app_mcp_call`. The worker's own hook calls
+    /// are never affected.
     pub host_tools: Vec<String>,
-    /// The chat may call only the host tools in `host_tools`, not just see only those: every
-    /// other one is refused when called, even on demand through `app_mcp_call`. Off, the rest
-    /// stay hidden but callable. The worker's own hook calls are never affected.
-    pub only_listed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,9 +179,8 @@ mod tests {
             system_prompt: vec!["  ".into(), "two".into()],
             section_chars: Vec::new(),
             lean: Some(LeanLaunch {
-                system_prompt: "Lean.".into(),
+                system_prompt: Some("Lean.".into()),
                 host_tools: vec!["app_telegram_send".into()],
-                only_listed: true,
             }),
         })));
         let extras = list.collect(&ctx());
@@ -198,9 +196,9 @@ mod tests {
         assert_eq!(env.get(WORKER_CHAT_ID), Some("c"));
         assert_eq!(system_prompt(&extras).as_deref(), Some("one\n\ntwo"));
         assert_eq!(
-            extras.lean.map(|l| (l.host_tools, l.only_listed)),
-            Some((vec!["app_telegram_send".to_owned()], true)),
-            "any contributor may say the chat runs lean, and only on its list"
+            extras.lean.map(|l| l.host_tools),
+            Some(vec!["app_telegram_send".to_owned()]),
+            "any contributor may say the chat runs lean"
         );
     }
 }

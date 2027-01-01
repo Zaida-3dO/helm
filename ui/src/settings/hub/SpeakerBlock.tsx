@@ -358,8 +358,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && (
         <SettingRow
           testId="hub-speaker-lean"
-          title={<>Lean speaker chats <Tooltip text="The prompt and tool set below shape it. Chats already open keep how they started."><IconInfo size={13} /></Tooltip></>}
-          description="A new room-speaker chat gets a short prompt of its own and few tools: faster for a small model; the chat can do less."
+          title={<>Lean speaker chats <Tooltip text="Chats already open keep how they started."><IconInfo size={13} /></Tooltip></>}
+          description="A new room-speaker chat runs on a short prompt of its own, without your rules and notes: faster for a small model."
         >
           <Switch
             checked={speaker.lean}
@@ -370,15 +370,15 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
           />
         </SettingRow>
       )}
-      {speaker && speaker.lean && (
+      {speaker && (
         <SettingRow
           testId="hub-speaker-tools"
-          title="Tools a lean chat may use"
-          description={`What the new room-speaker chats start with. ${
+          title={<>Tools a speaker chat may use <Tooltip text="Anyone in the room can speak to it, so it has no others, and it never starts or writes to another chat. Chats already open keep the tools they started with."><IconInfo size={13} /></Tooltip></>}
+          description={
             speaker.leanToolsCustom
-              ? 'This is your saved list; editing it changes only this person.'
-              : 'The built-in set so far — toggling a chip or adding one saves a list of your own.'
-          } Everything else stays available on demand: the chat can find and call more of Helm's tools by itself.`}
+              ? 'The only tools a new room-speaker chat has. This is your own list.'
+              : 'The only tools a new room-speaker chat has. This is the built-in set.'
+          }
         >
           <div className="hub-chips" data-testid="hub-speaker-tools-chips">
             {toolTokens(speaker).map((token) => (
@@ -403,7 +403,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
           <label className="hub-limit">
             <input
               type="text"
-              aria-label="Add a tool to the lean set"
+              aria-label="Add a tool for speaker chats"
               data-testid="hub-speaker-tool-add-name"
               placeholder="another tool or server name"
               value={newTool}

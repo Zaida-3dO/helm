@@ -249,9 +249,9 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     let index = index_line::IndexLine::new(client.handle());
     client.attach_index(Arc::new(index_line::IndexSinkHandle(index.clone())));
     services.insert(index);
-    // A lean speaker chat reaches Helm's MCP client's Home Assistant server alone, and a
-    // Telegram group's chat none, or the memories and the board when its group allows them;
-    // every other chat keeps the filter that was there.
+    // A speaker chat reaches only the servers on its person's tool list, and a Telegram group's
+    // chat none, or the memories and the board when its group allows them; every other chat
+    // keeps the filter that was there.
     if let (Some(db), Some(store)) = (
         services.get::<helm_core::db::Database>(),
         services.get::<helm_mcp::McpStore>(),
@@ -262,10 +262,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         services.insert(Arc::new(helm_hosttools::McpServerFilterGate(Arc::new(
             lean::LeanServers {
                 inner,
-                section: channel::ChannelSection {
-                    db: db.clone(),
-                    profile_dir: profile.dir.clone(),
-                },
+                profile_dir: profile.dir.clone(),
                 db,
                 store,
             },

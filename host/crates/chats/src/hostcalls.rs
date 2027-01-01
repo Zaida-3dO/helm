@@ -69,22 +69,32 @@ pub(crate) fn on_request(
         }
     };
     let dir = tools_dir(&sh.cfg.profile_dir, chat_id);
-    // A chat whose launch kept it to its listed tools (a lean launch with `only_listed`) is
-    // refused every other host tool here, however the worker asks for it.
+    // A chat whose launch kept it to its listed tools (a lean launch) is
+    // refused every other host tool here, however the worker asks for it. Such a chat hears
+    // people who are not its owner, so no list lets it put a prompt into another chat.
+    let seam = sh.host.get().cloned();
+    let kept = sh.spawner.restricted(chat_id);
+    let refused = seam
+        .as_ref()
+        .filter(|_| kept.is_some())
+        .and_then(|s| s.tools.reaches_chats(&req));
     let caller = Caller {
         chat_id: chat_id.to_owned(),
-        restricted: sh.spawner.restricted(chat_id),
+        restricted: match &seam {
+            Some(s) => kept.map(|l| s.tools.registry().with_members(l)),
+            None => kept,
+        },
     };
-    let seam = sh.host.get().cloned();
     let id = req.id.clone();
     let task = sh.handle.spawn(async move {
-        let body = match seam {
-            Some(s) => {
+        let body = match (refused, seam) {
+            (Some(why), _) => response(&req.id, Err(why)),
+            (None, Some(s)) => {
                 s.tools
                     .call(s.ctx.services.clone(), s.ctx.events.clone(), &caller, &req)
                     .await
             }
-            None => response(
+            (None, None) => response(
                 &req.id,
                 Err(ToolError::refused("Helm's host tools are not ready yet.")),
             ),

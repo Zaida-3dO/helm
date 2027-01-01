@@ -53,8 +53,8 @@ export interface HostTool {
   group?: string;
   /** In the chat's own tool list. Absent counts as listed (a catalogue from before the field). */
   core?: boolean;
-  /** A lean chat marked this one out: off the listing and the prompt, but `app_list_tools` still
-   * finds it and `app_mcp_call` still calls it — the way a lean chat loads more tools on demand. */
+  /** A lean chat marked this one out: off the listing and the prompt, and the host refuses a
+   * call to it. */
   hidden?: boolean;
   /** Set when a merged tool took this one over: callable by this name, never listed or searched. */
   aliasOf?: { tool: string; action: string };

@@ -561,13 +561,13 @@ pub struct SpeakerView {
     pub take_speaker: bool,
     /// How long a finished talk may be named to the next one.
     pub previous_hours: i64,
-    /// Whether speaker chats run lean (a thin prompt, few tools).
+    /// Whether speaker chats run lean (a thin prompt).
     pub lean: bool,
     /// The lean prompt in force: the saved replacement, blank when the built-in one is used; and
     /// the built-in text itself, so Settings can show it.
     pub lean_prompt: String,
     pub lean_prompt_default: &'static str,
-    /// What a lean chat may use, as resolved (the saved list, else the defaults), and the default
+    /// What a speaker chat may use, as resolved (the saved list, else the defaults), and the default
     /// list — Settings edits chips over these names. `lean_tools_custom` says which it is: only a
     /// custom list is ever written to the file, so anyone who never edited the chips still gets
     /// later changes to the built-in defaults.

@@ -30,6 +30,21 @@
   font-weight: 600;
 }
 
+/* The tool chips are many: their row puts them under its text, on as many lines as they need. */
+.hub-pane .setting-row:has(.hub-chips) {
+  flex-direction: column;
+  align-items: stretch;
+}
+.hub-pane .setting-row:has(.hub-chips) > .setting-control {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.hub-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
 .hub-limit {
   display: inline-flex;
   align-items: center;
@@ -40,6 +55,10 @@
 
 .hub-limit input {
   width: 64px;
+}
+
+.hub-limit input[type='text'] {
+  width: 220px;
 }
 
 /* A time with AM or PM after it has to fit as well. */

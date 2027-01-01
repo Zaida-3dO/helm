@@ -380,7 +380,7 @@ export class ClaudeDriver implements Driver {
       ...buildClaudeArgs(c, { promptRule, appendFile, mcpConfig: this.hostTools ? sdkMcpConfig() : undefined, agentsArg: agents, localExtraBody: this.localExtraBody }),
     ];
     checkSpawnArgs(args, command);
-    const env = buildClaudeEnv(this.deps.env, { apiKeyMode: c.apiKeyMode === true, chatId: this.launch.chatId, local: c.local, localKey: this.deps.localKey, claudeToken: this.deps.claudeToken, effort: this.effort, localExtraBody: this.localExtraBody });
+    const env = buildClaudeEnv(this.deps.env, { apiKeyMode: c.apiKeyMode === true, chatId: this.launch.chatId, local: c.local, localKey: this.deps.localKey, claudeToken: this.deps.claudeToken, effort: this.effort, localExtraBody: this.localExtraBody, lean: c.lean === true });
     const child = spawn(command, args, {
       cwd: this.launch.cwd ?? process.cwd(),
       env,

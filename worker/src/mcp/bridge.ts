@@ -897,7 +897,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         if (signInTool) e.takesTicket = "login_ticket" in ((signInTool.inputSchema as { properties?: Json } | undefined)?.properties ?? {});
         const t = terms(query, e.server.id);
         // A tool whose name reveals a secret cannot be renamed safely, so it is not offered.
-        const safe = list.filter((tool) => toolNameOk(tool.name) && !e.red.reveals(tool.name));
+        const safe = list.filter((tool) => toolNameOk(tool.name) && !e.red.reveals(tool.name) && (e.server.readOnly !== true || tool.readOnly === true) && !e.server.withoutTools?.includes(tool.name));
         const fields = (tool: McpTool) => [tool.name, tool.description, tool.title, label(e.server.name, tool.name)];
         let hits = safe.filter((tool) => matches(t, fields(tool)));
         // Nothing has every word: offer the closest few rather than nothing.

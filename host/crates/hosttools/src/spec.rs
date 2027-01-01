@@ -265,9 +265,7 @@ impl From<&ToolSpec> for CatalogueEntry {
 
 /// Hide every tool a lean chat was not given, in a launch's catalogue (`hostTools[]` as JSON):
 /// entries outside `names` get `"hidden": true`. The worker leaves hidden tools off the chat's
-/// list and out of its prompt, but they stay callable through the always-on pair `app_list_tools`
-/// (which still finds them) and `app_mcp_call` — the escape hatch a lean chat uses to load more
-/// of Helm's tools on demand. A merged tool's old names are left as they are: they were never
+/// list and out of its prompt, and the host refuses a call to one. A merged tool's old names are left as they are: they were never
 /// listed anyway, and the facade that replaced them follows the same hidden flag. The entries
 /// the launch named are promoted to `core`, so a lean chat running on a local model — which is
 /// only ever given core tools — still gets its whole list.
@@ -364,6 +362,15 @@ pub trait McpServerFilter: Send + Sync {
     /// The ids of the servers the chat's project allows, or `None` for every server (the project
     /// names none).
     fn allowed(&self, chat_id: &str) -> Option<Vec<String>>;
+    /// The ids of the servers the chat may only read from: a tool that does not say it changes
+    /// nothing is left out for it.
+    fn read_only(&self, _chat_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+    /// Tools, by their own name, that no server may offer the chat.
+    fn without_tools(&self, _chat_id: &str) -> &'static [&'static str] {
+        &[]
+    }
     /// Whether any project names servers at all, so one list for every chat no longer fits.
     fn any(&self) -> bool;
 }
@@ -408,8 +415,7 @@ mod tests {
         hide_outside(&mut tools, &["app_telegram_send".to_owned()]);
         // The named tool is kept and promoted to core: a local-model chat lists only core
         // tools, and the lean list is exactly what that chat needs — app_schedule on it must
-        // survive. Everything else carries the hidden flag and stays in the catalogue, so the
-        // escape hatch can still find and call it.
+        // survive. Everything else carries the hidden flag and stays in the catalogue.
         assert_eq!(tools[0], json!({"name": "app_telegram_send", "core": true}));
         assert_eq!(tools[1]["hidden"], json!(true));
         assert_eq!(

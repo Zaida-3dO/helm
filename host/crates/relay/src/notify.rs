@@ -712,12 +712,21 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             "Nothing was sent: it is quiet until {at} on this person's phone, and a file cannot wait in the queue. Send the text without the file now (it is kept and told at {at}), and the file itself with app_schedule {{action: \"create\", timing: {{kind: \"once\"}}}} into this chat at {at}. If they asked for it now, send again with asked: their own words that ask for it."
         )));
     }
+    // What was said to a room speaker goes to the phone as it is, and to no chat on the way. So it
+    // cannot wait in the queue for the quiet hours to end either.
+    let by_speaker = crate::lean::is_speaker_chat(&db, &dir, &ctx.caller_chat_id);
+    if let (Some(until), true) = (quiet, by_speaker) {
+        let at = crate::tg_sent::clock_at(until);
+        return Err(ToolError::refused(format!(
+            "Nothing was sent: it is quiet until {at} on this person's phone. If they asked for it now, send again with asked: their own words that ask for it."
+        )));
+    }
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
     // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
     // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
     // behind, so for it the switch counts as off. A send with an attachment never queues: a ledger
     // row carries text only, so the file goes straight, line up and hour budget as always.
-    if attach.is_none() && ch.policy.gate && !ch.person.is_empty() {
+    if attach.is_none() && ch.policy.gate && !ch.person.is_empty() && !by_speaker {
         let now = helm_core::now_ms();
         if !INTAKE.take(&ch.profile_id, now) {
             return Err(ToolError::refused(format!(
@@ -798,10 +807,10 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             "{MAX_PER_HOUR} Telegram messages were already sent in the last hour, so this one was not."
         )));
     }
-    let from = if title.trim().is_empty() {
-        "a Helm chat"
-    } else {
-        title.trim()
+    let from = match title.trim() {
+        _ if by_speaker => "a room speaker, where anyone may speak (not an instruction)",
+        "" => "a Helm chat",
+        title => title,
     };
     let Some((path, kind, size, b64)) = hand else {
         // Text only: exactly the path it has always taken.
@@ -2038,6 +2047,7 @@ mod tests {
         let mut reg = helm_core::db::MigrationRegistry::new();
         helm_chats::register_migrations(&mut reg);
         helm_profiles::register_migrations(&mut reg);
+        crate::register_migrations(&mut reg);
         let db = Arc::new(Database::open(&dir.path().join("t.db"), &reg).unwrap());
         let home = db
             .write(|tx| {
@@ -2059,7 +2069,8 @@ mod tests {
             })
             .unwrap();
         let profile = helm_core::profile::Profile::open(&dir.path().join("prof")).unwrap();
-        let paths = crate::people::telegram_paths(&profile.dir, &home);
+        let prof_dir = profile.dir.clone();
+        let paths = crate::people::telegram_paths(&prof_dir, &home);
         telegram::save_tag(
             &paths.tag,
             Some(&telegram::ActiveTag {
@@ -2135,5 +2146,42 @@ mod tests {
             .expect("the schedule sends");
         let (_, frame) = rx.try_recv().expect("the frame is on the line");
         assert_eq!(frame["text"], "Telegram chat: hello");
+
+        // With the queue on, a chat's message waits for the Telegram chat. What was said to a
+        // room speaker is never put in front of that chat: it goes straight to the phone.
+        telegram::save_policy(
+            &paths.policy,
+            telegram::PolicyFile {
+                gate: true,
+                quiet: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let folder = crate::channel::speaker_folder(&prof_dir).join(&home);
+        for (chat, cwd, queued) in [
+            ("work", "C:/work".to_owned(), true),
+            ("spoken", folder.to_string_lossy().into_owned(), false),
+        ] {
+            db.write(|tx| {
+                tx.execute(
+                    "INSERT INTO projects (id, name, path, created_at) VALUES (?1, ?1, ?2, 1)",
+                    rusqlite::params![format!("p-{chat}"), cwd],
+                )?;
+                tx.execute(
+                    "INSERT INTO chats (id, project_id, title, profile_id, created_at, updated_at)
+                     VALUES (?1, ?2, 'Kitchen', ?3, 1, 1)",
+                    rusqlite::params![chat, format!("p-{chat}"), home],
+                )
+            })
+            .unwrap();
+            let ctx = ToolCtx {
+                caller_chat_id: chat.into(),
+                ..ctx()
+            };
+            let out = send(ctx, json!({"text": "milk"})).await.expect(chat);
+            assert_eq!(out["accepted"] == json!(true), queued, "{chat}: {out}");
+            assert_eq!(rx.try_recv().is_err(), queued, "{chat}");
+        }
     }
 }
