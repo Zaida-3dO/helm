@@ -239,6 +239,12 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     setPinned(true);
   };
 
+  // By the first line of a reply, and beside the whole of the reader's own bubble.
+  const rough = r.rough && (
+    <span className="es-mark es-note" data-testid="es-rough" tabIndex={0} title={ROUGH_NOTE}>
+      ES
+    </span>
+  );
   const own = kind === 'own' && original !== undefined;
   const enter = () => {
     if (!own) return;
@@ -280,6 +286,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         onMouseLeave={leave}
       >
         <Markdown text={r.spanish ?? ''} interactive={kind === 'reply'} mentionRepo={mentionRepo} onLink={onLink} decorate={mark} />
+        {kind === 'reply' && rough}
         {r.mode === 'summary' && (
           <details className="es-details" data-testid="es-details" data-es-original="">
             <summary>Detalles (en inglés)</summary>
@@ -292,11 +299,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
           </div>
         )}
       </div>
-      {r.rough && (
-        <span className="es-mark es-note es-rough" data-testid="es-rough" tabIndex={0} title={ROUGH_NOTE}>
-          ES
-        </span>
-      )}
+      {kind === 'own' && rough}
     </>
   );
 }

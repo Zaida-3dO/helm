@@ -27,9 +27,6 @@
   right: calc(100% + 8px);
   transform: translateY(-50%);
 }
-:has(> .es-rough) {
-  position: relative;
-}
 .es-mark.es-note {
   padding: 1px 4px;
   border-radius: 4px;
