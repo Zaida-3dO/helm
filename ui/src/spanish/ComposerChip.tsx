@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AccessoryContext } from '../composer/slots.ts';
 import { DRAFT_PREFIX } from '../newchat/controller.ts';
 import { requestPane } from '../settings/registry.ts';
+import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { requestSpanishTab } from '../settings/spanish/model.ts';
 import { useShell } from '../shell/context.ts';
 import { ContextMenu, toast, type MenuItem } from '../ui/index.ts';
@@ -36,6 +37,11 @@ export function ComposerChip({ ctx }: { ctx: AccessoryContext }) {
 
   const mode: EsChatMode = state?.reason === 'chatOn' ? 'on' : state?.reason === 'chatOff' ? 'off' : 'follow';
   const fail = (e: unknown) => toast.show({ kind: 'error', text: String((e as { message?: unknown })?.message ?? e) });
+  const openSpanishPage = (tab: 'settings' | 'progress') => {
+    requestSpanishTab(tab);
+    requestPane('spanish');
+    shell.openDialog(SETTINGS_DIALOG);
+  };
   const items: MenuItem[] = [
     { id: 'chat-follow', label: 'In this chat: follow my setting', checked: mode === 'follow', onSelect: () => void store.setChatMode(chatId, 'follow').catch(fail) },
     { id: 'chat-on', label: 'In this chat: always', checked: mode === 'on', onSelect: () => void store.setChatMode(chatId, 'on').catch(fail) },
@@ -43,8 +49,8 @@ export function ComposerChip({ ctx }: { ctx: AccessoryContext }) {
     m.pausedToday
       ? { id: 'back-on', label: 'Back on', separator: true, onSelect: () => void store.setOffToday(false).catch(fail) }
       : { id: 'off-today', label: 'Off for today', separator: true, onSelect: () => void store.setOffToday(true).catch(fail) },
-    { id: 'settings', label: 'Spanish settings…', separator: true, onSelect: () => { requestSpanishTab('settings'); requestPane('spanish'); } },
-    { id: 'progress', label: 'Progress…', onSelect: () => { requestSpanishTab('progress'); requestPane('spanish'); } },
+    { id: 'settings', label: 'Spanish settings…', separator: true, onSelect: () => openSpanishPage('settings') },
+    { id: 'progress', label: 'Progress…', onSelect: () => openSpanishPage('progress') },
   ];
   return (
     <>

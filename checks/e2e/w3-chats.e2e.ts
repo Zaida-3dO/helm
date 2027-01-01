@@ -304,6 +304,22 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
       await bubble.locator(tid("es-body")).waitFor({ timeout: 30_000 });
       assert.match((await bubble.locator(tid("es-body")).textContent()) ?? "", /Hola, mi amigo/);
       assert.ok(await esPage().locator(tid("es-chip")).count(), "the chip is in the composer");
+      // Every item of the chip's menu does what it names: the two that name a page open it.
+      const pick = async (label: string) => {
+        await esPage().locator(tid("es-chip")).click();
+        await esPage().locator(tid("es-chip-menu")).getByText(label).click();
+      };
+      for (const [label, shown] of [["Spanish settings…", "es-settings"], ["Progress…", "es-progress"]] as const) {
+        await pick(label);
+        await esPage().locator(tid(shown)).waitFor({ timeout: 10_000 });
+        await esPage().keyboard.press("Escape");
+        await esPage().locator(tid(shown)).waitFor({ state: "detached", timeout: 5_000 });
+      }
+      for (const [label, on] of [["In this chat: never", "false"], ["In this chat: always", "true"], ["In this chat: follow my setting", "true"], ["Off for today", "false"], ["Back on", "true"]] as const) {
+        await pick(label);
+        await esPage().locator(tid("es-chip", `[data-on="${on}"]`)).waitFor({ timeout: 5_000 });
+      }
+      await reply.locator(tid("es-body")).waitFor({ timeout: 10_000 });
       // The word the reader may not know is marked; resting on it shows its meaning.
       const marked = reply.locator(tid("es-word"));
       await marked.first().waitFor({ timeout: 10_000 });
