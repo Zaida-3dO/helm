@@ -370,6 +370,7 @@ test('in a local chat, working notes (text in the same response as the next tool
   const reply = (id: number, text = 'Done: the build is green.') => row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'end_turn' } });
   const prog = (id: number) =>
     row({ id, role: 'toolResult', toolName: 'mcp__helm__app_progress', status: 'complete', timestamp: id * 1000, details: { toolArgs: JSON.stringify({ text: 'Rebuilding the tables' }) } });
+  const handoff = (id: number) => reply(id, '# Goal\nShip it.\n**Done:** half.\n## Left to do\nThe rest.');
   const cases: { name: string; rows: MessageRow[]; live?: boolean; claude?: boolean; want: (number | string)[] }[] = [
     {
       name: 'a narrated turn shows only its reply; every working note folds, thinking and all',
@@ -424,15 +425,21 @@ test('in a local chat, working notes (text in the same response as the next tool
       rows: [
         ask(1),
         row({ id: 2, role: 'user', text: 'This chat is being rolled over into a fresh one.', timestamp: 2000, details: { kind: 'roll-over', mode: 'steer' } }),
-        reply(3, '# Hand-off, first'),
+        handoff(3),
         call(4),
         row({ id: 5, role: 'user', text: 'This chat is being rolled over into a fresh one. Your first try did not arrive.', timestamp: 5000, details: { kind: 'roll-over' } }),
-        reply(6, '# Hand-off, again'),
+        handoff(6),
         call(7),
-        reply(8, '# Hand-off, last'),
+        handoff(8),
       ],
       claude: true,
       want: [1, 2, 'fold[3,4]', 5, 8, 'fold[6,7]'],
+    },
+    {
+      name: 'a word after the hand-off does not hide it',
+      rows: [ask(1), row({ id: 2, role: 'user', text: 'This chat is being rolled over into a fresh one.', timestamp: 2000, details: { kind: 'roll-over', mode: 'steer' } }), handoff(3), call(4), reply(5, 'Packet saved.')],
+      claude: true,
+      want: [1, 2, 3, 5, 'fold[4]'],
     },
   ];
   for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), !c.claude)), c.want, c.name);

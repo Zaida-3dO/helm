@@ -249,7 +249,7 @@
   .activity-dock .bg-card {
     left: 0;
     right: auto;
-    width: min(380px, calc(100cqw - 80px));
+    width: min(380px, calc(100cqw - 120px));
   }
 }
 .ad-details-pop {

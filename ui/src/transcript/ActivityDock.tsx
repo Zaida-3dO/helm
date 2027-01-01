@@ -260,7 +260,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
 }
 
 function firstLine(s: string | null): string {
-  return (s ?? '').split(String.fromCharCode(10))[0] ?? '';
+  return (s ?? '').trim().split(String.fromCharCode(10))[0] ?? '';
 }
 
 /**

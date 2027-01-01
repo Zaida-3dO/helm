@@ -80,7 +80,8 @@ pub const HANDOFF_CAP: Duration = Duration::from_secs(2700);
 /// How often the agent is asked before the roll over gives up.
 const HANDOFF_ASKS: u32 = 2;
 /// How many tool calls may follow a written hand-off before the turn is taken to be going round
-/// in circles. Writing a packet file is not counted.
+/// in circles. Writing a packet file is not counted, nor is a call too long to see what it wrote.
+/// A message that reaches the chat starts the count over.
 const HANDOFF_STRAYS: u32 = 3;
 /// How long a cascading roll over waits for its children to go quiet before it carries on
 /// without them. Ten minutes covers a child finishing a step and writing its document; past
@@ -1597,26 +1598,29 @@ fn handoff_in_a_loop(
     let folder = chat.stack_id.as_deref().unwrap_or(&chat.id);
     let rows = rt.db().snapshot(|tx| {
         let mut st = tx.prepare(
-            "SELECT role = 'assistant', CASE role WHEN 'assistant' THEN text ELSE '' END
+            "SELECT role, CASE role WHEN 'assistant' THEN text ELSE '' END
              FROM messages
              WHERE chat_id = ?1 AND active = 1
                AND id > (SELECT id FROM messages WHERE chat_id = ?1 AND source_key = ?2)
-               AND (role = 'assistant'
-                    OR role = 'toolResult' AND instr(COALESCE(details, ''), ?3) = 0)
+               AND (role IN ('assistant', 'user')
+                    OR role = 'toolResult' AND instr(COALESCE(details, ''), ?3) = 0
+                       -- Long arguments are stored cut short, the path with them.
+                       AND json_valid(json_extract(details, '$.toolArgs')))
              ORDER BY id",
         )?;
         let rows = st.query_map([&chat.id, &format!("u:{request_id}"), folder], |r| {
-            Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     })?;
     let mut newest = None;
     let mut strays = 0;
-    for (said, text) in rows {
-        if !said {
-            strays += u32::from(newest.is_some());
-        } else if headings_in(&text) >= 3 {
-            newest = Some(text);
+    for (role, text) in rows {
+        match role.as_str() {
+            "user" => (newest, strays) = (None, 0),
+            "toolResult" => strays += u32::from(newest.is_some()),
+            _ if headings_in(&text) >= 3 => newest = Some(text),
+            _ => {}
         }
     }
     Ok(newest.filter(|_| strays >= HANDOFF_STRAYS))
@@ -2981,7 +2985,11 @@ mod tests {
         );
         assert_eq!(h.state(&later), "saved");
         // The turn does not end: it writes a packet file, then calls one tool after another.
-        let call = |id: &str, path: PathBuf| json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "Write", "args": {"file_path": path}});
+        // The packet is long enough that its stored arguments are cut before the path.
+        let call = |id: &str, path: PathBuf| {
+            let content = "x".repeat(if id == "packet" { 5000 } else { 1 });
+            json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "Write", "args": {"content": content, "file_path": path}})
+        };
         let packet = handoff_dir(&h.rt, &chat).join("notes.md");
         for (id, path) in [
             ("packet", packet),

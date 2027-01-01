@@ -11,7 +11,6 @@ import {
   applyLive,
   applyPage,
   applyPending,
-  applyRows,
   applyThread,
   carryView,
   emptyView,
@@ -140,7 +139,7 @@ export class ChatStore {
       this.update(chatId, (v) => {
         if (after !== undefined && v.newerCursor !== after) return v;
         const next = applyPage(v, page, after === undefined ? 'replace' : 'newer', this.keep.get(chatId));
-        return page.hasNewer ? next : applyRows(next, arrived, 'newest');
+        return applyLive(next, arrived, 'newest');
       });
       return page;
     } finally {

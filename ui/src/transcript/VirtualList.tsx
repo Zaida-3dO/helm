@@ -286,8 +286,11 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, hasNewer, onL
     hold(null);
     const el = scroller.current;
     if (e.deltaY < 0 && (el?.scrollTop ?? 0) > 0) setFollowing(false);
-    // At the very bottom of the held rows a wheel down scrolls nothing, so no scroll event comes.
-    else if (e.deltaY > 0 && el) loadNewerNear(el);
+    // At the very bottom a wheel down scrolls nothing, so no scroll event comes.
+    else if (e.deltaY > 0 && el) {
+      if (hasNewer) loadNewerNear(el);
+      else if (el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_SLACK) setFollowing(true);
+    }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!NAV_KEYS.has(e.key)) return;

@@ -266,6 +266,13 @@ function groupAgents(items: Item[]): Item[] {
   return out;
 }
 
+/** Whether a reply is laid out as a hand-off: three of the headings the request asks for start a line. */
+function laidOut(text: string): boolean {
+  const starts = text.split('\n').map((l) => l.replace(/^[^\p{L}]+/u, '').toLowerCase());
+  const named = (h: string) => starts.some((l) => l.startsWith(h) && !/^[\p{L}\p{N}]/u.test(l.slice(h.length)));
+  return ['goal', 'done', 'left to do', 'key files', 'open problems'].filter(named).length >= 3;
+}
+
 /**
  * The hand-offs a later one replaced, which fold with the work. Some models, asked to hand over,
  * write the hand-off, go on calling tools and write it again, over and over: only the last one
@@ -281,7 +288,7 @@ function replacedHandoffs(rows: readonly MessageRow[]): Set<number> {
     } else if (r.role === 'user' && !isHelmNote(r) && !isHelmNudge(r)) {
       asked = false;
       last = undefined;
-    } else if (asked && isNote(r) && !alwaysShown(r)) {
+    } else if (asked && isNote(r) && !alwaysShown(r) && laidOut(r.text)) {
       if (last) out.add(last.id);
       last = r;
     }

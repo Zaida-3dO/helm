@@ -165,13 +165,15 @@ export function carryView(from: ThreadView, to: ThreadView, chat: ChatRecord, th
 
 /**
  * A fresh read of a carried view must not take away what the reader is looking at: the earlier
- * sessions' rows, which no longer change, stay when the page joins on to them.
+ * sessions' rows, which no longer change, and the held rows from above the page stay when the
+ * page joins on to them.
  */
 function heldEarlier(view: ThreadView, page: TranscriptPage): MessageRow[] {
   if (!view.carried) return [];
   const held = new Set(view.rows.map((r) => r.id));
   const joins = page.messages.some((r) => held.has(r.id)) || (!view.hasNewer && !page.hasOlder && !page.hasNewer);
-  return joins ? view.rows.filter((r) => r.chatId !== view.chatId) : [];
+  const first = page.messages[0];
+  return joins ? view.rows.filter((r) => r.chatId !== view.chatId || (first !== undefined && compareRows(r, first) < 0)) : [];
 }
 
 /** Apply a transcript page. `replace` is a fresh read (open, refresh, or an "around" jump). */
