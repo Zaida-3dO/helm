@@ -4,16 +4,30 @@
 .es-wrap {
   position: relative;
 }
-/* In the flow after the text, never over it: a mark pinned to a corner sat on the words of a
-   narrow bubble and of a long reply. */
+/* Beside the message, never in it: a mark in the text's flow took a line of its own under the
+   words, and one pinned to a corner sat on them. A reply keeps it in the left gutter by its first
+   line; the reader's own message, on the right, keeps it just left of the bubble. */
 .es-mark {
+  position: absolute;
+  top: 5px;
+  right: calc(100% + 4px);
   display: inline-flex;
   align-items: center;
-  vertical-align: top;
-  margin-left: 6px;
   line-height: 1;
+  white-space: nowrap;
 }
-.es-note {
+.bubble:has(.es-mark) {
+  position: relative;
+}
+.bubble .es-wrap {
+  position: static;
+}
+.bubble .es-mark {
+  top: 50%;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+}
+.es-mark.es-note {
   padding: 1px 4px;
   border-radius: 4px;
   border: 1px solid var(--line);

@@ -1,6 +1,6 @@
 // A message body that can be read in Spanish. The transcript hands it the English it would draw
 // anyway; while the layer is off, or the Spanish is not there yet, the English is returned as it is
-// (a pending one gets a small wheel in its corner). Display only: the row, its copy and what the
+// (a pending one gets a small wheel beside it). Display only: the row, its copy and what the
 // agent receives are never touched. A marked word opens the word card on hover or focus; a click
 // pins it; the selection opens the same card by itself (see select-card.ts).
 
