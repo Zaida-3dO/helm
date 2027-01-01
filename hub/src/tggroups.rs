@@ -28,7 +28,8 @@
 use crate::lines::Lines;
 use crate::relay::{Route, Upstream};
 use crate::telegram::{
-    cut, file_line, Handled, TelegramApi, MAX_QUOTE, MAX_TEXT, RESEND_AFTER, SEEN_UPDATES,
+    cut, file_line, forwarded_from, Handled, TelegramApi, MAX_QUOTE, MAX_TEXT, RESEND_AFTER,
+    SEEN_UPDATES,
 };
 use crate::tgformat::{is_parse_error, render, Format};
 use serde_json::{json, Value};
@@ -201,7 +202,7 @@ pub fn mentioned(msg: &Value, bot: &BotIdentity) -> bool {
 }
 
 /// A sender's name as a person reads it: first and last name, else the username.
-fn display_name(from: Option<&Value>) -> String {
+pub(crate) fn display_name(from: Option<&Value>) -> String {
     let text = |k: &str| {
         from.and_then(|f| f.get(k))
             .and_then(Value::as_str)
@@ -220,8 +221,17 @@ fn display_name(from: Option<&Value>) -> String {
 }
 
 /// The text a group message carries to Helm: its text or caption, and a line naming any file.
-/// `None` when there is nothing to pass on (a sticker, someone joining).
+/// A message its sender forwarded starts with a line saying whose words it is. `None` when there
+/// is nothing to pass on (a sticker, someone joining).
 fn group_text(msg: &Value) -> Option<String> {
+    let said = own_text(msg)?;
+    Some(match forwarded_from(msg) {
+        Some(who) => format!("[Forwarded from {who}, not written by the sender]\n{said}"),
+        None => said,
+    })
+}
+
+fn own_text(msg: &Value) -> Option<String> {
     let body = msg
         .get("text")
         .and_then(Value::as_str)
@@ -256,9 +266,13 @@ fn reply_of(msg: &Value) -> Value {
         .or_else(|| file_line(r))
         .unwrap_or_default();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let from = match forwarded_from(r) {
+        Some(who) => format!("{who}, forwarded by {}", display_name(r.get("from"))),
+        None => display_name(r.get("from")),
+    };
     json!({
         "messageId": r.get("message_id").and_then(Value::as_i64),
-        "from": display_name(r.get("from")),
+        "from": from,
         "text": cut(&text, MAX_QUOTE),
     })
 }

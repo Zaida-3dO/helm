@@ -1768,13 +1768,8 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
         .unwrap_or_else(|p| p.into_inner())
         .take();
     let baseline = max_row(&c.db, &chat);
-    // A picture or file is never an answer to a question: the message goes in as an ordinary one.
-    // A voice note is: the hub attaches the recording, but what answers is its transcript.
-    let spoken = spoken_answer(msg);
-    let question = answerable(&c.rt, &chat)
-        .filter(|_| spoken.is_some() || (msg.images.is_empty() && msg.files.is_empty()));
-    if let Some(q) = question {
-        let said = spoken.as_deref().unwrap_or(&msg.text);
+    if let (Some(said), Some(q)) = (as_answer(msg), answerable(&c.rt, &chat)) {
+        let said = said.as_str();
         let value = match q.method {
             InteractionMethod::Select => {
                 telegram::question_answer(q.options.as_deref().unwrap_or(&[]), said)
@@ -1943,6 +1938,17 @@ fn spoken_answer(msg: &crate::client::TelegramMessage) -> Option<String> {
     }
     let heard = msg.text.trim().strip_prefix("[Voice note]")?.trim();
     (!heard.is_empty() && !heard.starts_with('(')).then(|| heard.to_owned())
+}
+
+/// What a message says when it may answer a chat's question; `None` when it goes in as an ordinary
+/// one. A picture or file never answers. A voice note does: the hub attaches the recording, but
+/// what answers is its transcript. Somebody else's message, passed on, is not the person's answer.
+fn as_answer(msg: &crate::client::TelegramMessage) -> Option<String> {
+    if telegram::is_forwarded(&msg.text) {
+        return None;
+    }
+    let bare = msg.images.is_empty() && msg.files.is_empty();
+    spoken_answer(msg).or_else(|| bare.then(|| msg.text.clone()))
 }
 
 fn decode(images: &[crate::client::TelegramFile]) -> (Vec<Decoded>, Option<String>) {

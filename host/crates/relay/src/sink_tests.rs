@@ -3825,10 +3825,11 @@ async fn mode_commands_are_answered_to_the_phone_and_never_reach_a_chat() {
     assert!(said().is_empty(), "plain messages answered nothing");
 }
 
-/// Only a voice note the hub could understand answers an agent's question, and what it answers
-/// with is the transcript; a picture, a document or a recording nobody heard does not.
+/// What answers an agent's question: the person's own words, or the transcript of a voice note the
+/// hub could understand; not a picture, a document, a recording nobody heard, or a message
+/// somebody else wrote.
 #[test]
-fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
+fn a_question_is_answered_by_the_persons_own_words_and_nothing_else() {
     let file = |media: &str| crate::client::TelegramFile {
         name: "note.ogg".into(),
         media_type: media.into(),
@@ -3860,13 +3861,25 @@ fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
             vec!["image/png"],
             None,
         ),
-        ("[Voice note] yes", vec![], vec![], None),
         ("yes", vec!["audio/ogg"], vec![], None),
+        ("yes", vec![], vec![], Some("yes")),
+        (
+            "[Forwarded from Sam. The lines marked > are that message]\n> yes",
+            vec![],
+            vec![],
+            None,
+        ),
+        (
+            "[Forwarded from Sam. The lines marked > are that message]\n> [Voice note] yes",
+            vec!["audio/ogg"],
+            vec![],
+            None,
+        ),
     ] {
         let mut m = msg("v", text);
         m.files = files.into_iter().map(file).collect();
         m.images = images.into_iter().map(file).collect();
-        assert_eq!(spoken_answer(&m).as_deref(), want, "{text:?}");
+        assert_eq!(as_answer(&m).as_deref(), want, "{text:?}");
     }
 }
 

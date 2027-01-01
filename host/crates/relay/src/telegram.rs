@@ -526,6 +526,11 @@ pub fn inbound_text(text: &str, age_minutes: Option<i64>) -> String {
     }
 }
 
+/// Whether the hub marked a message as somebody else's, forwarded by the person.
+pub fn is_forwarded(text: &str) -> bool {
+    text.trim_start().starts_with("[Forwarded from ")
+}
+
 /// The start of a quoted message the hub had to cut, from the first line of a message.
 pub fn cut_quote(text: &str) -> Option<&str> {
     let line = text.lines().next()?;
