@@ -280,11 +280,6 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         onMouseLeave={leave}
       >
         <Markdown text={r.spanish ?? ''} interactive={kind === 'reply'} mentionRepo={mentionRepo} onLink={onLink} decorate={mark} />
-        {r.rough && (
-          <span className="es-mark es-note es-rough" data-testid="es-rough" tabIndex={0} title={ROUGH_NOTE}>
-            ES
-          </span>
-        )}
         {r.mode === 'summary' && (
           <details className="es-details" data-testid="es-details" data-es-original="">
             <summary>Detalles (en inglés)</summary>
@@ -297,6 +292,11 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
           </div>
         )}
       </div>
+      {r.rough && (
+        <span className="es-mark es-note es-rough" data-testid="es-rough" tabIndex={0} title={ROUGH_NOTE}>
+          ES
+        </span>
+      )}
     </>
   );
 }

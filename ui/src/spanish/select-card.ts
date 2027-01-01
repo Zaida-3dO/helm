@@ -9,7 +9,7 @@ import { lettersOf, sentenceAt, sentencesOf, snapOffsets, type SentenceSpan } fr
 import { currentSpanishStore } from './store.ts';
 
 /** What is no part of a message's text. */
-const OUTSIDE = 'script, style, .es-mark, .es-card, .selection-toolbar, [data-es-original], [data-testid="es-own-original"], .md-code-tools';
+const OUTSIDE = 'script, style, .es-card, .selection-toolbar, [data-es-original], [data-testid="es-own-original"], .md-code-tools';
 /** What stands in a sentence but is never translated as a word. */
 const SKIP = 'code, pre, a, kbd, samp, button, math';
 /** Where one line of text ends and the next begins. */
