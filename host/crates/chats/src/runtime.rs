@@ -754,7 +754,12 @@ impl Spawner for ProcessSpawner {
         if self.closing.load(Ordering::SeqCst) {
             return Err("Helm is quitting".into());
         }
-        self.run_helper_job("translate", job, TRANSLATE_TIMEOUT, Some(&self.closing))
+        // A job somebody waits on names a shorter limit for the whole of it.
+        let whole = job.get("wholeMs").and_then(Value::as_u64);
+        let limit = whole.map_or(TRANSLATE_TIMEOUT, |ms| {
+            Duration::from_millis(ms).min(TRANSLATE_TIMEOUT)
+        });
+        self.run_helper_job("translate", job, limit, Some(&self.closing))
     }
 
     fn run_picture_prompt(&self, job: &Value, cancel: &AtomicBool) -> Result<Value, String> {
@@ -813,7 +818,10 @@ impl ProcessSpawner {
         timeout: Duration,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
-        let local = job.get("localKey").is_some();
+        // The offline translator runs on its own files: no model, no Claude Code, no sign-in.
+        let offline =
+            name == "translate" && job.get("task").and_then(Value::as_str) == Some("offline");
+        let local = offline || job.get("localKey").is_some();
         let shut = || {
             let db = self.db.as_ref()?;
             helm_core::plan_limits::claude_shut(db, helm_core::now_ms())
@@ -824,9 +832,12 @@ impl ProcessSpawner {
         // The job's time limit includes any wait for a Claude Code update to end, and the pass is
         // held until the job is over: it starts Claude Code at a moment only the helper knows.
         let deadline = std::time::Instant::now() + timeout;
-        let _pass = helm_workers::claude_gate::gate()
-            .launch(Some(deadline), cancel)
-            .ok_or("Claude Code is being updated")?;
+        let _pass = if offline {
+            None
+        } else {
+            let pass = helm_workers::claude_gate::gate().launch(Some(deadline), cancel);
+            Some(pass.ok_or("Claude Code is being updated")?)
+        };
         let script = self
             .worker_source
             .as_ref()

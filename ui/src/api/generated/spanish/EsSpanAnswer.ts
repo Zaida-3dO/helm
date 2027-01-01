@@ -4,4 +4,8 @@ import type { EsRenderState } from "./EsRenderState";
 /**
  * A selection translated on its own.
  */
-export type EsSpanAnswer = { id: number, state: EsRenderState, text: string | null, reason: string | null, };
+export type EsSpanAnswer = { id: number, state: EsRenderState, text: string | null, reason: string | null, 
+/**
+ * From the offline translator.
+ */
+rough: boolean, };

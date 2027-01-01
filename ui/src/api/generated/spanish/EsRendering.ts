@@ -35,4 +35,8 @@ fixes: Array<EsFix>,
 /**
  * Which pitch the rendering was made for; it changes when the reader's level does.
  */
-version: number, band: Band | null, check: EsCheck | null, };
+version: number, band: Band | null, check: EsCheck | null, 
+/**
+ * A quick one from the offline translator: the local model's replaces it when it can be asked.
+ */
+rough: boolean, };

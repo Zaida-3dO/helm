@@ -33,4 +33,8 @@ model: string | null,
  * The local model that makes the lessons (`local/<server>/<model>`); `null`: the same
  * automatic pick as the renderings. Lessons think, so a person may prefer another model.
  */
-lessonModel: string | null, };
+lessonModel: string | null, 
+/**
+ * Whether the offline translator stands in while no local model can be asked.
+ */
+offline: boolean, };

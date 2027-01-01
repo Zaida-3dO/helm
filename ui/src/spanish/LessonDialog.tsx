@@ -436,7 +436,7 @@ function Lesson({ store, at }: { store: SpanishStore; at: LessonPayload }) {
 
         {failed && (
           <div className="es-lesson-failed" data-testid="es-lesson-failed">
-            <p>{state === 'waiting' ? 'The lesson cannot be made right now. Try again in a while.' : 'The lesson could not be made.'}</p>
+            <p>{state === 'waiting' ? 'Only a local model can write a lesson, and none can be asked right now. Try again in a while.' : 'Only a local model can write a lesson, and it did not finish this one.'}</p>
             <button
               type="button"
               className="ui-btn ui-btn-secondary"

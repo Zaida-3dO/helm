@@ -9,16 +9,19 @@
 //! | [`check`] | the self-check of a rendering against the reader's level |
 //! | [`queue`] | the line of jobs for the one local model |
 //! | [`translator`] | the seam to the translate helper, and how a job finds its local model |
+//! | [`offline`] | the files of the offline translator, which stands in when no local model can be asked |
 //! | `service` | the renderer: answers asks from the cache, runs the jobs, scores what the reader wrote |
 //! | [`phone`] | the hooks the relay line calls for the phone, and what it carries back |
 //! | [`speech`] | the word card's speaker: the voice service on this computer, and nothing else |
 //! | [`lesson`] | the "Learn more" lesson: the grammar guide, the parts, the blocks and their checks |
 //!
 //! Nothing here changes a chat row, a session log or an agent's context: a rendering lives only in
-//! the tables of [`schema`], and the translator is only ever a local model server.
+//! the tables of [`schema`], and the translator is a local model server or the
+//! offline engine, both on this computer.
 
 pub mod check;
 pub mod lesson;
+pub mod offline;
 mod ops;
 pub mod phone;
 pub mod plan;
@@ -55,10 +58,12 @@ pub fn register_services(services: &mut Services, _events: &Arc<dyn EventSink>) 
     let Some(spanish) = services.get::<Spanish>() else {
         return;
     };
+    let profile = services.get::<helm_core::profile::Profile>();
     let translator = translator::choose(
         services
             .get::<helm_chats::ChatRuntime>()
             .map(|r| (*r).clone()),
+        profile.as_ref().map(|p| p.dir.as_path()),
     );
     let renderer = Renderer::new(
         spanish.db().clone(),
@@ -69,7 +74,7 @@ pub fn register_services(services: &mut Services, _events: &Arc<dyn EventSink>) 
     );
     // The extra lesson guidance lives in the reader's profile folder, where an agent may change
     // it without a release.
-    if let Some(profile) = services.get::<helm_core::profile::Profile>() {
+    if let Some(profile) = profile {
         renderer.set_guidance_dir(profile.dir.clone());
     }
     renderer.install(&spanish);

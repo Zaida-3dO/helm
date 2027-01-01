@@ -9,6 +9,7 @@ import type {
   EsImportCandidate,
   EsImportResult,
   EsLessonAnswer,
+  EsOffline,
   EsRenderAnswer,
   EsRendering,
   EsSettings,
@@ -86,6 +87,8 @@ export function esOps(api: Api) {
     /** Translate a selection on its own: `en` from a Spanish text, `es` from an English one. */
     span: (text: string, to: 'en' | 'es', chatId?: string) => api<EsSpanAnswer>('es_span', { text, to, ...(chatId ? { chatId } : {}) }),
     spanGet: (id: number) => api<EsSpanAnswer>('es_span_get', { id }),
+    /** Where the offline translator's download stands; `fetch` starts it now. */
+    offline: (fetch = false) => api<EsOffline>('es_offline', fetch ? { fetch } : {}),
     /** The bundled word table's entries for these forms: the dictionary form, what the form is in
      * plain words, the part of speech, a noun's gender and up to three meanings. */
     wordInfo: (words: string[]) =>
@@ -128,6 +131,8 @@ export type SpanishEvent =
   | { kind: 'spanish'; what: 'rendering'; chatId: string; ids: number[] }
   | { kind: 'spanish'; what: 'span'; id: number }
   | { kind: 'spanish'; what: 'word'; sha: string }
+  /** The offline translator's download moved. */
+  | { kind: 'spanish'; what: 'offline' }
   | {
       kind: 'spanish';
       what: 'lesson';

@@ -6,13 +6,14 @@
 //! | `es_events` | `{chatId, messageId, seen, hovered, spans, source?}` | `{}`; what the reader did with one message: `hovered` are dictionary forms, `spans` the selected texts |
 //! | `es_span` | `{chatId?, text, to}` | `EsSpanAnswer`; `to` is `en` or `es` |
 //! | `es_span_get` | `{id}` | `EsSpanAnswer` |
+//! | `es_offline` | `{fetch?}` | `EsOffline`: where the offline translator's download stands; `fetch` starts it now |
 //! | `es_word` | `{sentence, words, english?}` | `EsWordMeaning`: the stored entries when every word is there, else `pending`; `again` asks past a refusal |
 //! | `es_lesson` | `{selection, sentence?, english?, again?}` | `EsLessonAnswer`: the stored lesson when it is ready, else `pending` and a job is queued; `again` is "Make it again" |
 //! | `es_lesson_vote` | `{lessonId, section, up, reasons?, note?}` | `{}`; the reader's up or down on one section, stored with the selection, the sentence, the section, the model and the guide version |
 //!
 //! Events are `spanish` with a `what`: `rendering` (`chatId`, `ids`: these rows have an answer
 //! now, read them again), `span` (`id`: a selection has its answer), `word` (`sha`: a
-//! sentence's word answers moved) and `lesson` (`id`, `sha`, `stage`: `chips`, `section`,
+//! sentence's word answers moved), `offline` (read `es_offline` again) and `lesson` (`id`, `sha`, `stage`: `chips`, `section`,
 //! `done` or `failed` — a lesson moved, read it again).
 
 use super::plan;
@@ -87,6 +88,11 @@ pub fn register_ops(reg: &mut OpRegistry) {
         let (r, who) = reader(ctx)?;
         let answer = r.span_get(&who, a.id).map_err(ApiError::bad_args)?;
         to_value(&answer)
+    })
+    .blocking("es_offline", OpClass::Blocking, |ctx, args| {
+        let a: OfflineArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        to_value(&r.offline_state(&who, a.fetch))
     })
     .blocking("es_speech_state", OpClass::Blocking, |ctx, _| {
         let (r, who) = reader(ctx)?;
@@ -251,6 +257,13 @@ struct SpanArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpanGetArgs {
     id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfflineArgs {
+    #[serde(default)]
+    fetch: bool,
 }
 
 #[derive(Deserialize)]

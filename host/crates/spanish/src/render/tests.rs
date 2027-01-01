@@ -5,8 +5,8 @@ use super::phone::PhoneOut;
 use super::plan::{chunks, clip, own_text, plan, Kind};
 use super::protect::{placeholders, protect, restore, RestoreError, Span, SpanKind};
 use super::service::{Config, RenderOpts, Renderer};
-use super::translator::{FixtureTranslator, Translator, NO_LOCAL_MODEL};
-use super::types::{EsFix, EsMode, EsRenderState};
+use super::translator::{FixtureTranslator, Offline, Translator, NO_LOCAL_MODEL};
+use super::types::{EsFix, EsMode, EsOffline, EsRenderState};
 use crate::learner::types::{Band, EsChatMode, Lang, LongReplies};
 use crate::learner::{load_cell, Learner};
 use crate::settings::{self, FixedZone};
@@ -569,7 +569,16 @@ fn a_rendering_passes_when_it_is_known_enough_and_whole() {
         ("Usa `rm` con cuidado.", true),
         ("~~~\ncódigo\n~~~", true),
     ] {
-        assert_eq!(adds_markup(text), adds, "{text}");
+        assert_eq!(adds_markup(text, "Plain words."), adds, "{text}");
+    }
+    // What the original says too is not added by the rendering.
+    for (original, text, adds) in [
+        ("Open [the page](⟦1⟧).", "Abre [la página](⟦1⟧).", false),
+        ("It speaks HTTP.", "Habla HTTP.", false),
+        ("It speaks HTTP.", "Habla http://ejemplo.invalid.", true),
+        ("Open [it](⟦1⟧).", "Abre [eso](ejemplo) ⟦1⟧.", true),
+    ] {
+        assert_eq!(adds_markup(text, original), adds, "{text}");
     }
 }
 
@@ -631,6 +640,37 @@ struct Script {
     no_model: AtomicBool,
     /// The idle slots the server says it has; `None`, as here at first, when it does not say.
     free: Mutex<Option<usize>>,
+    /// The model's server does not answer, or every job sent to it fails.
+    gone: AtomicBool,
+    fails: AtomicBool,
+    /// There is an offline translator, and its files are here.
+    offline: AtomicBool,
+}
+
+impl Offline for Script {
+    fn ready(&self) -> bool {
+        true
+    }
+
+    /// The text with a word in front of it; `SHEDS` loses its placeholders on the way.
+    fn translate(&self, text: &str, _to: &str, mark: Option<&str>) -> Result<Value, String> {
+        if text.contains("SHEDS") {
+            return Ok(json!({ "text": "Rápido" }));
+        }
+        let text = format!("Rápido: {text}");
+        Ok(match mark {
+            Some(m) => json!({ "text": text, "meaning": format!("quick {m}"), "marked": text }),
+            None => json!({ "text": text }),
+        })
+    }
+
+    fn state(&self) -> EsOffline {
+        EsOffline::default()
+    }
+
+    fn fetch(&self, _again: bool) {}
+
+    fn on_change(&self, _told: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 impl Script {
@@ -651,6 +691,15 @@ impl Translator for Script {
         *self.free.lock().unwrap()
     }
 
+    fn reachable(&self, _route: &Value) -> bool {
+        !self.gone.load(Ordering::SeqCst)
+    }
+
+    fn offline(&self) -> Option<&dyn Offline> {
+        let here = self.offline.load(Ordering::SeqCst);
+        here.then_some(self as &dyn Offline)
+    }
+
     fn route(&self, _preferred: Option<&str>) -> Result<Value, String> {
         if self.no_model.load(Ordering::SeqCst) {
             return Err(NO_LOCAL_MODEL.into());
@@ -660,6 +709,9 @@ impl Translator for Script {
 
     fn run(&self, job: &Value) -> Result<Value, String> {
         self.calls.lock().unwrap().push(job.clone());
+        if self.fails.load(Ordering::SeqCst) {
+            return Err("timed out".into());
+        }
         let text = job["text"].as_str().unwrap_or("");
         match job["task"].as_str().unwrap_or("") {
             "span" => Ok(json!({"text": "la casa"})),
@@ -814,6 +866,25 @@ impl World {
         self.r.render(&self.pid, "c1", &[id], opts).remove(0)
     }
 
+    /// Ask for a message until its rendering is as wanted.
+    fn until(
+        &self,
+        id: i64,
+        opts: RenderOpts,
+        what: &str,
+        wanted: impl Fn(&super::types::EsRendering) -> bool,
+    ) -> super::types::EsRendering {
+        let start = std::time::Instant::now();
+        loop {
+            let got = self.render(id, opts);
+            if wanted(&got) {
+                return got;
+            }
+            assert!(start.elapsed() < WAIT, "{what}: still {got:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn events_of(&self, what: &str) -> Vec<Value> {
         self.events
             .events
@@ -880,6 +951,18 @@ fn world() -> World {
 
 /// A world that prepares the marked words' in-sentence answers behind each finished translation.
 fn world_with(prepare: bool) -> World {
+    world_of(prepare, Duration::from_millis(60))
+}
+
+/// A world with an offline translator, where work behind waits long enough for the model to come
+/// back in the middle of it.
+fn offline_world() -> World {
+    let w = world_of(false, WAIT);
+    w.script.offline.store(true, Ordering::SeqCst);
+    w
+}
+
+fn world_of(prepare: bool, busy_max: Duration) -> World {
     let dir = tempfile::tempdir().unwrap();
     let mut reg = MigrationRegistry::new();
     helm_chats::register_migrations(&mut reg);
@@ -938,7 +1021,9 @@ fn world_with(prepare: bool) -> World {
         translator,
         Config {
             busy_every: Duration::from_millis(5),
-            busy_max: Duration::from_millis(60),
+            busy_max,
+            grace: Duration::from_millis(10),
+            struck_ms: 30,
             snapshot_ttl_ms: 0,
             prepare,
         },
@@ -1281,6 +1366,260 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     *w.script.free.lock().unwrap() = Some(1);
     assert!(w.wait());
     assert!(w.script.calls().len() <= calls + 1);
+}
+
+// ---- The offline translator ----
+
+#[test]
+fn the_offline_translator_stands_in_until_the_model_can_be_asked() {
+    let opts = RenderOpts::default();
+    let whole = RenderOpts {
+        translate_all: true,
+        ..opts
+    };
+    let ready = |r: &super::types::EsRendering| r.state == EsRenderState::Ready;
+    type Set = fn(&Script, bool);
+    let ways: [(&str, Set); 4] = [
+        ("every slot is taken", |s, away| {
+            *s.free.lock().unwrap() = Some(usize::from(!away));
+        }),
+        ("there is no model", |s, away| {
+            s.no_model.store(away, Ordering::SeqCst)
+        }),
+        ("its server is gone", |s, away| {
+            s.gone.store(away, Ordering::SeqCst)
+        }),
+        ("it does not answer", |s, away| {
+            s.fails.store(away, Ordering::SeqCst)
+        }),
+    ];
+    for (name, set) in ways {
+        let w = offline_world();
+        set(&w.script, true);
+        // His own Spanish waits for the model, and holds nothing up meanwhile.
+        assert_eq!(w.render(w.ids[4], opts).state, EsRenderState::Pending);
+        let rough = w.until(w.ids[0], opts, name, ready);
+        assert!(rough.rough, "{name}");
+        assert_eq!(
+            rough.spanish.as_deref(),
+            Some("Rápido: The tests passed. Please run `cargo build` in src/main.rs now."),
+            "{name}: its code is kept"
+        );
+        assert_ne!(w.render(w.ids[4], opts).state, EsRenderState::Ready);
+        set(&w.script, false);
+        let good = w.until(w.ids[0], opts, name, |r| ready(r) && !r.rough);
+        assert!(good.spanish.is_some_and(|s| s.starts_with("Hoy gracias")));
+        // (One that failed is asked about again only after a while.)
+        if name != "it does not answer" {
+            assert!(!w.until(w.ids[4], opts, name, ready).rough);
+        }
+    }
+
+    // A long reply has a rough whole one until its summary is made, and the whole of it asked
+    // for after that is rough too, until the model makes that.
+    let w = offline_world();
+    let long = "The server speaks HTTP to everyone who asks it. ".repeat(120);
+    let id = w.msg("assistant", &long, w.t0 + 10);
+    let slots = |n| *w.script.free.lock().unwrap() = Some(n);
+    let is = |mode, rough| {
+        move |r: &super::types::EsRendering| {
+            (r.state, r.mode, r.rough) == (EsRenderState::Ready, Some(mode), rough)
+        }
+    };
+    slots(0);
+    let rough = w.until(id, opts, "long", is(EsMode::Full, true));
+    assert_eq!(rough.spanish.unwrap(), format!("Rápido: {}", long.trim()));
+    slots(1);
+    w.until(id, opts, "its summary", is(EsMode::Summary, false));
+    slots(0);
+    w.until(id, whole, "all of it", is(EsMode::Full, true));
+    w.until(id, opts, "what was asked for stays", is(EsMode::Full, true));
+    slots(1);
+    w.until(id, opts, "all of it, well", is(EsMode::Full, false));
+}
+
+#[test]
+fn a_rough_rendering_never_takes_the_place_of_a_better_one() {
+    let w = world();
+    w.script.offline.store(true, Ordering::SeqCst);
+    let opts = RenderOpts::default();
+    let again = RenderOpts {
+        again: true,
+        ..opts
+    };
+    let slots = |n| *w.script.free.lock().unwrap() = Some(n);
+
+    // The model's own stays when it is asked for anew and cannot be made.
+    slots(1);
+    w.render(w.ids[2], opts);
+    assert!(w.wait());
+    slots(0);
+    w.render(w.ids[2], again);
+    assert!(w.wait());
+    let kept = w.render(w.ids[2], opts);
+    assert_eq!(
+        (kept.rough, kept.spanish.as_deref()),
+        (false, Some("Hola, gracias."))
+    );
+
+    // A model that fails again and again leaves the rough one alone, and tells nobody of it.
+    w.script.fails.store(true, Ordering::SeqCst);
+    slots(1);
+    let before = w.events_of("rendering").len();
+    w.render(w.ids[3], opts);
+    assert!(w.wait());
+    assert!(w.render(w.ids[3], opts).rough);
+    assert_eq!(w.events_of("rendering").len(), before + 1);
+    assert!(w.script.asked("Hello there") > 1, "it was asked again");
+
+    // A link is kept: its address was never the translator's to lose.
+    let link = w.msg(
+        "assistant",
+        "See [the page](https://example.com) again",
+        w.t0 + 9,
+    );
+    w.render(link, opts);
+    assert!(w.wait());
+    assert_eq!(
+        w.render(link, opts).spanish.as_deref(),
+        Some("Rápido: See [the page](https://example.com) again")
+    );
+
+    // One that lost its code is not shown, nor is any when the reader does without it.
+    let sheds = w.msg("assistant", "SHEDS `x` somewhere", w.t0 + 10);
+    w.render(sheds, opts);
+    assert!(w.wait());
+    let none = w.render(sheds, opts);
+    assert!(none.state != EsRenderState::Ready && none.reason.is_some());
+    w.set(json!({"enabled": true, "window": null, "offline": false}));
+    let id = w.msg("assistant", "Good morning", w.t0 + 11);
+    w.render(id, opts);
+    assert!(w.wait());
+    assert_ne!(w.render(id, opts).state, EsRenderState::Ready);
+}
+
+#[test]
+fn a_card_and_the_phone_get_the_rough_answer_first_and_the_better_one_after() {
+    let w = offline_world();
+    let slots = |n| *w.script.free.lock().unwrap() = Some(n);
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < WAIT, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    slots(0);
+
+    // A selection: rough at once, and the model's when it is picked again.
+    let asked = w.r.span(&w.pid, "the `big` house", "es", None).unwrap();
+    assert!(w.wait());
+    let got = w.r.span_get(&w.pid, asked.id).unwrap();
+    assert_eq!(
+        (got.rough, got.text.as_deref()),
+        (true, Some("Rápido: the `big` house"))
+    );
+    slots(1);
+    let picked = w.r.span(&w.pid, "the `big` house", "es", None).unwrap();
+    assert!(picked.rough && picked.state == EsRenderState::Ready);
+    assert!(w.wait());
+    let got = w.r.span_get(&w.pid, asked.id).unwrap();
+    assert_eq!((got.rough, got.text.as_deref()), (false, Some("la casa")));
+
+    // A word: the same, its better meaning made without being asked for.
+    slots(0);
+    let word = || {
+        let words = ["habló".to_owned()];
+        w.r.word_meaning(&w.pid, "El psicólogo habló.", &words, None, None)
+            .unwrap()
+    };
+    assert_eq!(word().state, EsRenderState::Pending);
+    wait_for("a rough word", &|| word().state == EsRenderState::Ready);
+    let unit = word().units.remove(0);
+    assert_eq!((unit.rough, unit.meaning.as_str()), (true, "quick habló"));
+    slots(1);
+    wait_for("the better word", &|| !word().units[0].rough);
+    assert_eq!(word().units[0].meaning, "meaning of habló");
+
+    // The phone is sent both, and the better one once.
+    let phone = Arc::new(FakePhone::default());
+    phone.up.store(true, Ordering::SeqCst);
+    w.r.set_phone_out(phone.clone());
+    let sent = || -> Vec<String> {
+        let frames = phone.frames.lock().unwrap();
+        let said = |f: &Value| f["spanish"].as_str().unwrap().to_owned();
+        frames.iter().map(|(_, f)| said(f)).collect()
+    };
+    slots(0);
+    let note = || {
+        w.r.note_phone_message(None, "ph1", Kind::Reply, None, None, "Hello phone")
+    };
+    note();
+    wait_for("the rough one", &|| sent() == ["Rápido: Hello phone"]);
+    slots(1);
+    wait_for("the better one", &|| sent().len() == 2);
+    note();
+    assert!(w.wait());
+    assert_eq!(sent(), ["Rápido: Hello phone", "Hola, gracias."]);
+}
+
+#[test]
+fn the_offline_files_are_kept_only_when_they_are_the_ones_asked_for() {
+    use super::offline::{OfflineFiles, Pinned};
+    use std::io::{Read, Write};
+    // sha256 of "good" and of something else.
+    static FILES: [Pinned; 2] = [
+        Pinned {
+            name: "a",
+            path: "a",
+            size: 4,
+            sha256: "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c",
+        },
+        Pinned {
+            name: "b",
+            path: "b",
+            size: 4,
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        },
+    ];
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in server.incoming() {
+            let mut s = s.unwrap();
+            let _ = s.read(&mut [0; 2048]);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ngood",
+            );
+        }
+    });
+    for (name, files, reason) in [
+        ("the right one", &FILES[..1], None),
+        (
+            "one that was changed",
+            &FILES[..],
+            Some("A file that arrived is not the one Helm asked for."),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = OfflineFiles::with(dir.path().join("o"), &origin, files);
+        store.fetch(false);
+        let start = std::time::Instant::now();
+        while store.state().downloading && start.elapsed() < WAIT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let state = store.state();
+        assert_eq!(
+            (state.ready, state.reason.as_deref()),
+            (reason.is_none(), reason),
+            "{name}"
+        );
+        let left: Vec<_> = std::fs::read_dir(store.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["a"], "{name}: only what checked out is kept");
+    }
 }
 
 #[test]

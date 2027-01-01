@@ -9,7 +9,7 @@ import { lettersOf, sentenceAt, sentencesOf, snapOffsets, type SentenceSpan } fr
 import { currentSpanishStore } from './store.ts';
 
 /** What is no part of a message's text. */
-const OUTSIDE = 'script, style, .es-card, .selection-toolbar, [data-es-original], [data-testid="es-own-original"], .md-code-tools';
+const OUTSIDE = 'script, style, .es-mark, .es-card, .selection-toolbar, [data-es-original], [data-testid="es-own-original"], .md-code-tools';
 /** What stands in a sentence but is never translated as a word. */
 const SKIP = 'code, pre, a, kbd, samp, button, math';
 /** Where one line of text ends and the next begins. */
@@ -43,11 +43,12 @@ export function bodyText(body: HTMLElement): { text: string; runs: Run[] } {
   return { text, runs };
 }
 
-/** The sentence of a drawn message that holds the place `[start, end)`, when one holds all of it. */
-export function sentenceIn(body: HTMLElement, node: Node): SentenceSpan | undefined {
+/** The sentence of a drawn message a node stands in, and the text it is a place in. */
+export function sentenceIn(body: HTMLElement, node: Node): (SentenceSpan & { drawn: string }) | undefined {
   const { text, runs } = bodyText(body);
   const run = runs.find((r) => r.node === node || node.contains(r.node));
-  return run ? sentenceAt(sentencesOf(text), run.at, run.at + 1) : undefined;
+  const found = run && sentenceAt(sentencesOf(text), run.at, run.at + 1);
+  return found && { ...found, drawn: text };
 }
 
 /** The part of the message's text a range covers, leaving out what is never translated. */
@@ -126,6 +127,7 @@ export function installSelectionCard(): () => void {
     const snapped = rangeFor(runs, from, to) ?? range;
     const lines = Array.from(snapped.getClientRects()).filter((r) => r.width > 0);
     store.noteSpan([row], head);
+    const original = store.originalOf(row, text, from, to);
     openCard(store, {
       kind: 'span',
       head,
@@ -133,6 +135,7 @@ export function installSelectionCard(): () => void {
       sentence: whole ? undefined : sentence?.text,
       english: store.englishFor(row) ?? null,
       chatId: store.chatOfRow(row),
+      original: original && original.whole === whole ? original.text : undefined,
       whole,
       keep: () => undefined,
     });

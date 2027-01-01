@@ -76,6 +76,7 @@ function Card({ store, shown, onClose }: { store: SpanishStore; shown: SpanShown
           {answer.text}
         </div>
       )}
+      {done && answer.rough && <div className="es-card-form">Quick offline translation</div>}
       {!pending && !done && (
         <div className="es-span-reason muted" data-testid="es-span-reason">
           {error ?? answer?.reason ?? 'This could not be translated.'}

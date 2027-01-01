@@ -69,12 +69,16 @@ pub fn choose(verdicts: &[Verdict]) -> Option<usize> {
 /// `www.`, `mailto:`, an e-mail), a link or picture (`](`), an HTML tag (`<` and a letter, `/` or
 /// `!`), or code (a backtick or `~~~`). The original had none of these outside its protected
 /// pieces, so a rendering with one gained it from the model, or from text the model was fed; it
-/// counts as broken, like a lost placeholder.
-pub fn adds_markup(rendered: &str) -> bool {
+/// counts as broken, like a lost placeholder. A mark `original` has too ("the http server") is not
+/// added, nor is a link whose address is still its placeholder.
+pub fn adds_markup(rendered: &str, original: &str) -> bool {
     let lower = rendered.to_lowercase();
-    if ["http", "://", "www.", "mailto:", "](", "`", "~~~"]
+    let before = original.to_lowercase();
+    if ["http", "://", "www.", "mailto:", "`", "~~~"]
         .iter()
-        .any(|m| lower.contains(m))
+        .any(|m| lower.contains(m) && !before.contains(m))
+        || lower.split("](").skip(1).any(|to| !to.starts_with('⟦'))
+        || lower.matches("](").count() > before.matches("](").count()
     {
         return true;
     }

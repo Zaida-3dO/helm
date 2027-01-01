@@ -1,7 +1,7 @@
 // Settings → Spanish and its Progress tab: the pure rules (window text and checks, the off-today
 // line, bar heights, the import sentence). No React and no host calls, so node:test covers it.
 
-import type { Band, Dialect, EsActive, EsBucket, EsImportResult, EsSettings, EsWindow, Level, LongReplies, Strictness } from '../../spanish/api.ts';
+import type { Band, Dialect, EsActive, EsBucket, EsImportResult, EsOffline, EsSettings, EsWindow, Level, LongReplies, Strictness } from '../../spanish/api.ts';
 import { clockText } from '../../spanish/model.ts';
 
 export const DIALECTS: Array<{ value: Dialect; label: string }> = [
@@ -178,8 +178,17 @@ export function sameSettings(a: EsSettings, b: EsSettings): boolean {
     a.phone === b.phone &&
     a.model === b.model &&
     a.lessonModel === b.lessonModel &&
+    a.offline === b.offline &&
     (a.window === null ? b.window === null : b.window !== null && a.window.from === b.window.from && a.window.to === b.window.to)
   );
+}
+
+/** Where the offline translator stands, in a line; null when there is nothing to say. */
+export function offlineLine(s: EsSettings, o: EsOffline | null): string | null {
+  if (!s.offline || !o) return null;
+  if (o.ready) return 'Ready.';
+  if (o.downloading) return `Downloading: ${o.doneMb} of ${o.totalMb} MB.`;
+  return o.reason ?? (s.enabled ? null : `It is downloaded (${o.totalMb} MB, once) when Spanish is turned on.`);
 }
 
 /** The model choices: the name the user gave it, else the server's own, and the server it is on. */

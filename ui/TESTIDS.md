@@ -398,6 +398,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `es-word` / `es-fix` / `es-card` / `es-card-meaning` | A marked word of a message shown in Spanish (dotted underline), a word of the reader's own Spanish that was put right (wavy underline), the card that opens on hovering either or on letting go of a selection in the Spanish, and its translation | `es-word`: `data-lemma`, `data-key`, `data-gloss`; `es-fix`: `data-written`, `data-fixed` |
 | `es-wrap` / `es-pending` / `es-note` | A message kept in English while Spanish is on the way: its wrapper, the wheel beside it while the Spanish is made, and the small ES mark that says why there is none | `es-wrap`: `data-es-note` (`pending` `waiting` `failed`) |
 | `row-menu` | The menu a right-click on a message opens (Copy link; for a chat with Spanish on, also Show original, Translate again, Copy Spanish, Translate all, Show in Spanish) | |
+| `es-rough` / `es-card-rough` | What says a translation is the offline translator's: the small ES mark beside the message, and the line in the card | |
 | `es-span` / `es-span-pending` / `es-span-text` / `es-span-reason` | The card under a selection after Translate: the card, the wheel while it is made, the translation and the reason when there is none | `es-span`: `data-state` (`pending` `ready` `waiting` `failed`) |
 
 ## Settings: Spanish
@@ -411,6 +412,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `es-dialect` / `es-strictness` | The Spain / Latin America and Gentle / Normal / Stretch choices | |
 | `es-level` / `es-long-replies` / `es-model` | The level, long-reply and model drop-downs (the model's first choice is Automatic) | |
 | `es-phone` | Show Spanish on the phone | |
+| `es-offline` / `es-offline-state` / `es-offline-retry` | The Offline translator switch, the line saying how far its download is, and Try again after one that did not work | |
 | `es-import` / `es-import-candidate` / `es-import-file` / `es-import-paste` / `es-import-pasted` / `es-import-basics` / `es-import-result` / `es-import-error` / `es-check-starter` | Known words: the block, a word file found among the person's own files and its Import button, the paste box with its Add button, Add basic words, the result sentence, a refusal, and the "Check your starter words" line shown after an import | `es-import-candidate`: `data-path` |
 | `es-progress` / `es-progress-error` / `es-starter-banner` / `es-starter-review` | The Progress tab, its error line, the banner that asks the reader to look over an imported list, and its Review button (opens the Starter list filter) | |
 | `es-level-card` / `es-band` / `es-band-reason` / `es-known-count` / `es-active-line` | The level card: the band, the one line saying why, the count of known words and tenses written, and whether the view is on now | |

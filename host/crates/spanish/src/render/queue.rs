@@ -1,7 +1,8 @@
 //! The line of jobs for the translator, taken the most wanted first and, among equals, the newest
-//! first: what the reader is looking at now matters more than what scrolled past. Three workers take
-//! from it: one for message translations, one only for what a card waits for, and one only for
-//! lessons, so neither a translation waiting for the model nor a long lesson holds a card up.
+//! first: what the reader is looking at now matters more than what scrolled past. Four workers take
+//! from it: one for message translations, one only for what a card waits for, one only for lessons,
+//! and one for what can wait for the model as long as it takes, so none of those holds a message or
+//! a card up.
 //! Nothing starts on its own: every job comes from a message on screen, a click or a phone message.
 
 use std::collections::HashSet;
@@ -26,10 +27,19 @@ pub enum Class {
     Reply,
     /// A message for the phone.
     Phone,
+    /// The reader's own Spanish, checked: only the local model can, so it waits for it.
+    Check,
     /// A newer rendering of a message that already has an older one.
     Rerender,
     /// The word card's answers prepared behind a finished translation: behind everything else.
     Prep,
+}
+
+impl Class {
+    /// Work that waits for the local model behind everything else.
+    pub fn background(self) -> bool {
+        matches!(self, Class::Check | Class::Rerender | Class::Prep)
+    }
 }
 
 /// A job that can take on what an equal job waiting in the line was asked for.
@@ -106,14 +116,19 @@ impl<J: Job> Queue<J> {
         let mut pushed = Pushed::Queued;
         // A full line drops the least wanted job, the oldest among equals: a newer rendering of
         // a message that has one first, then a reply, then the reader's own message. Never a
-        // selection, never a lesson, and never a phone message: nothing on screen would ask for
-        // either again.
+        // selection, a lesson, a phone message or a check of what the reader wrote: nothing on
+        // screen would ask for it again.
         if g.waiting.len() > MAX_WAITING {
             let drop = g
                 .waiting
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| !matches!(e.class, Class::Span | Class::Lesson | Class::Phone))
+                .filter(|(_, e)| {
+                    !matches!(
+                        e.class,
+                        Class::Span | Class::Lesson | Class::Phone | Class::Check
+                    )
+                })
                 .max_by_key(|(_, e)| (e.class, std::cmp::Reverse(e.seq)))
                 .map(|(i, _)| i);
             if let Some(i) = drop {
@@ -161,6 +176,14 @@ impl<J: Job> Queue<J> {
     pub fn has(&self, key: &str) -> bool {
         let g = self.lock();
         g.running.contains(key) || g.waiting.iter().any(|e| e.key == key)
+    }
+
+    /// Whether a message or a card waits, which the model is for first.
+    pub fn wanted_waits(&self) -> bool {
+        self.lock()
+            .waiting
+            .iter()
+            .any(|e| e.class != Class::Lesson && !e.class.background())
     }
 
     /// Nothing waits and nothing runs.

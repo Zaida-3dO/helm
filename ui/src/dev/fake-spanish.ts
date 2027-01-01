@@ -34,6 +34,7 @@ const SETTINGS: EsSettings = {
   phone: true,
   model: null,
   lessonModel: null,
+  offline: true,
 };
 
 // ---- The fake lesson ----
@@ -216,6 +217,8 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       version: 1,
       band: 'A1',
       check: { known: 0.93, new: 1, attempts: 1, passed: true },
+      // Every fifth one is the offline translator's.
+      rough: row.id % 5 === 0,
     };
   };
   const without = (id: number, state: EsRendering['state'], reason: string | null): EsRendering => ({
@@ -230,6 +233,7 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
     version: 0,
     band: null,
     check: null,
+    rough: false,
   });
 
   const handler: FakeOpHandler = (op, a, ctx) => {
@@ -282,8 +286,8 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       case 'es_span': {
         const id = ++spanSeq;
         const text = String(a.text);
-        const answer = (): EsSpanAnswer => ({ id, state: 'ready', text: a.to === 'en' ? `(in English) ${text}` : `(en español) ${text}`, reason: null });
-        spans.set(id, { id, state: 'pending', text: null, reason: null });
+        const answer = (): EsSpanAnswer => ({ id, state: 'ready', text: a.to === 'en' ? `(in English) ${text}` : `(en español) ${text}`, reason: null, rough: true });
+        spans.set(id, { id, state: 'pending', text: null, reason: null, rough: false });
         setTimeout(() => {
           spans.set(id, answer());
           ctx.emit({ kind: 'spanish', what: 'span', id });
@@ -291,7 +295,9 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
         return spans.get(id);
       }
       case 'es_span_get':
-        return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.' };
+        return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.', rough: false };
+      case 'es_offline':
+        return { ready: true, downloading: false, doneMb: 54, totalMb: 54, reason: null };
       case 'es_word_info': {
         const rows = (a.words as string[]).flatMap((w) => (INFO[w.toLowerCase()] ?? []).map((r) => ({ word: w, ...r })));
         return { rows };
@@ -310,6 +316,7 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
             meaning: MEANINGS[w.toLowerCase()] ?? `meaning of ${w}`,
             other: OTHERS[w.toLowerCase()] ?? [],
             en: ENS[w.toLowerCase()] ?? null,
+            rough: w.toLowerCase() === 'coche',
           })),
         };
       }

@@ -1,19 +1,23 @@
 //! Who does the translating, and how a job finds its model.
 //!
-//! Translation runs only on a local model server set up in Helm, reached on this computer: the
-//! job names the server's loopback address and the helper refuses any job without one. There is
-//! no other route and no fallback, so with no local model reachable a message simply stays in
-//! English.
+//! Translation runs on a local model server set up in Helm, reached on this computer: the job names
+//! the server's loopback address and the helper refuses any job without one. When no local model can
+//! be asked, or it is busy, the offline translator stands in: a small engine on the processor, whose
+//! files [`super::offline`] downloads once. Neither sends a text anywhere.
 //!
 //! [`Translator`] is the seam the rest of the part works through. [`HelperTranslator`] runs the
 //! translate helper through the chat runtime's spawner. [`FixtureTranslator`] answers from a
 //! file and is only built into debug builds, for checks that must not need a model.
 
+use super::offline::OfflineFiles;
+use super::types::EsOffline;
 use helm_chats::{
     local::LocalModels, summary::pick_summary_model, types::LocalModelInfo, ChatRuntime,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The sentence for a message that stays in English because no model can be asked.
 pub const NO_LOCAL_MODEL: &str = "No local model is reachable, so this stays in English.";
@@ -32,6 +36,35 @@ pub trait Translator: Send + Sync {
     fn free_slots(&self, _route: &Value) -> Option<usize> {
         None
     }
+
+    /// Whether the server of this route answers at all, where it does not say what it is doing.
+    fn reachable(&self, _route: &Value) -> bool {
+        true
+    }
+
+    /// The offline translator, where there is one.
+    fn offline(&self) -> Option<&dyn Offline> {
+        None
+    }
+}
+
+/// The offline translator: rough, quick, and there when no local model is.
+pub trait Offline: Send + Sync {
+    /// Whether it can be asked now.
+    fn ready(&self) -> bool;
+
+    /// Put a text into `to` (`en` or `es`), its placeholders and Markdown kept. With `mark`, a part
+    /// of the text, the answer also carries its `meaning` and the text with it `marked`.
+    fn translate(&self, text: &str, to: &str, mark: Option<&str>) -> Result<Value, String>;
+
+    /// Where its download stands.
+    fn state(&self) -> EsOffline;
+
+    /// Download it if it is not here; `again` asks past a download that just failed.
+    fn fetch(&self, again: bool);
+
+    /// Have `told` called whenever [`state`](Self::state) moved.
+    fn on_change(&self, told: Arc<dyn Fn() + Send + Sync>);
 }
 
 /// Reads the live part of a server's `/metrics` answer: `parallel` slots, what each is doing, and
@@ -72,14 +105,77 @@ pub(super) fn choose_model(
         .or_else(|| pick(&lm.checked_catalogue()))
 }
 
-/// Runs the translate helper against a local model server.
+/// Runs the translate helper against a local model server, or the offline translator in it.
 pub struct HelperTranslator {
     rt: ChatRuntime,
+    offline: Option<HelperOffline>,
 }
 
 impl HelperTranslator {
-    pub fn new(rt: ChatRuntime) -> Self {
-        Self { rt }
+    /// `profile_dir` is where the offline translator keeps its files; without one there is none.
+    pub fn new(rt: ChatRuntime, profile_dir: Option<&Path>) -> Self {
+        let offline = profile_dir.map(|dir| HelperOffline {
+            rt: rt.clone(),
+            files: OfflineFiles::new(dir),
+            short: Mutex::new(()),
+            long: Mutex::new(()),
+        });
+        Self { rt, offline }
+    }
+}
+
+/// A text the offline translator does in about a second, in bytes.
+const SHORT: usize = 2_500;
+
+struct HelperOffline {
+    rt: ChatRuntime,
+    files: Arc<OfflineFiles>,
+    /// One short text and one long one at a time: each run takes a processor and some 400 MB for a
+    /// moment, and a card does not wait behind a long message.
+    short: Mutex<()>,
+    long: Mutex<()>,
+}
+
+impl Offline for HelperOffline {
+    fn ready(&self) -> bool {
+        self.files.ready()
+    }
+
+    fn translate(&self, text: &str, to: &str, mark: Option<&str>) -> Result<Value, String> {
+        let lane = if text.len() > SHORT {
+            &self.long
+        } else {
+            &self.short
+        };
+        let _one = lane.lock().unwrap_or_else(|p| p.into_inner());
+        let job = json!({
+            "task": "offline",
+            "text": text,
+            "to": to,
+            "mark": mark,
+            "dir": self.files.dir(),
+        });
+        answer_of(self.rt.spawner().run_translate(&job)?)
+    }
+
+    fn state(&self) -> EsOffline {
+        self.files.state()
+    }
+
+    fn fetch(&self, again: bool) {
+        self.files.fetch(again);
+    }
+
+    fn on_change(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        self.files.on_change(told);
+    }
+}
+
+/// A helper's answer, or the sentence it failed with.
+fn answer_of(out: Value) -> Result<Value, String> {
+    match out.get("error").and_then(Value::as_str) {
+        Some(e) => Err(e.to_owned()),
+        None => Ok(out),
     }
 }
 
@@ -114,11 +210,11 @@ impl Translator for HelperTranslator {
         if !local {
             return Err("A translation only runs on a local model server.".into());
         }
-        let out = self.rt.spawner().run_translate(job)?;
-        match out.get("error").and_then(Value::as_str) {
-            Some(e) => Err(e.to_owned()),
-            None => Ok(out),
-        }
+        answer_of(self.rt.spawner().run_translate(job)?)
+    }
+
+    fn offline(&self) -> Option<&dyn Offline> {
+        self.offline.as_ref().map(|o| o as &dyn Offline)
     }
 
     fn free_slots(&self, route: &Value) -> Option<usize> {
@@ -144,6 +240,19 @@ impl Translator for HelperTranslator {
             .read_to_string()
             .ok()?;
         free_slots(&serde_json::from_str(&text).ok()?)
+    }
+
+    fn reachable(&self, route: &Value) -> bool {
+        use std::net::ToSocketAddrs;
+        let address = route["localBaseUrl"].as_str().unwrap_or("");
+        let host = address.trim_start_matches("http://").trim_end_matches('/');
+        let host = host.split('/').next().unwrap_or(host);
+        host.to_socket_addrs().is_ok_and(|mut all| {
+            all.any(|a| {
+                std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(500))
+                    .is_ok()
+            })
+        })
     }
 }
 
@@ -171,6 +280,10 @@ struct Rule {
 #[derive(Deserialize)]
 struct Rules {
     rules: Vec<Rule>,
+    /// While this file exists the model is busy, and the offline translator answers: the rules
+    /// whose `task` is `offline`.
+    #[serde(default)]
+    busy_while: Option<PathBuf>,
 }
 
 /// Answers jobs from a file of rules: the first rule whose `contains` is in the job's text (and
@@ -178,12 +291,16 @@ struct Rules {
 /// contacts no server.
 pub struct FixtureTranslator {
     rules: Vec<Rule>,
+    busy_while: Option<PathBuf>,
 }
 
 impl FixtureTranslator {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let r: Rules = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        Ok(Self { rules: r.rules })
+        Ok(Self {
+            rules: r.rules,
+            busy_while: r.busy_while,
+        })
     }
 }
 
@@ -201,25 +318,55 @@ impl Translator for FixtureTranslator {
             .map(|r| r.answer.clone())
             .ok_or_else(|| "The test translator has no answer for this text.".to_owned())
     }
+
+    fn free_slots(&self, _route: &Value) -> Option<usize> {
+        let busy = self.busy_while.as_ref()?.exists();
+        Some(usize::from(!busy))
+    }
+
+    fn offline(&self) -> Option<&dyn Offline> {
+        self.busy_while.as_ref().map(|_| self as &dyn Offline)
+    }
+}
+
+impl Offline for FixtureTranslator {
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn translate(&self, text: &str, _to: &str, _mark: Option<&str>) -> Result<Value, String> {
+        self.run(&json!({ "task": "offline", "text": text }))
+    }
+
+    fn state(&self) -> EsOffline {
+        EsOffline {
+            ready: true,
+            ..EsOffline::default()
+        }
+    }
+
+    fn fetch(&self, _again: bool) {}
+
+    fn on_change(&self, _told: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 /// The translator the app uses: the fixture file named by `HELM_TEST_TRANSLATOR` in a debug
 /// build, else the helper on the chat runtime, else none.
-pub fn choose(rt: Option<ChatRuntime>) -> std::sync::Arc<dyn Translator> {
+pub fn choose(rt: Option<ChatRuntime>, profile_dir: Option<&Path>) -> Arc<dyn Translator> {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("HELM_TEST_TRANSLATOR") {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|t| FixtureTranslator::from_json(&t))
         {
-            Ok(f) => return std::sync::Arc::new(f),
+            Ok(f) => return Arc::new(f),
             Err(e) => {
                 log::warn!("the test translator file could not be read ({e}); using the helper")
             }
         }
     }
     match rt {
-        Some(rt) => std::sync::Arc::new(HelperTranslator::new(rt)),
-        None => std::sync::Arc::new(NoTranslator),
+        Some(rt) => Arc::new(HelperTranslator::new(rt, profile_dir)),
+        None => Arc::new(NoTranslator),
     }
 }

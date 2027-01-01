@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { EsActive, EsSettings } from '../../spanish/api.ts';
+import type { EsActive, EsOffline, EsSettings } from '../../spanish/api.ts';
 import {
   activeLine,
   barModels,
@@ -10,6 +10,7 @@ import {
   minutesOf,
   modelOptions,
   offTodayLabel,
+  offlineLine,
   sameSettings,
   sourceLabel,
   strengthPct,
@@ -31,6 +32,7 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   phone: true,
   model: null,
   lessonModel: null,
+  offline: true,
   ...over,
 });
 
@@ -133,6 +135,19 @@ test('the import result is one plain sentence', () => {
   for (const [r, want] of rows) assert.equal(importResultText(r), want);
 });
 
+test('the offline translator says where it stands', () => {
+  const at = (o: Partial<EsOffline>): EsOffline => ({ ready: false, downloading: false, doneMb: 0, totalMb: 54, reason: null, ...o });
+  const rows: Array<[Partial<EsSettings>, EsOffline | null, string | null]> = [
+    [{}, null, null],
+    [{}, at({ ready: true }), 'Ready.'],
+    [{}, at({ downloading: true, doneMb: 12 }), 'Downloading: 12 of 54 MB.'],
+    [{}, at({ reason: 'The download from Mozilla did not work.' }), 'The download from Mozilla did not work.'],
+    [{ enabled: false }, at({}), 'It is downloaded (54 MB, once) when Spanish is turned on.'],
+    [{ offline: false }, at({ ready: true }), null],
+  ];
+  for (const [s, o, want] of rows) assert.equal(offlineLine(settings({ enabled: true, ...s }), o), want);
+});
+
 test('word sources, settings equality and model choices', () => {
   const sources: Array<[string, string]> = [['seed', 'Starter list'], ['basics', 'Starter list'], ['marked', 'You marked it'], ['met', 'Learned here']];
   for (const [s, want] of sources) assert.equal(sourceLabel(s), want);
@@ -150,6 +165,7 @@ test('word sources, settings equality and model choices', () => {
     { longReplies: 'full' },
     { phone: false },
     { model: 'local/s/m' },
+    { offline: false },
   ];
   for (const d of differs) assert.equal(sameSettings(settings(), settings(d)), false, JSON.stringify(d));
   assert.equal(sameSettings(settings({ window: null }), settings({ window: null })), true);

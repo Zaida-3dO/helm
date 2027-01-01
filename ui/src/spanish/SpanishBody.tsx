@@ -23,6 +23,9 @@ import './spanish.css';
 /** No unit marked. */
 const NO_UNITS: ReadonlySet<string> = new Set();
 
+/** What the mark beside a message from the offline translator says. */
+const ROUGH_NOTE = 'A quick offline translation, made while the local model was busy or off. A better one replaces it when the model is free.';
+
 /** How long the pointer rests on a word before its card shows, and on his own bubble before the original does. */
 export const WORD_DWELL_MS = 350;
 export const OWN_DWELL_MS = 600;
@@ -181,7 +184,8 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
     const head = w?.surface ?? el.textContent ?? '';
     // The sentence this very word stands in. Its Markdown writing is the one asked about, since
     // the answers prepared ahead are kept under it.
-    const drawn = root.current ? sentenceIn(root.current, el)?.text : undefined;
+    const place = root.current ? sentenceIn(root.current, el) : undefined;
+    const drawn = place?.text;
     const written = drawn ? splitSentences(r.spanish ?? '').find((s) => lettersOf(s.text) === lettersOf(drawn))?.text : undefined;
     openCard(store, {
       kind: 'word',
@@ -189,6 +193,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
       lines: [box],
       sentence: written ?? drawn ?? r.spanish ?? null,
       english: store.englishFor(row.id) ?? null,
+      original: place && store.originalOf(row.id, place.drawn, place.start, place.end)?.text,
       chatId: row.chatId,
       keep: hold,
     });
@@ -275,6 +280,11 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
         onMouseLeave={leave}
       >
         <Markdown text={r.spanish ?? ''} interactive={kind === 'reply'} mentionRepo={mentionRepo} onLink={onLink} decorate={mark} />
+        {r.rough && (
+          <span className="es-mark es-note es-rough" data-testid="es-rough" tabIndex={0} title={ROUGH_NOTE}>
+            ES
+          </span>
+        )}
         {r.mode === 'summary' && (
           <details className="es-details" data-testid="es-details" data-es-original="">
             <summary>Detalles (en inglés)</summary>

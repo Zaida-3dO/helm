@@ -9,15 +9,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createRoot, type Root } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import { IconSlow, IconSpeaker, IconStop } from '../ui/icons.tsx';
-import type { EsSpeechState, EsWordMeaning } from './api.ts';
+import type { EsSpeechState, EsWordMeaning, SpanishEvent } from './api.ts';
 import { openLesson } from './LessonDialog.tsx';
 import { enParts, formLine, otherTranslations, readingFor, unitAt, unitParts } from './model.ts';
 import { fetchSound } from './speak.ts';
 import { currentSpanishStore, type SpanishStore } from './store.ts';
 import './spanish.css';
 
-/** How long a pending answer waits before the card says the local model is busy. */
-export const BUSY_LINE_MS = 3_000;
+/** How long an answer is on its way before the card says so. */
+const SLOW_LINE_MS = 8_000;
 /** How often the card looks again while an answer is pending. */
 export const CARD_POLL_MS = 2_000;
 const CARD_WIDTH = 340;
@@ -49,6 +49,8 @@ export interface CardPayload {
   english?: string | null;
   /** The chat it was read in: the model's answers about it are forgotten with it. */
   chatId?: string;
+  /** The message's own English for the sentence, or for the whole selection: nothing is asked then. */
+  original?: string;
   /** The selection is a whole sentence or several: the translation is the main thing, and the
    * sentence is not drawn again. */
   whole?: boolean;
@@ -109,6 +111,14 @@ export function markUnits(ranges: readonly Range[]): () => void {
   };
 }
 
+/** What became of a selection's own translation. */
+interface SpanSaid {
+  text: string | null;
+  rough: boolean;
+  failed: string | null;
+}
+const NOTHING: SpanSaid = { text: null, rough: false, failed: null };
+
 interface Place {
   left: number;
   top: number;
@@ -149,9 +159,9 @@ export function placeCard(lines: ArrayLike<Box>, natural: number, view: { width:
 
 function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
   const [meaning, setMeaning] = useState<EsWordMeaning | null>(() => (at.sentence ? store.meaningFor(at.sentence) ?? null : null));
-  const [span, setSpan] = useState<{ text: string | null; failed: string | null }>({ text: null, failed: null });
+  const [span, setSpan] = useState<SpanSaid>(NOTHING);
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [speech, setSpeech] = useState<EsSpeechState | null>(null);
   const [speakError, setSpeakError] = useState<string | null>(null);
   const [playing, setPlaying] = useState<'normal' | 'slow' | null>(null);
@@ -166,41 +176,53 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
   // The dictionary part at once, and the in-sentence answer behind it: prepared answers are
   // instant, anything else is one call now, looked at again while it is pending.
   useEffect(() => {
-    if (at.kind === 'fix') return;
+    if (at.kind === 'fix' || (at.whole && at.original)) return;
     let live = true;
     let timer: number | null = null;
-    setBusy(false);
-    const slow = window.setTimeout(() => live && setBusy(true), BUSY_LINE_MS);
+    setSlow(false);
+    const long = window.setTimeout(() => live && setSlow(true), SLOW_LINE_MS);
     const later = (f: () => void) => {
+      if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(f, CARD_POLL_MS);
     };
+    // What to look at again when the host says an answer moved: one that was on its way, or a
+    // better one in the place of a rough one.
+    let moved: (e: SpanishEvent) => void = () => undefined;
     if (at.sentence) {
       const sentence = at.sentence;
       store.wordInfoFor([at.head]);
       const ask = (again: boolean) =>
         void store.askWord(sentence, [at.head], at.english ?? null, again, at.chatId).then((m) => {
           if (!live || !m) return;
+          sha = m.sha;
           setMeaning(m);
           if (m.state === 'pending') later(() => ask(false));
         });
+      let sha = '';
+      moved = (e) => e.what === 'word' && e.sha === sha && ask(false);
       ask(attempt > 0);
     } else {
-      setSpan({ text: null, failed: null });
+      setSpan(NOTHING);
+      let mine: number | null = null;
+      moved = (e) => e.what === 'span' && e.id === mine && ask(e.id);
       // Asked for once, then looked up: asking again would start a failed one over, unseen.
       const ask = (id?: number) =>
         void (id === undefined ? store.ops.span(at.head, 'en') : store.ops.spanGet(id))
           .then((a) => {
             if (!live) return;
-            if (a.state === 'ready' && a.text) setSpan({ text: a.text, failed: null });
+            mine = a.id;
+            if (a.state === 'ready' && a.text) setSpan({ text: a.text, rough: a.rough, failed: null });
             else if (a.state === 'pending') later(() => ask(a.id));
-            else setSpan({ text: null, failed: a.reason });
+            else setSpan({ ...NOTHING, failed: a.reason });
           })
-          .catch(() => live && setSpan({ text: null, failed: null }));
+          .catch(() => live && setSpan(NOTHING));
       ask();
     }
+    const off = store.bus.on('spanish', (e) => live && moved(e as unknown as SpanishEvent));
     return () => {
       live = false;
-      window.clearTimeout(slow);
+      off();
+      window.clearTimeout(long);
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [store, at, attempt]);
@@ -222,12 +244,17 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
   const heading = unit?.unit ?? head;
   const single = !at.whole && at.kind !== 'fix' && unitParts(heading).length === 1;
   const readings = single ? store.readingsFor(heading) : [];
-  const answer = unit?.meaning ?? span.text;
+  const known = at.whole ? at.original : undefined;
+  const answer = known ?? unit?.meaning ?? span.text;
+  const rough = !known && (unit?.rough ?? span.rough);
   const others =
     at.kind === 'fix' || at.whole ? null : otherTranslations(heading, unit?.meaning ?? null, unit?.other ?? [], readings);
   const form = single ? formLine(readingFor(readings, unit?.meaning ?? null) ?? readings[0], heading) : '';
-  const en = unit?.en ? enParts(unit.en) : null;
   const sentence = at.sentence && !at.whole ? at.sentence : null;
+  // The message's own English is better than a rough one made back from its Spanish.
+  const made = unit?.en && !(unit.rough && at.original) ? unit.en : null;
+  const en = made ? enParts(made) : null;
+  const plainEn = en ? null : made ?? at.original;
   const failed = asSpan ? span.failed : meaning && (meaning.state === 'failed' || meaning.state === 'waiting') ? meaning.reason : null;
 
   useLayoutEffect(() => {
@@ -327,14 +354,19 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
               <span className="es-card-busy" data-testid="es-card-busy">
                 {failed} {retry}
               </span>
-            ) : busy ? (
+            ) : slow ? (
               <span className="es-card-busy" data-testid="es-card-busy">
-                The local model is busy {retry}
+                Still working on it {retry}
               </span>
             ) : (
               <span className="es-card-waiting" data-testid="es-card-waiting" role="status" aria-label="Translating" />
             )}
           </div>
+          {answer && rough && (
+            <div className="es-card-form" data-testid="es-card-rough">
+              Quick offline translation
+            </div>
+          )}
         </div>
         {others && (
           <div className="es-card-others" data-testid="es-card-other">
@@ -356,7 +388,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
                 {en.after}
               </div>
             )}
-            {!en && unit?.en && <div className="es-card-en">{unit.en}</div>}
+            {plainEn && <div className="es-card-en">{plainEn}</div>}
           </div>
         )}
         {!at.noLesson && at.kind !== 'fix' && (

@@ -6,7 +6,7 @@
 //   words are protected, which mode a message gets and whether a rendering is good enough are
 //   all decided by the host.
 // - It runs only on a local model server. A job without a loopback address is refused, so
-//   nothing here can reach any other model.
+//   nothing here can reach any other model. With no server to ask, the host uses `offline.ts`.
 // - The launch reuses the titles helper's print-mode call: the unmodified `claude` binary in a
 //   fresh empty folder, no tools, no MCP servers, thinking off, and the server's key in the
 //   environment variable the host hands over.

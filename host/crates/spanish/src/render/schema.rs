@@ -133,8 +133,12 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
     // `read_at`: a review marks handled only what it has read. `chat_id`: an answer about a
     // chat's sentence goes when the chat does.
     let chat = "TEXT REFERENCES chats(id) ON DELETE CASCADE";
+    // `rough`: made by the offline translator while no local model could be asked.
+    let rough = "INTEGER NOT NULL DEFAULT 0";
     for (table, column, definition) in [
         ("es_vote", "read_at", "INTEGER"),
+        ("es_rendering", "rough", rough),
+        ("es_span", "rough", rough),
         ("es_word", "chat_id", chat),
         ("es_lesson", "chat_id", chat),
     ] {
@@ -248,6 +252,8 @@ pub struct Row {
     pub chat_id: Option<String>,
     pub message_id: Option<i64>,
     pub created_at: i64,
+    /// Made by the offline translator: a better one may replace it.
+    pub rough: bool,
 }
 
 fn json_of<T: serde::Serialize>(v: &T) -> String {
@@ -260,7 +266,7 @@ fn list_of<T: serde::de::DeserializeOwned>(s: Option<String>) -> Vec<T> {
 }
 
 const COLUMNS: &str = "id, profile_id, kind, mode, text_sha, version, band, state, spanish, words,
-    spans, kept, fixes, grammar, check_json, reason, chat_id, message_id, created_at";
+    spans, kept, fixes, grammar, check_json, reason, chat_id, message_id, created_at, rough";
 
 fn row_of(r: &rusqlite::Row<'_>) -> R<Row> {
     let mode: String = r.get(3)?;
@@ -287,6 +293,7 @@ fn row_of(r: &rusqlite::Row<'_>) -> R<Row> {
         chat_id: r.get(16)?,
         message_id: r.get(17)?,
         created_at: r.get(18)?,
+        rough: r.get(19)?,
     })
 }
 
@@ -324,29 +331,53 @@ pub fn find_ready(conn: &Connection, profile: &str, kind: &str, sha: &str) -> R<
     .optional()
 }
 
-/// Whether this text has ever been rendered for the reader in any mode and version.
+/// Whether the local model has made a rendering of this text in this mode, in any version.
+pub fn has_good(conn: &Connection, profile: &str, kind: &str, mode: EsMode, sha: &str) -> R<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM es_rendering
+                       WHERE profile_id = ?1 AND kind = ?2 AND mode = ?3 AND text_sha = ?4
+                         AND state = 'ready' AND rough = 0)",
+        params![profile, kind, mode.as_str(), sha],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the local model has ever rendered this text for the reader, in any mode and version.
 pub fn ever_rendered(conn: &Connection, profile: &str, kind: &str, sha: &str) -> R<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM es_rendering
-                       WHERE profile_id = ?1 AND kind = ?2 AND text_sha = ?3 AND state = 'ready')",
+                       WHERE profile_id = ?1 AND kind = ?2 AND text_sha = ?3 AND state = 'ready'
+                         AND rough = 0)",
         params![profile, kind, sha],
         |r| r.get(0),
     )
 }
 
-/// Store a rendering, replacing one made for the same pitch.
+/// Count a rendering as made now.
+pub fn touch(tx: &Transaction<'_>, id: i64, now: i64) -> R<()> {
+    tx.execute(
+        "UPDATE es_rendering SET created_at = ?2 WHERE id = ?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// Store a rendering, replacing one made for the same pitch. A rough one never replaces the local
+/// model's.
 pub fn put(tx: &Transaction<'_>, row: &Row) -> R<()> {
     tx.execute(
         "INSERT INTO es_rendering (profile_id, kind, mode, text_sha, version, band, state, spanish,
                                    words, spans, kept, fixes, grammar, check_json, reason, chat_id,
-                                   message_id, created_at)
+                                   message_id, created_at, rough)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 (SELECT id FROM chats WHERE id = ?16), ?17, ?18)
+                 (SELECT id FROM chats WHERE id = ?16), ?17, ?18, ?19)
          ON CONFLICT(profile_id, kind, mode, text_sha, version) DO UPDATE SET
              band = excluded.band, state = excluded.state, spanish = excluded.spanish,
              words = excluded.words, spans = excluded.spans, kept = excluded.kept,
              fixes = excluded.fixes, grammar = excluded.grammar, check_json = excluded.check_json,
-             reason = excluded.reason, created_at = excluded.created_at",
+             reason = excluded.reason, created_at = excluded.created_at,
+             rough = excluded.rough
+         WHERE excluded.rough = 0 OR es_rendering.rough = 1 OR es_rendering.state != 'ready'",
         params![
             row.profile,
             row.kind,
@@ -366,6 +397,7 @@ pub fn put(tx: &Transaction<'_>, row: &Row) -> R<()> {
             row.chat_id,
             row.message_id,
             row.created_at,
+            row.rough,
         ],
     )?;
     Ok(())
@@ -381,6 +413,8 @@ pub struct SpanRow {
     pub result: Option<String>,
     pub reason: Option<String>,
     pub created_at: i64,
+    /// Made by the offline translator.
+    pub rough: bool,
 }
 
 fn span_row_of(r: &rusqlite::Row<'_>) -> R<SpanRow> {
@@ -390,6 +424,7 @@ fn span_row_of(r: &rusqlite::Row<'_>) -> R<SpanRow> {
         result: r.get(2)?,
         reason: r.get(3)?,
         created_at: r.get(4)?,
+        rough: r.get(5)?,
     })
 }
 
@@ -401,7 +436,7 @@ pub fn span_find(
     band: &str,
 ) -> R<Option<SpanRow>> {
     conn.query_row(
-        "SELECT id, state, result, reason, created_at FROM es_span
+        "SELECT id, state, result, reason, created_at, rough FROM es_span
          WHERE profile_id = ?1 AND text_sha = ?2 AND to_lang = ?3 AND band = ?4",
         params![profile, sha, to, band],
         span_row_of,
@@ -411,7 +446,7 @@ pub fn span_find(
 
 pub fn span_get(conn: &Connection, id: i64, profile: &str) -> R<Option<SpanRow>> {
     conn.query_row(
-        "SELECT id, state, result, reason, created_at FROM es_span WHERE id = ?1 AND profile_id = ?2",
+        "SELECT id, state, result, reason, created_at, rough FROM es_span WHERE id = ?1 AND profile_id = ?2",
         params![id, profile],
         span_row_of,
     )
@@ -448,10 +483,11 @@ pub fn span_finish(
     state: &str,
     result: Option<&str>,
     reason: Option<&str>,
+    rough: bool,
 ) -> R<()> {
     tx.execute(
-        "UPDATE es_span SET state = ?2, result = ?3, reason = ?4 WHERE id = ?1",
-        params![id, state, result, reason],
+        "UPDATE es_span SET state = ?2, result = ?3, reason = ?4, rough = ?5 WHERE id = ?1",
+        params![id, state, result, reason, rough],
     )?;
     Ok(())
 }

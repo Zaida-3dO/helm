@@ -21,4 +21,8 @@ meaning: string,
 /**
  * Other meanings the unit can have elsewhere, never repeating `meaning`.
  */
-other: Array<string>, en: string | null, };
+other: Array<string>, en: string | null, 
+/**
+ * From the offline translator: the local model's answer replaces it.
+ */
+rough: boolean, };

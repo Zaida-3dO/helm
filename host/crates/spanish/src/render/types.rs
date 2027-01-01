@@ -127,6 +127,9 @@ pub struct EsRendering {
     pub version: i64,
     pub band: Option<Band>,
     pub check: Option<EsCheck>,
+    /// A quick one from the offline translator: the local model's replaces it when it can be asked.
+    #[serde(default)]
+    pub rough: bool,
 }
 
 impl EsRendering {
@@ -144,6 +147,7 @@ impl EsRendering {
             version: 0,
             band: None,
             check: None,
+            rough: false,
         }
     }
 }
@@ -170,6 +174,9 @@ pub struct EsWordUnit {
     /// Other meanings the unit can have elsewhere, never repeating `meaning`.
     pub other: Vec<String>,
     pub en: Option<String>,
+    /// From the offline translator: the local model's answer replaces it.
+    #[serde(default)]
+    pub rough: bool,
 }
 
 /// The word card's answer for one sentence: ready entries, or why there are none yet.
@@ -190,6 +197,23 @@ pub struct EsSpanAnswer {
     pub id: i64,
     pub state: EsRenderState,
     pub text: Option<String>,
+    pub reason: Option<String>,
+    /// From the offline translator.
+    #[serde(default)]
+    pub rough: bool,
+}
+
+/// Where the offline translator's download stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsOffline {
+    /// Its files are here: it can translate.
+    pub ready: bool,
+    pub downloading: bool,
+    /// How much of it is here, in megabytes, and how much there is.
+    pub done_mb: u32,
+    pub total_mb: u32,
+    /// One plain sentence saying why the download did not work.
     pub reason: Option<String>,
 }
 
@@ -384,6 +408,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     EsSpanAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
     // Nothing else references these, so their files are written by name.
     EsWordMeaning::export_all_to(dir).map_err(|e| e.to_string())?;
+    EsOffline::export_all_to(dir).map_err(|e| e.to_string())?;
     crate::render::speech::EsSpeechState::export_all_to(dir).map_err(|e| e.to_string())?;
     EsLessonAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
     Ok([
@@ -401,6 +426,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         EsLessonSection::ident(),
         EsLessonVote::ident(),
         EsMode::ident(),
+        EsOffline::ident(),
         EsRenderAnswer::ident(),
         EsRenderState::ident(),
         EsRendering::ident(),

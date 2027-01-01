@@ -112,7 +112,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
             Ok(d)
         };
     };
-    const FIELDS: [&str; 11] = [
+    const FIELDS: [&str; 12] = [
         "enabled",
         "everyChat",
         "window",
@@ -124,6 +124,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         "phone",
         "model",
         "lessonModel",
+        "offline",
     ];
     if strict {
         if let Some(k) = o.keys().find(|k| !FIELDS.contains(&k.as_str())) {
@@ -183,6 +184,7 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
         phone: field(o, "phone", strict, d.phone, |v| bool_of(v, "phone"))?,
         model: field(o, "model", strict, d.model.clone(), model_of)?,
         lesson_model: field(o, "lessonModel", strict, d.lesson_model.clone(), model_of)?,
+        offline: field(o, "offline", strict, d.offline, |v| bool_of(v, "offline"))?,
     })
 }
 
@@ -210,6 +212,13 @@ pub fn load(conn: &Connection, profile: &str) -> EsSettings {
     .map_or_else(EsSettings::default, |v| {
         parse(&v, false).unwrap_or_default()
     })
+}
+
+/// Everyone with a record of their own.
+pub fn profiles(conn: &Connection) -> R<Vec<String>> {
+    conn.prepare("SELECT profile_id FROM es_settings")?
+        .query_map([], |r| r.get(0))?
+        .collect()
 }
 
 /// Store a person's record, and write down that it is in force from now: the answer for a moment

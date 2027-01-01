@@ -228,6 +228,98 @@ export function lettersOf(text: string): string {
   return (text.toLowerCase().match(/[\p{L}\p{M}ñ]+/gu) ?? []).join(' ');
 }
 
+// ---- The English a message was made from ----
+
+/** What a line of Markdown starts with: quote marks, a heading, a list mark or a task box. */
+const LEAD = /^\s*((?:>\s?)*)(#{1,6}\s+|(?:[-*+•]|\d{1,4}[.)])\s+(?:\[[ xX]\]\s+)?)?/;
+
+interface Line {
+  /** What kind of line it is: two texts pair only when these agree, line by line. */
+  kind: string;
+  /** The line as it is drawn: no marks, a link as its text. */
+  text: string;
+  /** Its pieces of code, which a translation never changes. */
+  code: string;
+}
+
+const drawnOf = (md: string): string =>
+  md
+    .split(/(`+[^`]+`+)/)
+    .map((p, i) => (i % 2 ? p.replace(/^`+|`+$/g, '') : p.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|~~/g, '').replace(/(?<![\p{L}\p{N}])([*_])(?=\S)(.+?)(?<=\S)\1(?![\p{L}\p{N}])/gu, '$2')))
+    .join('')
+    .trim();
+
+/** The lines of a Markdown text that hold words: a paragraph is one, and code blocks and tables,
+ * which are never translated, are none. */
+function linesOf(md: string): Line[] {
+  const out: Line[] = [];
+  let fence = '';
+  let open = false;
+  for (const raw of md.split('\n')) {
+    const mark = /^\s*(```+|~~~+)/.exec(raw)?.[1]?.slice(0, 3) ?? '';
+    if (mark || fence || /^\s*\|/.test(raw) || !raw.trim()) {
+      if (mark && !fence) fence = mark;
+      else if (mark && mark === fence) fence = '';
+      open = false;
+      continue;
+    }
+    const lead = LEAD.exec(raw);
+    const mine = `${lead?.[1]?.replace(/\s/g, '') ?? ''}${lead?.[2]?.replace(/\s+/g, ' ') ?? ''}`;
+    const body = raw.slice(lead?.[0].length ?? 0);
+    const last = out.at(-1);
+    const code = (body.match(/`[^`]+`/g) ?? []).sort().join(' ');
+    // Lines of one paragraph, or of one list item, are drawn as one.
+    if (open && last && !mine) {
+      last.text += ` ${drawnOf(body)}`;
+      last.code = [last.code, code].filter(Boolean).join(' ');
+    } else out.push({ kind: mine, text: drawnOf(body), code });
+    open = !mine.includes('#');
+  }
+  return out.filter((l) => /\p{L}/u.test(l.text));
+}
+
+/** Whether an English text can be what a Spanish one was made from: the same numbers, about as long. */
+function plausible(spanish: string, english: string): boolean {
+  const numbers = (t: string) => (t.match(/\d+/g) ?? []).sort().join(' ');
+  const [a, b] = [lettersOf(spanish), lettersOf(english)];
+  return a !== b && b !== '' && numbers(spanish) === numbers(english) && a.length <= b.length * 2.5 + 15 && b.length <= a.length * 2.5 + 15;
+}
+
+/** The English behind a part of a message shown in Spanish, from the message's own English: the
+ * sentences the part touches, and whether it is the whole of them. The two texts are paired line by
+ * line and then sentence by sentence; where they do not run alongside each other there is no
+ * answer, for a wrong one is worse than a translation. `drawn` is the message as it is on screen
+ * and `[from, to)` the part, so a sentence said twice is told apart. */
+export function originalFor(spanish: string, english: string, drawn: string, from: number, to: number): { text: string; whole: boolean } | null {
+  const [es, en] = [linesOf(spanish), linesOf(english)];
+  if (es.length !== en.length || es.some((l, i) => l.kind !== en[i]?.kind || l.code !== en[i]?.code)) return null;
+  const said = es.flatMap((l, line) => splitSentences(l.text).map((s, at) => ({ line, at, letters: lettersOf(s.text), text: s.text }))).filter((s) => s.letters);
+  const shown = sentencesOf(drawn).map((s) => ({ ...s, letters: lettersOf(s.text) }));
+  const picked = shown.map((s, i) => ({ ...s, i })).filter((s) => s.letters && s.start < to && s.end > from);
+  const found = picked.map((p) => {
+    const nth = shown.slice(0, p.i).filter((s) => s.letters === p.letters).length;
+    return said.filter((s) => s.letters === p.letters)[nth];
+  });
+  if (!found.length) return null;
+  const out: string[] = [];
+  for (const line of new Set(found.map((f) => f?.line))) {
+    if (line === undefined) return null;
+    const mine = said.filter((s) => s.line === line);
+    const theirs = splitSentences(en[line]?.text ?? '').filter((s) => lettersOf(s.text));
+    const wanted = found.filter((f) => f?.line === line);
+    if (mine.length === theirs.length) {
+      const pairs = wanted.map((f) => ({ es: f?.text ?? '', en: theirs[mine.findIndex((m) => m === f)]?.text ?? '' }));
+      if (!pairs.every((p) => plausible(p.es, p.en))) return null;
+      out.push(pairs.map((p) => p.en).join(' '));
+    } else {
+      const all = en[line]?.text ?? '';
+      if (wanted.length !== mine.length || !plausible(es[line]?.text ?? '', all)) return null;
+      out.push(all);
+    }
+  }
+  return { text: out.join('\n'), whole: lettersOf(drawn.slice(from, to)) === picked.map((p) => p.letters).join(' ') };
+}
+
 /** Which words of a sentence are the unit's, by their place among its words: the unit where it
  * stands together, else its words in order with gaps ("hace … viento"). */
 export function unitAt(sentence: string, unit: string): Set<number> {

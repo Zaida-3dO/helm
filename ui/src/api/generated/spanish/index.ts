@@ -23,6 +23,7 @@ export type { EsLessonSection } from './EsLessonSection.ts';
 export type { EsLessonVote } from './EsLessonVote.ts';
 export type { EsLookupRow } from './EsLookupRow.ts';
 export type { EsMode } from './EsMode.ts';
+export type { EsOffline } from './EsOffline.ts';
 export type { EsRenderAnswer } from './EsRenderAnswer.ts';
 export type { EsRenderState } from './EsRenderState.ts';
 export type { EsRendering } from './EsRendering.ts';

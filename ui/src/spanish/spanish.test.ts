@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, marksKey, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, originalFor, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -33,6 +33,7 @@ const rendering = (over: Partial<EsRendering> = {}): EsRendering => ({
   version: 1,
   band: 'A1',
   check: null,
+  rough: false,
   ...over,
 });
 
@@ -49,6 +50,7 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   phone: true,
   model: null,
   lessonModel: null,
+  offline: true,
   ...over,
 });
 
@@ -397,7 +399,7 @@ test('the card store asks once and remembers the table and the sentence', async 
         sha: 's',
         state: 'ready',
         reason: null,
-        units: [{ key: String((args.words as string[])[0] ?? ''), unit: 'se me ha olvidado', meaning: 'I forgot', other: [], en: null }],
+        units: [{ key: String((args.words as string[])[0] ?? ''), unit: 'se me ha olvidado', meaning: 'I forgot', other: [], en: null, rough: false }],
       };
     }
     return {};
@@ -417,6 +419,46 @@ test('the card store asks once and remembers the table and the sentence', async 
   assert.equal(calls.filter((c) => c === 'es_word').length, 1, 'the stored answer means the sentence is never asked twice');
   assert.equal(store.unitFor('Se me ha olvidado.', 'olvidado'), 'se me ha olvidado');
   assert.equal(store.unitFor('Se me ha olvidado.', 'llave'), null);
+});
+
+test('the English behind a selection is the message\'s own, and none when the two do not run alongside', () => {
+  const es = '# Listo\n\nHola **amigo**. Usa `npm test` ahora.\n\n```\ncode here\n```\n\n- Tengo 3 gatos.\n- Hola amigo.\n- Mira [la página](https://x.invalid/a). Es buena.\n\nUn párrafo\nen dos líneas.';
+  const en = '# Ready\n\nHello **friend**. Use `npm test` now.\n\n```\ncode here\n```\n\n- I have 3 cats.\n- Hi, my friend.\n- See [the page](https://x.invalid/a). It is good.\n\nA paragraph\non two lines.';
+  const drawn = 'Listo\nHola amigo. Usa npm test ahora.\ncode here\nTengo 3 gatos.\nHola amigo.\nMira la página. Es buena.\nUn párrafo en dos líneas.';
+  const find = (part: string, nth = 0, [a, b, d]: [string, string, string] = [es, en, drawn]) => {
+    let at = d.indexOf(part);
+    for (let i = 0; i < nth; i++) at = d.indexOf(part, at + 1);
+    assert.ok(at >= 0, part);
+    return originalFor(a, b, d, at, at + part.length);
+  };
+  const rows: Array<[string, number, string | null, boolean?]> = [
+    ['Listo', 0, 'Ready', true],
+    ['Hola amigo.', 0, 'Hello friend.', true],
+    ['Hola amigo.', 1, 'Hi, my friend.', true],
+    ['amigo', 0, 'Hello friend.', false],
+    ['Usa npm test ahora', 0, 'Use npm test now.', true],
+    ['Hola amigo. Usa npm test ahora.', 0, 'Hello friend. Use npm test now.', true],
+    ['gatos.\nHola', 0, 'I have 3 cats.\nHi, my friend.', false],
+    ['Mira la página.', 0, 'See the page.', true],
+    ['Un párrafo en dos líneas.', 0, 'A paragraph on two lines.', true],
+    ['code here', 0, null],
+  ];
+  for (const [part, nth, text, whole] of rows) assert.deepEqual(find(part, nth), text === null ? null : { text, whole }, part);
+
+  const off: Array<[string, string, string, string, string | null]> = [
+    ['a line more in the English', 'Hola.\n\nAdiós.', 'Hello.\n\nWell.\n\nBye.', 'Hola.', null],
+    ['other kinds of line', '- Hola.', '1. Hello.', 'Hola.', null],
+    ['another number', 'Son 3 gatos.', 'There are 4 cats.', 'Son 3 gatos.', null],
+    ['other code', 'Usa `a`.', 'Use `b`.', 'Usa a.', null],
+    ['far too long', 'Sí.', 'That is a very long thing to say for one small word, is it not?', 'Sí.', null],
+    ['English left as it was', 'OK then.', 'OK then.', 'OK then.', null],
+    ['two sentences made one: all of it', 'Ven y come.', 'Come. Eat.', 'Ven y come.', 'Come. Eat.'],
+    ['two made one: a part of it', 'Ven. Y come. Ya.', 'Come. Eat now.', 'Ven.', null],
+  ];
+  for (const [name, a, b, part, text] of off) {
+    const d = a.replace(/^- |`/g, '').replace(/\n\n/g, '\n');
+    assert.equal(find(part, 0, [a, b, d])?.text ?? null, text, name);
+  }
 });
 
 test('a selection inside one sentence sends that sentence, one across two does not', () => {

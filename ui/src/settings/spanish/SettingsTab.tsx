@@ -5,13 +5,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { esOps } from '../../spanish/api.ts';
-import type { EsSettings, EsStats } from '../../spanish/api.ts';
+import type { EsOffline, EsSettings, EsStats } from '../../spanish/api.ts';
 import { nextFourAm } from '../../spanish/model.ts';
 import { localModelsOps } from '../localmodels/api.ts';
 import type { LocalModelsState } from '../localmodels/model.ts';
 import { Button, Checkbox, Segmented, SettingRow, TextInput , Tooltip} from '../../ui/index.ts';
 import { ImportWords } from './ImportWords.tsx';
-import { DEFAULT_WINDOW, DIALECTS, LEVELS, LONG_REPLIES, STRICTNESS, levelNote, modelOptions, offTodayLabel, sameSettings, windowLabel, windowProblem } from './model.ts';
+import { DEFAULT_WINDOW, DIALECTS, LEVELS, LONG_REPLIES, STRICTNESS, levelNote, modelOptions, offTodayLabel, offlineLine, sameSettings, windowLabel, windowProblem } from './model.ts';
 import { IconInfo } from '../../ui/icons.tsx';
 
 function errText(e: unknown): string {
@@ -25,6 +25,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
   const latest = useRef<EsSettings | null>(null);
   const [stats, setStats] = useState<EsStats | null>(null);
   const [models, setModels] = useState<LocalModelsState | null>(null);
+  const [offline, setOffline] = useState<EsOffline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [from, setFrom] = useState(DEFAULT_WINDOW.from);
   const [to, setTo] = useState(DEFAULT_WINDOW.to);
@@ -52,8 +53,14 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
         .settingsGet()
         .then((s) => live && take(s))
         .catch((e) => live && setError(errText(e)));
+    const readOffline = () =>
+      void ops
+        .offline()
+        .then((o) => live && setOffline(o))
+        .catch(() => undefined);
     readSettings();
     readStats();
+    readOffline();
     localModelsOps(shell.api)
       .state()
       .then((m) => live && setModels(m))
@@ -62,6 +69,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
       const what = (e as unknown as { what?: string }).what;
       if (what === 'state') readSettings();
       if (what === 'state' || what === 'words') readStats();
+      if (what === 'state' || what === 'offline') readOffline();
     });
     return () => {
       live = false;
@@ -107,6 +115,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
   const problem = allDay ? null : windowProblem(from, to);
   const paused = offTodayLabel(saved.offUntil, now);
   const strictness = STRICTNESS.find((s) => s.value === saved.strictness);
+  const offlineNow = offlineLine(saved, offline);
   const options = modelOptions(models?.modelNames ?? [], saved.model);
   const editWindow = (f: string, t: string) => {
     setFrom(f);
@@ -118,7 +127,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
     <div className="es-settings" data-testid="es-settings">
       <p className="es-note">
         Spanish shows your chats, and what you write, in Spanish pitched just above your level. The agent never sees it: your chats stay in English, and the Spanish is made on this
-        computer by a local model, so nothing is sent anywhere else. Only messages that arrive while it is on are put into Spanish; the ones already there stay in English unless you
+        computer, so no text is sent anywhere else. Only messages that arrive while it is on are put into Spanish; the ones already there stay in English unless you
         ask for one.
       </p>
       {error && (
@@ -247,6 +256,26 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
             </option>
           ))}
         </select>
+      </SettingRow>
+
+      <SettingRow
+        title={<>Offline translator <Tooltip text="A small translator from Mozilla that runs on the processor. Its files (54 MB) are downloaded once; no text is sent."><IconInfo size={13} /></Tooltip></>}
+        description="While the local model is busy or off, this gives you a quick, rougher translation. The model’s own replaces it. Lessons always need the model."
+        testId="es-row-offline"
+      >
+        <div className="es-offline">
+          <Checkbox label="On" checked={saved.offline} onChange={(on) => change({ offline: on })} data-testid="es-offline" />
+          {offlineNow && (
+            <span className="es-note" data-testid="es-offline-state">
+              {offlineNow}
+            </span>
+          )}
+          {saved.offline && offline?.reason && (
+            <Button variant="secondary" onClick={() => void ops.offline(true).then(setOffline).catch((e) => setError(errText(e)))} data-testid="es-offline-retry">
+              Try again
+            </Button>
+          )}
+        </div>
       </SettingRow>
 
       <h3 className="settings-section">Known words</h3>

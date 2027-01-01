@@ -5,7 +5,7 @@
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type EsWordInfoRow, type EsWordMeaning, type SpanishEvent } from './api.ts';
-import { NO_FLAGS, nextFourAm, wantsRendering, type RowFlags } from './model.ts';
+import { NO_FLAGS, nextFourAm, originalFor, wantsRendering, type RowFlags } from './model.ts';
 import { ViewTracker, runTracker } from './views.ts';
 
 type Listener = () => void;
@@ -296,7 +296,7 @@ export class SpanishStore {
       .catch((err: unknown) => {
         console.error('the Spanish layer could not be asked', err);
         // Remember "no answer" so the rows do not ask again in a loop.
-        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
+        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null, rough: false })));
       });
   }
 
@@ -368,7 +368,7 @@ export class SpanishStore {
     if (forced) this.forcedRows.add(rowId);
     const r = this.renderings.get(rowId);
     if (r?.state !== 'ready') {
-      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
+      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, askable: false, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null, rough: false });
     }
     this.rowChat.set(rowId, chatId);
     this.windowChat.set(rowId, windowChatId);
@@ -393,6 +393,15 @@ export class SpanishStore {
 
   englishFor(rowId: number): string | undefined {
     return this.rowEnglish.get(rowId);
+  }
+
+  /** The English a part of a row was made from, when its Spanish is a translation of all of it (a
+   * summary is not, nor is the reader's own Spanish put right). */
+  originalOf(rowId: number, drawn: string, from: number, to: number): { text: string; whole: boolean } | null {
+    const r = this.renderings.get(rowId);
+    const english = this.rowEnglish.get(rowId);
+    if (!r?.spanish || !english || (r.mode !== 'full' && r.mode !== 'own')) return null;
+    return originalFor(r.spanish, english, drawn, from, to);
   }
 
   /** The bundled word table's entries for words not yet cached: one call for all of them. A word
@@ -433,7 +442,8 @@ export class SpanishStore {
   askWord(sentence: string, words: string[], english?: string | null, again?: boolean, chatId?: string): Promise<EsWordMeaning | null> {
     const cached = this.meanings.get(sentence);
     if (cached && !again) {
-      const missing = words.filter((w) => !cached.units.some((u) => u.key.toLowerCase() === w.trim().toLowerCase()));
+      // A rough answer may have been replaced since: the host is asked, and answers at once.
+      const missing = words.filter((w) => !cached.units.some((u) => !u.rough && u.key.toLowerCase() === w.trim().toLowerCase()));
       if (missing.length === 0) return Promise.resolve(cached);
     }
     return this.ops

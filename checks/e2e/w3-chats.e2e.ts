@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import { after, before, describe, test } from "node:test";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -279,10 +280,15 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
 // agent holds stays exactly what was typed. A fixture stands in for the translator.
 describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
   const spanishProfile = scratchDir("helm-e2e-es-profile-");
+  // While this file exists, the stand-in for the local model is busy and the offline one answers.
+  const busy = path.join(spanishProfile, "model-busy");
   let es: App | undefined;
   const esPage = () => es!.page;
   before(async () => {
-    es = await launchApp(spanishProfile, { env: { HELM_TEST_TRANSLATOR: path.join(REPO, "checks", "e2e", "fixtures", "w3-spanish.json") } });
+    const rules = JSON.parse(fs.readFileSync(path.join(REPO, "checks", "e2e", "fixtures", "w3-spanish.json"), "utf8")) as object;
+    const file = path.join(spanishProfile, "translator.json");
+    fs.writeFileSync(file, JSON.stringify({ ...rules, busy_while: busy }));
+    es = await launchApp(spanishProfile, { env: { HELM_TEST_TRANSLATOR: file } });
   });
   after(async () => {
     await dispose(es);
@@ -391,6 +397,31 @@ ${es?.log().slice(-3000)}`);
       await esPage().locator(tid("es-body")).first().waitFor({ timeout: 30_000 });
     } catch (e) {
       await shot(esPage(), OUT, "w3-spanish-chosen-failed");
+      throw e;
+    }
+  });
+
+  test("S3: while the model is busy a quick offline translation shows, and the model's own takes its place", async () => {
+    try {
+      fs.writeFileSync(busy, "");
+      await send(esPage(), "good morning to you");
+      await waitStatus(esPage(), "idle");
+      const reply = esPage().locator(tid("transcript-row", '[data-role="assistant"]')).last();
+      await reply.locator(tid("es-body")).filter({ hasText: "Dijiste: buenos días a ti." }).waitFor({ timeout: 30_000 });
+      await reply.locator(tid("es-rough")).waitFor({ timeout: 5_000 });
+      // A word of it: its quick meaning, over the English the message really had.
+      await reply.locator(tid("es-body")).dblclick({ position: { x: 20, y: 12 } });
+      const card = esPage().locator(tid("es-card"));
+      await card.locator(tid("es-card-rough")).waitFor({ timeout: 10_000 });
+      assert.match((await card.locator(tid("es-card-meaning")).textContent()) ?? "", /You said/);
+      assert.match((await card.locator(tid("es-card-sentence")).textContent()) ?? "", /You said: good morning to you/);
+      await shot(esPage(), OUT, "S3");
+      await esPage().keyboard.press("Escape");
+      fs.rmSync(busy);
+      await reply.locator(tid("es-body")).filter({ hasText: "Tú dijiste" }).waitFor({ timeout: 30_000 });
+      assert.equal(await reply.locator(tid("es-rough")).count(), 0);
+    } catch (e) {
+      await shot(esPage(), OUT, "S3-FAILED");
       throw e;
     }
   });
