@@ -198,14 +198,18 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
                   {bg.length} background
                   {open && (
                     <span className="bg-card" role="tooltip">
-                      {bg.map((t) => (
-                        <span key={t.id} className="bg-item">
-                          <IconTerminal size={12} />
-                          <span>{t.title || 'Untitled'}</span>
-                          {t.command && <span className="mono muted">{t.command}</span>}
-                          <span className="muted">{formatElapsed(now - t.startedAt)}</span>
-                        </span>
-                      ))}
+                      {bg.map((t) => {
+                        const name = firstLine(t.title || t.command) || 'Untitled';
+                        const command = firstLine(t.command);
+                        return (
+                          <span key={t.id} className="bg-item">
+                            <IconTerminal size={12} />
+                            <span className="bg-name">{name}</span>
+                            <span className="muted">{formatElapsed(now - t.startedAt)}</span>
+                            {command && command !== name && <span className="bg-command mono muted">{command}</span>}
+                          </span>
+                        );
+                      })}
                       <span className="muted">The agent continues when each one exits.</span>
                     </span>
                   )}

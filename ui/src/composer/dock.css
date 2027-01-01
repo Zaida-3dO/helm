@@ -216,8 +216,11 @@
   z-index: 5;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 260px;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(380px, calc(100vw - 24px));
+  white-space: normal;
+  text-align: left;
   padding: 8px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
@@ -227,9 +230,27 @@
   color: var(--text);
 }
 .activity-dock .bg-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
+  gap: 1px 8px;
+}
+.activity-dock .bg-name,
+.activity-dock .bg-command {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-dock .bg-command {
+  grid-column: 2 / -1;
+}
+/* In a narrow dock the counts sit on the left, so the card opens to the right. */
+@container (max-width: 460px) {
+  .activity-dock .bg-card {
+    left: 0;
+    right: auto;
+    width: min(380px, calc(100cqw - 80px));
+  }
 }
 .ad-details-pop {
   position: absolute;
