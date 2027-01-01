@@ -118,6 +118,7 @@ interface SpanSaid {
   failed: string | null;
 }
 const NOTHING: SpanSaid = { text: null, rough: false, failed: null };
+const NOT_TRANSLATED = 'This could not be translated.';
 
 interface Place {
   left: number;
@@ -160,6 +161,7 @@ export function placeCard(lines: ArrayLike<Box>, natural: number, view: { width:
 function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
   const [meaning, setMeaning] = useState<EsWordMeaning | null>(() => (at.sentence ? store.meaningFor(at.sentence) ?? null : null));
   const [span, setSpan] = useState<SpanSaid>(NOTHING);
+  const [lost, setLost] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [slow, setSlow] = useState(false);
   const [speech, setSpeech] = useState<EsSpeechState | null>(null);
@@ -180,6 +182,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
     let live = true;
     let timer: number | null = null;
     setSlow(false);
+    setLost(false);
     const long = window.setTimeout(() => live && setSlow(true), SLOW_LINE_MS);
     const later = (f: () => void) => {
       if (timer !== null) window.clearTimeout(timer);
@@ -193,7 +196,9 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
       store.wordInfoFor([at.head]);
       const ask = (again: boolean) =>
         void store.askWord(sentence, [at.head], at.english ?? null, again, at.chatId).then((m) => {
-          if (!live || !m) return;
+          if (!live) return;
+          setLost(!m);
+          if (!m) return;
           sha = m.sha;
           setMeaning(m);
           if (m.state === 'pending') later(() => ask(false));
@@ -213,9 +218,9 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
             mine = a.id;
             if (a.state === 'ready' && a.text) setSpan({ text: a.text, rough: a.rough, failed: null });
             else if (a.state === 'pending') later(() => ask(a.id));
-            else setSpan({ ...NOTHING, failed: a.reason });
+            else setSpan({ ...NOTHING, failed: a.reason ?? NOT_TRANSLATED });
           })
-          .catch(() => live && setSpan(NOTHING));
+          .catch((e: unknown) => live && setSpan({ ...NOTHING, failed: (e instanceof Error && e.message) || NOT_TRANSLATED }));
       ask();
     }
     const off = store.bus.on('spanish', (e) => live && moved(e as unknown as SpanishEvent));
@@ -255,7 +260,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
   const made = unit?.en && !(unit.rough && at.original) ? unit.en : null;
   const en = made ? enParts(made) : null;
   const plainEn = en ? null : made ?? at.original;
-  const failed = asSpan ? span.failed : meaning && (meaning.state === 'failed' || meaning.state === 'waiting') ? meaning.reason : null;
+  const failed = asSpan ? span.failed : lost ? NOT_TRANSLATED : meaning && (meaning.state === 'failed' || meaning.state === 'waiting') ? meaning.reason : null;
 
   useLayoutEffect(() => {
     const el = body.current;

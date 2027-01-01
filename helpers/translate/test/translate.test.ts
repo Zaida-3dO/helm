@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { checkPrompt, lessonPartsPrompt, lessonSectionPrompt, renderPrompt, SCENE_ICONS, spanPrompt, wordPrompt } from "../src/prompt.ts";
 import { answerWord, disagrees, parseCheck, parseLessonParts, parseLessonSection, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
 
-/** A stand-in claude: answers each run with the next entry of a script (the last one repeats). */
+/** A stand-in claude: answers each run with the next entry of a script (the last one repeats);
+ * `SILENT` gives no answer. */
 function fakeClaude(answers: string[]): { command: string; commandArgs: string[]; runs: () => number } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-translate-"));
   const state = path.join(dir, "n.txt");
@@ -21,6 +22,7 @@ const answers = ${JSON.stringify(answers)};
 process.stdin.resume();
 process.stdin.on("end", () => {
   const a = answers[Math.min(n, answers.length - 1)];
+  if (a === "SILENT") return void setTimeout(() => process.exit(0), 3_000);
   process.stdout.write(JSON.stringify({ type: "system", subtype: "init" }) + "\\n");
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: a }) + "\\n");
   setTimeout(() => process.exit(0), 10);
@@ -264,6 +266,12 @@ test("an answer whose parts disagree is asked once more; still unsure, its Engli
     const still = await run(answers);
     assert.equal(still.word?.en, "You don't need to change it.");
   }
+
+  // The limit for the whole job ends the second ask, and the first answer is what there is.
+  const f = fakeClaude([say("hace falta que", "it is necessary"), "SILENT"]);
+  const got = await translate(job({ task: "word", text: "No hace falta que lo cambies.", words: ["falta"], timeoutMs: 20_000, wholeMs: 2_000, ...f }));
+  assert.ok("words" in got && f.runs() === 2);
+  assert.equal((got.words[0] as { en?: string }).en, "You don't need to change it.");
 });
 
 test("the word prompt says the unit must carry the word and gives examples", () => {

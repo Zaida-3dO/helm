@@ -331,13 +331,22 @@ pub fn find_ready(conn: &Connection, profile: &str, kind: &str, sha: &str) -> R<
     .optional()
 }
 
-/// Whether the local model has made a rendering of this text in this mode, in any version.
+/// Whether the local model has made a rendering of this text in this mode, in any version. The
+/// whole reply is as good as its summary.
 pub fn has_good(conn: &Connection, profile: &str, kind: &str, mode: EsMode, sha: &str) -> R<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM es_rendering
-                       WHERE profile_id = ?1 AND kind = ?2 AND mode = ?3 AND text_sha = ?4
+                       WHERE profile_id = ?1 AND kind = ?2 AND text_sha = ?4
+                         AND (mode = ?3 OR (?3 = ?5 AND mode = ?6))
                          AND state = 'ready' AND rough = 0)",
-        params![profile, kind, mode.as_str(), sha],
+        params![
+            profile,
+            kind,
+            mode.as_str(),
+            sha,
+            EsMode::Summary.as_str(),
+            EsMode::Full.as_str()
+        ],
         |r| r.get(0),
     )
 }
@@ -477,6 +486,7 @@ pub fn span_start(
 }
 
 /// Close a selection's row: `ready` with its translation, or `failed` / `waiting` with a reason.
+/// What became of a selection. A rough answer never replaces the local model's own.
 pub fn span_finish(
     tx: &Transaction<'_>,
     id: i64,
@@ -486,7 +496,8 @@ pub fn span_finish(
     rough: bool,
 ) -> R<()> {
     tx.execute(
-        "UPDATE es_span SET state = ?2, result = ?3, reason = ?4, rough = ?5 WHERE id = ?1",
+        "UPDATE es_span SET state = ?2, result = ?3, reason = ?4, rough = ?5
+         WHERE id = ?1 AND (?5 = 0 OR rough = 1 OR state != 'ready')",
         params![id, state, result, reason, rough],
     )?;
     Ok(())

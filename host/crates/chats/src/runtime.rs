@@ -364,6 +364,8 @@ impl Judge {
 
 /// How long the translate helper gets for one job: a render makes at most two attempts of 35 s.
 pub const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(80);
+/// What a translate job gets past its own limit, to start, to close its model call and to answer.
+const TRANSLATE_SPARE: Duration = Duration::from_secs(4);
 
 /// The title-job limits: at most 2 helper runs at once, 8 jobs in all.
 pub(crate) struct TitleQueue {
@@ -754,10 +756,11 @@ impl Spawner for ProcessSpawner {
         if self.closing.load(Ordering::SeqCst) {
             return Err("Helm is quitting".into());
         }
-        // A job somebody waits on names a shorter limit for the whole of it.
+        // A job somebody waits on names a shorter limit for the whole of it. The helper keeps to it
+        // and answers with what it has; this one is for a helper that does not.
         let whole = job.get("wholeMs").and_then(Value::as_u64);
         let limit = whole.map_or(TRANSLATE_TIMEOUT, |ms| {
-            Duration::from_millis(ms).min(TRANSLATE_TIMEOUT)
+            (Duration::from_millis(ms) + TRANSLATE_SPARE).min(TRANSLATE_TIMEOUT)
         });
         self.run_helper_job("translate", job, limit, Some(&self.closing))
     }

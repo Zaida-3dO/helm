@@ -57,12 +57,13 @@ const LOST: &str = "The Spanish lost part of the code or links, so this stays in
 const BUSY: &str = "The local model is busy.";
 const NO_ANSWER: &str = "The local model could not answer this.";
 const DOWNLOADING: &str = "The offline translator is still downloading.";
-/// How long the model has for a job the offline translator could do instead: what someone is
-/// looking at, and a piece of a message.
+/// How long the model has for what someone is looking at, when the offline translator could do it
+/// instead.
 const CARD_MODEL_MS: u64 = 6_000;
-const PIECE_MODEL_MS: u64 = 15_000;
-/// How often the local model is waited for anew to replace a rough rendering.
+/// How often the local model is waited for anew to replace a rough rendering, and how many of those
+/// waits a job it left unanswered counts for.
 const MAX_TRIES: u8 = 6;
+const UNANSWERED_TRIES: u8 = 3;
 /// The most words of one sentence the offline translator is asked about.
 const MAX_ROUGH_WORDS: usize = 4;
 
@@ -196,7 +197,8 @@ impl Job for Work {
         match (self, later) {
             (Work::Render(a), Work::Render(b)) => {
                 a.again |= b.again;
-                a.rerender |= b.rerender;
+                // Wanted now by one of the two, it no longer waits behind everything else.
+                a.rerender &= b.rerender;
                 a.asked |= b.asked;
                 for t in b.targets {
                     if !a.targets.contains(&t) {
@@ -303,6 +305,19 @@ fn plain_failure(error: &str) -> &'static str {
     } else {
         NO_ANSWER
     }
+}
+
+/// Whether an error says the model did not answer at all, and not that it answered badly.
+fn unanswered(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["timed out", "connect", "econn"]
+        .iter()
+        .any(|said| e.contains(said))
+}
+
+/// The key of the pause after a better answer could not be made for a sentence that has a rough one.
+fn better_word_key(key: &str) -> String {
+    format!("p|{key}")
 }
 
 fn helper_mode(mode: EsMode) -> &'static str {
@@ -477,9 +492,10 @@ impl Renderer {
         Ok(route)
     }
 
-    /// The model left a job unanswered: for a while the offline translator goes first.
-    fn strike(&self) {
-        if self.translator.offline().is_some() {
+    /// A job failed. When the model left it unanswered, the offline translator goes first for a
+    /// while, for a reader who has it.
+    fn strike(&self, profile: &str, error: &str) {
+        if unanswered(error) && self.offline_for(profile).is_some() {
             *lock(&self.struck) = helm_core::now_ms() + self.cfg.struck_ms;
         }
     }
@@ -690,6 +706,9 @@ impl Renderer {
         };
         let key = render_key(profile, kind, plan.mode, &plan.sha);
         let (found, beside) = self.find_best(profile, &plan, opts.translate_all);
+        // Made again where there is one to read meanwhile, it waits behind what has none.
+        let has_one = found.as_ref().is_some_and(|r| r.ready)
+            || (opts.again && self.has_good(profile, kind, plan.mode, &plan.sha));
         let stand_in = |state, reason: Option<String>| EsRendering {
             mode: Some(plan.mode),
             ..EsRendering::without(id, state, reason)
@@ -747,10 +766,11 @@ impl Renderer {
                 }
                 let class = match (kind, plan.mode) {
                     (_, EsMode::OwnSpanish) => Class::Check,
+                    _ if has_one => Class::Rerender,
                     (Kind::Own, _) => Class::Own,
                     (Kind::Reply, _) => Class::Reply,
                 };
-                let mut job = self.render_job(profile, &plan, chat_id, id, opts.again, false);
+                let mut job = self.render_job(profile, &plan, chat_id, id, opts.again, has_one);
                 job.asked = opts.force || opts.again;
                 self.enqueue(job, class, now);
                 stand_in(EsRenderState::Pending, None)
@@ -758,7 +778,7 @@ impl Renderer {
         }
     }
 
-    /// Whether the local model has made this one before.
+    /// Whether the local model has made this one before (or, for a summary, the whole reply).
     fn has_good(&self, profile: &str, kind: Kind, mode: EsMode, sha: &str) -> bool {
         self.db
             .snapshot(|tx| schema::has_good(tx, profile, kind.as_str(), mode, sha))
@@ -1209,22 +1229,23 @@ impl Renderer {
         }
     }
 
-    /// Wait up to `most` until a local model can take a message, and answer the way to it, or why
-    /// there is none. One that is not there is not waited for.
-    fn wait_model(
-        &self,
-        profile: &str,
-        limit: Option<u64>,
-        most: Duration,
-    ) -> Result<Value, String> {
+    /// Wait until a local model can take a message, and answer the way to it, or why there is none.
+    /// One that is not there is not waited for. `offline` says whether the offline translator can
+    /// do it instead, looked at each time: then the wait is short.
+    fn wait_model(&self, profile: &str, offline: impl Fn() -> bool) -> Result<Value, String> {
         let start = Instant::now();
-        let route = self.route(profile, limit)?;
+        let route = self.route(profile, None)?;
         loop {
             match self.standing(&route, false) {
                 Standing::Free => return Ok(route),
                 Standing::Gone => return Err(NO_LOCAL_MODEL.into()),
                 Standing::Busy => {}
             }
+            let most = if offline() {
+                self.cfg.grace
+            } else {
+                self.cfg.busy_max
+            };
             let left = most.saturating_sub(start.elapsed());
             if left.is_zero() {
                 return Err("The local model was busy.".into());
@@ -1234,21 +1255,31 @@ impl Renderer {
     }
 
     /// [`wait_model`](Self::wait_model) for work in the background: behind every message and card,
-    /// also for a model that is not there yet, and ended early once the job is `wanted` now.
-    fn wait_behind(&self, profile: &str, wanted: impl Fn() -> bool) -> Result<Value, String> {
+    /// when `patient` also for a model that is not there yet, and ended early once the job is
+    /// `wanted` now.
+    fn wait_behind(
+        &self,
+        profile: &str,
+        patient: bool,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Value, String> {
         let start = Instant::now();
         loop {
             // Asked anew each time: another model may be on the card by now.
             let route = self.route(profile, None);
-            let now = wanted();
-            match &route {
-                Ok(_) if now => return route,
-                Ok(r)
-                    if !self.queue.wanted_waits() && self.standing(r, false) == Standing::Free =>
-                {
-                    return route
+            if wanted() {
+                return route;
+            }
+            let standing = match &route {
+                Ok(_) if self.queue.wanted_waits() => Standing::Busy,
+                Ok(r) => self.standing(r, false),
+                Err(_) => Standing::Gone,
+            };
+            match standing {
+                Standing::Free => return route,
+                Standing::Gone if !patient => {
+                    return Err(route.err().unwrap_or_else(|| NO_LOCAL_MODEL.into()))
                 }
-                Err(_) if now => return route,
                 _ => {}
             }
             let left = self.cfg.busy_max.saturating_sub(start.elapsed());
@@ -1258,7 +1289,7 @@ impl Renderer {
                     .unwrap_or_else(|| "The local model was busy.".into()));
             }
             // A model that is not there is looked for less often.
-            let pause = self.cfg.busy_every * if route.is_ok() { 1 } else { 5 };
+            let pause = self.cfg.busy_every * if standing == Standing::Gone { 5 } else { 1 };
             std::thread::sleep(pause.min(left));
         }
     }
@@ -1293,7 +1324,7 @@ impl Renderer {
             let mut v = json!({ "task": "span", "text": job.text, "to": job.to, "band": job.band });
             merge_route(&mut v, &route);
             let answer = self.translator.run(&v).map_err(|e| {
-                self.strike();
+                self.strike(&job.profile, &e);
                 ("failed", plain_failure(&e).to_owned())
             })?;
             answer
@@ -1361,20 +1392,29 @@ impl Renderer {
                     self.enqueue(job.better(), Class::Rerender, now);
                 }
             }
-            // What was to be replaced stays as it is, and is asked for again after a pause.
-            Done::Failed(why) if job.rerender => {
-                self.pause(&key, EsRenderState::Failed, why, now, FAILED_RETRY_MS);
-                return;
-            }
-            Done::Paused(state, why) if job.rerender => {
-                if job.tries + 1 < MAX_TRIES {
-                    let again = RenderJob {
-                        tries: job.tries + 1,
-                        ..job
-                    };
-                    self.enqueue(again, Class::Rerender, now);
-                } else {
-                    self.pause(&key, *state, why, now, PAUSE_MS);
+            // What was to be replaced stays as it is. One that only found no room, or no answer,
+            // waits again; any other is asked for after a pause. The reader who asked for it is
+            // told that it is over.
+            Done::Failed(_) | Done::Paused(..) if job.rerender => {
+                let (state, why, ms, tries) = match &done {
+                    Done::Paused(EsRenderState::Waiting, why) => {
+                        (EsRenderState::Waiting, why, PAUSE_MS, 1)
+                    }
+                    Done::Paused(state, why) if unanswered(why) => {
+                        (*state, why, PAUSE_MS, UNANSWERED_TRIES)
+                    }
+                    Done::Paused(state, why) => (*state, why, PAUSE_MS, MAX_TRIES),
+                    Done::Failed(why) => (EsRenderState::Failed, why, FAILED_RETRY_MS, MAX_TRIES),
+                    Done::Ready(_) => return,
+                };
+                let tries = job.tries + tries;
+                if !job.again && tries < MAX_TRIES {
+                    self.enqueue(RenderJob { tries, ..job }, Class::Rerender, now);
+                    return;
+                }
+                self.pause(&key, state, why, helm_core::now_ms(), ms);
+                if job.again {
+                    self.emit_rendering(&job.targets);
                 }
                 return;
             }
@@ -1401,13 +1441,8 @@ impl Renderer {
             Ok(s) => s,
             Err(e) => return Done::Paused(EsRenderState::Failed, e),
         };
-        let existing = self
-            .db
-            .snapshot(|tx| schema::find(tx, &job.profile, job.kind.as_str(), job.mode, &job.sha))
-            .ok()
-            .flatten();
         if !job.again {
-            if let Some(r) = &existing {
+            if let Some(r) = &self.stored(job) {
                 let good = r.version == snap.version && !r.rough;
                 if r.ready && (good || !job.rerender) {
                     return Done::Ready(Box::new(r.clone()));
@@ -1417,27 +1452,34 @@ impl Renderer {
                 }
             }
         }
-        let first_time = !self
-            .db
-            .snapshot(|tx| schema::ever_rendered(tx, &job.profile, job.kind.as_str(), &job.sha))
-            .unwrap_or(true);
         // The offline translator stands in only where there is nothing better to keep showing, and
         // never for the reader's own Spanish: it cannot see a mistake.
         let stands_in = !job.rerender
             && job.mode != EsMode::OwnSpanish
             && !self.has_good(&job.profile, job.kind, job.mode, &job.sha);
-        let offline = stands_in.then(|| self.offline_for(&job.profile)).flatten();
+        // Looked for when it is needed: it may have arrived during the wait.
+        let offline = || stands_in.then(|| self.offline_for(&job.profile)).flatten();
         let rough = || {
-            let row = self.rough_text(job, &snap, offline?, now)?;
+            let row = self.rough_text(job, &snap, offline()?, now)?;
             self.keep(&row);
             Some(Done::Ready(Box::new(row)))
         };
         let route = if job.rerender || job.mode == EsMode::OwnSpanish {
-            self.wait_behind(&job.profile, || false)
+            // Nobody waits for a newer one. What the reader asked for, or has no answer to yet,
+            // is told at once that there is no model.
+            self.wait_behind(&job.profile, job.rerender && !job.again, || false)
         } else {
-            let most = offline.map_or(self.cfg.busy_max, |_| self.cfg.grace);
-            self.wait_model(&job.profile, offline.map(|_| PIECE_MODEL_MS), most)
+            self.wait_model(&job.profile, || offline().is_some())
         };
+        // Another worker may have made it during the wait.
+        if !job.again {
+            let made = self
+                .stored(job)
+                .filter(|r| r.ready && !r.rough && r.version == snap.version);
+            if let Some(r) = made {
+                return Done::Ready(Box::new(r));
+            }
+        }
         let route = match route {
             Ok(r) => r,
             Err(why) => {
@@ -1447,6 +1489,10 @@ impl Renderer {
                 })
             }
         };
+        let first_time = !self
+            .db
+            .snapshot(|tx| schema::ever_rendered(tx, &job.profile, job.kind.as_str(), &job.sha))
+            .unwrap_or(true);
         let made = if job.mode == EsMode::OwnSpanish {
             self.check_text(job, &snap, &route, first_time, now)
         } else {
@@ -1454,8 +1500,8 @@ impl Renderer {
         };
         match made {
             Err(done) => {
-                if matches!(done, Done::Paused(..)) {
-                    self.strike();
+                if let Done::Paused(_, why) = &done {
+                    self.strike(&job.profile, why);
                 }
                 if let Some(stand_in) = rough() {
                     return stand_in;
@@ -1471,6 +1517,14 @@ impl Renderer {
                 Done::Ready(Box::new(row))
             }
         }
+    }
+
+    /// The rendering a job is to make, as it is stored now.
+    fn stored(&self, job: &RenderJob) -> Option<Row> {
+        self.db
+            .snapshot(|tx| schema::find(tx, &job.profile, job.kind.as_str(), job.mode, &job.sha))
+            .ok()
+            .flatten()
     }
 
     fn keep(&self, row: &Row) {
@@ -2141,13 +2195,16 @@ impl Renderer {
         let stored = self.stored_units(&sha);
         let missing = missing_words(words, &stored);
         let key = word_key(&sha);
-        let all_here = words
-            .iter()
-            .map(|w| w.trim())
-            .all(|w| w.is_empty() || stored.iter().any(|u| same_word(&u.key, w)));
-        if all_here {
+        let all_in = |stored: &[EsWordUnit]| {
+            words
+                .iter()
+                .map(|w| w.trim())
+                .all(|w| w.is_empty() || stored.iter().any(|u| same_word(&u.key, w)))
+        };
+        if all_in(&stored) {
             // The model's own answer to what is only a rough one is made behind everything else.
-            if !missing.is_empty() && !self.queue.has(&key) {
+            let paused = || self.paused(&better_word_key(&key), now).is_some();
+            if !missing.is_empty() && !self.queue.has(&key) && !paused() {
                 self.push_word(WordJob {
                     profile: profile.to_owned(),
                     sha: sha.clone(),
@@ -2166,10 +2223,18 @@ impl Renderer {
             });
         }
         if self.queue.is_running(&key) {
-            lock(&self.looked_at).insert(key);
+            lock(&self.looked_at).insert(key.clone());
+            // It may have been stored since it was looked for: then nobody waits for it.
+            let stored = self.stored_units(&sha);
+            let state = if all_in(&stored) {
+                lock(&self.looked_at).remove(&key);
+                EsRenderState::Ready
+            } else {
+                EsRenderState::Pending
+            };
             return Ok(EsWordMeaning {
                 sha,
-                state: EsRenderState::Pending,
+                state,
                 reason: None,
                 units: stored,
             });
@@ -2205,6 +2270,7 @@ impl Renderer {
     /// "Try again" on a card: drop the pause a refusal left, so the sentence is asked about again.
     pub fn unpause_word(&self, key: &str) {
         self.unpause(key);
+        self.unpause(&better_word_key(key));
     }
 
     fn stored_units(&self, sha: &str) -> Vec<EsWordUnit> {
@@ -2237,7 +2303,7 @@ impl Renderer {
             // Prepared answers wait for room like a message translation; one left out is asked
             // when a card wants it.
             let looked_at = || lock(&self.looked_at).contains(&key);
-            let room = self.wait_behind(&job.profile, looked_at);
+            let room = self.wait_behind(&job.profile, true, looked_at);
             // Someone is looking at it now: it is a card's job like any other from here.
             job.prepared = !looked_at();
             // Switched off during the wait, or no room: left out.
@@ -2267,7 +2333,7 @@ impl Renderer {
             }
             merge_route(&mut v, &route);
             let answer = self.translator.run(&v).map_err(|e| {
-                self.strike();
+                self.strike(&job.profile, &e);
                 (EsRenderState::Waiting, plain_failure(&e).to_owned())
             })?;
             let units: Vec<EsWordUnit> = answer
@@ -2288,6 +2354,7 @@ impl Renderer {
             }
         });
         let rough = matches!(&outcome, Ok(units) if units.iter().any(|u| u.rough));
+        let mut moved = true;
         match outcome {
             Ok(units) => {
                 // Read and written in one go: the other worker may hold entries of this sentence.
@@ -2316,18 +2383,34 @@ impl Renderer {
             Err((state, why)) => {
                 let why = self.refusal(&job.profile, &why);
                 // A prepared answer nobody waits for leaves no refusal behind.
-                if !job.prepared {
+                if job.prepared {
+                    moved = false;
+                } else {
                     self.pause(&key, state, &why, helm_core::now_ms(), PAUSE_MS);
                 }
             }
         }
-        lock(&self.looked_at).remove(&key);
+        // A card showing a rough answer asks for the better one each time it looks: one that did
+        // not come is left alone for a while.
+        if job.prepared && !missing_words(&job.words, &self.stored_units(&job.sha)).is_empty() {
+            let now = helm_core::now_ms();
+            self.pause(
+                &better_word_key(&key),
+                EsRenderState::Waiting,
+                NO_ANSWER,
+                now,
+                PAUSE_MS,
+            );
+        }
+        let waited_for = lock(&self.looked_at).remove(&key);
         // The card looks again (it polls while it is open), so the event only names the sentence.
-        self.events.emit(
-            AppEvent::new("spanish")
-                .with("what", "word")
-                .with("sha", job.sha.as_str()),
-        );
+        if moved || waited_for {
+            self.events.emit(
+                AppEvent::new("spanish")
+                    .with("what", "word")
+                    .with("sha", job.sha.as_str()),
+            );
+        }
         // The model's own answer goes behind it, once it can be asked.
         if rough {
             job.prepared = true;

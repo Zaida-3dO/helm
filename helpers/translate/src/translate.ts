@@ -57,6 +57,8 @@ export interface TranslateJob {
   maxWords?: number;
   /** Milliseconds per attempt; the default depends on the task. */
   timeoutMs?: number;
+  /** Milliseconds for all the attempts together: past it the job answers with what it has. */
+  wholeMs?: number;
   /** The model and the local route; the host always sets them. */
   model?: string;
   localBaseUrl?: string;
@@ -505,7 +507,13 @@ export async function translate(job: TranslateJob): Promise<Answer> {
     )
       return { error: "unknown task" };
     const asked = { ...job, timeoutMs: job.timeoutMs ?? TIMEOUTS[task] } as TranslateJob;
-    if (task === "word") return await answerWord(asked, (prompt) => askClaude(asked as unknown as TitleJob, prompt));
+    const ends = job.wholeMs ? Date.now() + job.wholeMs : Infinity;
+    const ask = (sent: TranslateJob, prompt: string, opts?: { think: boolean }): Promise<string> => {
+      const timeoutMs = Math.min(asked.timeoutMs ?? Infinity, ends - Date.now());
+      if (timeoutMs <= 0) return Promise.reject(new Error("timed out"));
+      return askClaude({ ...sent, timeoutMs } as unknown as TitleJob, prompt, opts);
+    };
+    if (task === "word") return await answerWord(asked, (prompt) => ask(asked, prompt));
     const prompt = (strict: boolean): string => {
       if (task === "check") return checkPrompt(job.text, strict);
       if (task === "span") return spanPrompt(job.text, job.to === "en" ? "en" : "es", job.band ?? "A1", strict);
@@ -533,7 +541,7 @@ export async function translate(job: TranslateJob): Promise<Answer> {
         // wrong. The quick parts call does not.
         const think = task === "lesson_section";
         const sent = think ? { ...asked, localThinkingTokens: LESSON_THINKING_TOKENS } : asked;
-        const raw = await askClaude(sent as unknown as TitleJob, prompt(strict), { think });
+        const raw = await ask(sent, prompt(strict), { think });
         const parsed =
           task === "render"
             ? parseRender(raw)

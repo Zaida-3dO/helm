@@ -445,6 +445,10 @@ test('the English behind a selection is the message\'s own, and none when the tw
   ];
   for (const [part, nth, text, whole] of rows) assert.deepEqual(find(part, nth), text === null ? null : { text, whole }, part);
 
+  const split = [
+    'El archivo ya está listo y las pruebas pasan. Hay un problema con el servidor. Puedo arreglarlo mañana.',
+    'The file is ready. The tests pass. There is a problem with the server, but I can fix it tomorrow.',
+  ] as const;
   const off: Array<[string, string, string, string, string | null]> = [
     ['a line more in the English', 'Hola.\n\nAdiós.', 'Hello.\n\nWell.\n\nBye.', 'Hola.', null],
     ['other kinds of line', '- Hola.', '1. Hello.', 'Hola.', null],
@@ -453,6 +457,9 @@ test('the English behind a selection is the message\'s own, and none when the tw
     ['far too long', 'Sí.', 'That is a very long thing to say for one small word, is it not?', 'Sí.', null],
     ['English left as it was', 'OK then.', 'OK then.', 'OK then.', null],
     ['two sentences made one: all of it', 'Ven y come.', 'Come. Eat.', 'Ven y come.', 'Come. Eat.'],
+    ['one split and another joined: a part of it', split[0], split[1], 'Hay un problema con el servidor.', null],
+    ['one split and another joined: all of it', split[0], split[1], split[0], split[1]],
+    ['a question where there was none', '¿Listo? Sí.', 'Ready. Yes.', 'Sí.', null],
     ['two made one: a part of it', 'Ven. Y come. Ya.', 'Come. Eat now.', 'Ven.', null],
   ];
   for (const [name, a, b, part, text] of off) {

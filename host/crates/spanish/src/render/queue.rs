@@ -5,7 +5,7 @@
 //! a card up.
 //! Nothing starts on its own: every job comes from a message on screen, a click or a phone message.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 
 /// The most jobs that wait; past it the least wanted is dropped (see [`Queue::push`]).
@@ -58,7 +58,8 @@ struct Entry<J> {
 struct Inner<J> {
     waiting: Vec<Entry<J>>,
     next_seq: u64,
-    running: HashSet<String>,
+    /// How many jobs with a key are being done: a key may go back in the line before its job ends.
+    running: HashMap<String, usize>,
 }
 
 pub struct Queue<J> {
@@ -88,7 +89,7 @@ impl<J: Job> Queue<J> {
             inner: Mutex::new(Inner {
                 waiting: Vec::new(),
                 next_seq: 0,
-                running: HashSet::new(),
+                running: HashMap::new(),
             }),
             cv: Condvar::new(),
         }
@@ -156,7 +157,7 @@ impl<J: Job> Queue<J> {
                 .map(|(i, _)| i);
             if let Some(i) = best {
                 let e = g.waiting.remove(i);
-                g.running.insert(e.key.clone());
+                *g.running.entry(e.key.clone()).or_default() += 1;
                 return (e.key, e.job);
             }
             g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
@@ -165,17 +166,23 @@ impl<J: Job> Queue<J> {
 
     /// Whether work with this key is being done now.
     pub fn is_running(&self, key: &str) -> bool {
-        self.lock().running.contains(key)
+        self.lock().running.contains_key(key)
     }
 
     pub fn done(&self, key: &str) {
-        self.lock().running.remove(key);
+        let mut g = self.lock();
+        if let Some(n) = g.running.get_mut(key) {
+            *n -= 1;
+            if *n == 0 {
+                g.running.remove(key);
+            }
+        }
     }
 
     /// Whether work with this key waits or runs.
     pub fn has(&self, key: &str) -> bool {
         let g = self.lock();
-        g.running.contains(key) || g.waiting.iter().any(|e| e.key == key)
+        g.running.contains_key(key) || g.waiting.iter().any(|e| e.key == key)
     }
 
     /// Whether a message or a card waits, which the model is for first.
@@ -235,7 +242,12 @@ mod tests {
         // While it runs, the key is taken; a new ask for it queues again.
         assert!(q.has("k"));
         assert!(matches!(put(&q, Class::Own, "k", "c"), Pushed::Queued));
+        // Taken by another worker before the first is done, it runs until both are.
+        assert_eq!(q.next(|_| true).0, "k");
         q.done("k");
+        assert!(q.is_running("k"));
+        q.done("k");
+        assert!(q.idle());
 
         // The card's worker takes a card job past a more recent message and a lesson, and nothing
         // else.

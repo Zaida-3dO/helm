@@ -278,11 +278,31 @@ function linesOf(md: string): Line[] {
   return out.filter((l) => /\p{L}/u.test(l.text));
 }
 
-/** Whether an English text can be what a Spanish one was made from: the same numbers, about as long. */
-function plausible(spanish: string, english: string): boolean {
-  const numbers = (t: string) => (t.match(/\d+/g) ?? []).sort().join(' ');
-  const [a, b] = [lettersOf(spanish), lettersOf(english)];
-  return a !== b && b !== '' && numbers(spanish) === numbers(english) && a.length <= b.length * 2.5 + 15 && b.length <= a.length * 2.5 + 15;
+const lengthOf = (text: string): number => lettersOf(text).replace(/ /g, '').length;
+const numbersIn = (text: string): string => (text.match(/\d+/g) ?? []).sort().join(' ');
+/** How a sentence ends: a full stop, a question or a cry. */
+const endOf = (text: string): string => /([.?!])[^\p{L}\p{N}.?!]*$/u.exec(text)?.[1] ?? '';
+
+/** Whether two texts are about as long as each other, as a translation is. */
+function asLong(spanish: string, english: string): boolean {
+  const [a, b] = [lengthOf(spanish), lengthOf(english)];
+  return b > 0 && a <= b * 2.5 + 15 && b <= a * 2.5 + 15;
+}
+
+/** Whether the sentences of a line pair one to one: each has the numbers, the end and about the
+ * length of the other, and ends about as far into its line. As many sentences is not enough: one may
+ * have been split and another joined. */
+function inStep(spanish: readonly string[], english: readonly string[]): boolean {
+  if (spanish.length !== english.length) return false;
+  const total = (all: readonly string[]) => all.reduce((n, s) => n + lengthOf(s), 0);
+  const [a, b] = [total(spanish), total(english)];
+  let [x, y] = [0, 0];
+  return spanish.every((s, i) => {
+    const e = english[i] ?? '';
+    x += lengthOf(s);
+    y += lengthOf(e);
+    return numbersIn(s) === numbersIn(e) && endOf(s) === endOf(e) && asLong(s, e) && Math.abs((x * b) / a - y) <= Math.max(6, b * 0.12);
+  });
 }
 
 /** The English behind a part of a message shown in Spanish, from the message's own English: the
@@ -292,7 +312,7 @@ function plausible(spanish: string, english: string): boolean {
  * and `[from, to)` the part, so a sentence said twice is told apart. */
 export function originalFor(spanish: string, english: string, drawn: string, from: number, to: number): { text: string; whole: boolean } | null {
   const [es, en] = [linesOf(spanish), linesOf(english)];
-  if (es.length !== en.length || es.some((l, i) => l.kind !== en[i]?.kind || l.code !== en[i]?.code)) return null;
+  if (es.length !== en.length || es.some((l, i) => l.kind !== en[i]?.kind || l.code !== en[i]?.code || !asLong(l.text, en[i]?.text ?? ''))) return null;
   const said = es.flatMap((l, line) => splitSentences(l.text).map((s, at) => ({ line, at, letters: lettersOf(s.text), text: s.text }))).filter((s) => s.letters);
   const shown = sentencesOf(drawn).map((s) => ({ ...s, letters: lettersOf(s.text) }));
   const picked = shown.map((s, i) => ({ ...s, i })).filter((s) => s.letters && s.start < to && s.end > from);
@@ -307,15 +327,13 @@ export function originalFor(spanish: string, english: string, drawn: string, fro
     const mine = said.filter((s) => s.line === line);
     const theirs = splitSentences(en[line]?.text ?? '').filter((s) => lettersOf(s.text));
     const wanted = found.filter((f) => f?.line === line);
-    if (mine.length === theirs.length) {
-      const pairs = wanted.map((f) => ({ es: f?.text ?? '', en: theirs[mine.findIndex((m) => m === f)]?.text ?? '' }));
-      if (!pairs.every((p) => plausible(p.es, p.en))) return null;
-      out.push(pairs.map((p) => p.en).join(' '));
-    } else {
-      const all = en[line]?.text ?? '';
-      if (wanted.length !== mine.length || !plausible(es[line]?.text ?? '', all)) return null;
-      out.push(all);
-    }
+    let pairs = [{ es: es[line]?.text ?? '', en: en[line]?.text ?? '' }];
+    if (inStep(mine.map((m) => m.text), theirs.map((t) => t.text))) {
+      pairs = wanted.map((f) => ({ es: f?.text ?? '', en: theirs[mine.findIndex((m) => m === f)]?.text ?? '' }));
+    } else if (wanted.length !== mine.length || numbersIn(pairs[0]?.es ?? '') !== numbersIn(pairs[0]?.en ?? '')) return null;
+    // English that was left as it was says nothing new.
+    if (pairs.some((p) => lettersOf(p.es) === lettersOf(p.en))) return null;
+    out.push(pairs.map((p) => p.en).join(' '));
   }
   return { text: out.join('\n'), whole: lettersOf(drawn.slice(from, to)) === picked.map((p) => p.letters).join(' ') };
 }

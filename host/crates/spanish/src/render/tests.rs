@@ -1356,16 +1356,19 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     );
     assert_eq!(w.history(), history);
 
-    // Switched off while messages wait in the line: only the one already being made is.
+    // Switched off while messages wait in the line: only those already being made are, one
+    // message and one piece of his own Spanish at most.
     let [.., his_english, his_spanish] = w.ids;
+    let more = w.msg("assistant", "Good morning to you", w.t0 + 20);
     let calls = w.script.calls().len();
     *w.script.free.lock().unwrap() = Some(0);
     assert_eq!(w.render(his_english, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(more, opts).state, EsRenderState::Pending);
     assert_eq!(w.render(his_spanish, opts).state, EsRenderState::Pending);
     set_chat(EsChatMode::Off);
     *w.script.free.lock().unwrap() = Some(1);
     assert!(w.wait());
-    assert!(w.script.calls().len() <= calls + 1);
+    assert!(w.script.calls().len() <= calls + 2);
 }
 
 // ---- The offline translator ----
@@ -1409,9 +1412,12 @@ fn the_offline_translator_stands_in_until_the_model_can_be_asked() {
         set(&w.script, false);
         let good = w.until(w.ids[0], opts, name, |r| ready(r) && !r.rough);
         assert!(good.spanish.is_some_and(|s| s.starts_with("Hoy gracias")));
-        // (One that failed is asked about again only after a while.)
-        if name != "it does not answer" {
+        // (Without a model he is told so, and it is asked about again only after a while.)
+        if name == "every slot is taken" {
             assert!(!w.until(w.ids[4], opts, name, ready).rough);
+        } else {
+            let own = w.render(w.ids[4], opts);
+            assert!(own.state != EsRenderState::Pending && own.reason.is_some());
         }
     }
 
@@ -1436,6 +1442,35 @@ fn the_offline_translator_stands_in_until_the_model_can_be_asked() {
     w.until(id, opts, "what was asked for stays", is(EsMode::Full, true));
     slots(1);
     w.until(id, opts, "all of it, well", is(EsMode::Full, false));
+}
+
+#[test]
+fn a_message_made_again_holds_up_no_other() {
+    let w = offline_world();
+    let opts = RenderOpts::default();
+    let again = RenderOpts {
+        again: true,
+        ..opts
+    };
+    let slots = |n| *w.script.free.lock().unwrap() = Some(n);
+    let is = |rough| {
+        move |r: &super::types::EsRendering| r.state == EsRenderState::Ready && r.rough == rough
+    };
+    slots(1);
+    w.until(w.ids[2], opts, "made", is(false));
+    slots(0);
+    let asked = w.script.asked("Hello there");
+    w.until(w.ids[3], opts, "a rough one", is(true));
+    // One with the model's own and one with a rough one: both wait for the model, behind.
+    w.render(w.ids[2], again);
+    w.render(w.ids[3], again);
+    let id = w.msg("assistant", "Good morning", w.t0 + 12);
+    w.until(id, opts, "one that came after", is(true));
+    assert!(w.render(w.ids[2], opts).spanish.is_some());
+    slots(1);
+    w.until(id, opts, "the better one", is(false));
+    w.until(w.ids[3], opts, "the better one, again", is(false));
+    assert!(w.script.asked("Hello there") > asked);
 }
 
 #[test]
@@ -1540,6 +1575,31 @@ fn a_card_and_the_phone_get_the_rough_answer_first_and_the_better_one_after() {
     slots(1);
     wait_for("the better word", &|| !word().units[0].rough);
     assert_eq!(word().units[0].meaning, "meaning of habló");
+
+    // One the model cannot do better is left as it is for a while, and says nothing of it: an open
+    // card would ask again each time.
+    slots(0);
+    let other = || {
+        let words = ["llegó".to_owned()];
+        w.r.word_meaning(&w.pid, "El tren llegó.", &words, None, None)
+            .unwrap()
+    };
+    other();
+    wait_for("another rough word", &|| {
+        other().state == EsRenderState::Ready
+    });
+    w.script.fails.store(true, Ordering::SeqCst);
+    let (calls, told) = (w.script.calls().len(), w.events_of("word").len());
+    slots(1);
+    wait_for("a failed try", &|| w.script.calls().len() > calls);
+    assert!(w.wait());
+    for _ in 0..3 {
+        assert!(other().units[0].rough);
+        assert!(w.wait());
+    }
+    assert_eq!(w.script.calls().len(), calls + 1);
+    assert_eq!(w.events_of("word").len(), told);
+    w.script.fails.store(false, Ordering::SeqCst);
 
     // The phone is sent both, and the better one once.
     let phone = Arc::new(FakePhone::default());
