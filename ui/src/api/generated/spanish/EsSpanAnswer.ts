@@ -6,6 +6,10 @@ import type { EsRenderState } from "./EsRenderState";
  */
 export type EsSpanAnswer = { id: number, state: EsRenderState, text: string | null, reason: string | null, 
 /**
- * From the offline translator.
+ * The quick one, from the offline translator.
  */
-rough: boolean, };
+rough: boolean, 
+/**
+ * The chat's own model is being asked for a better one.
+ */
+improving: boolean, };

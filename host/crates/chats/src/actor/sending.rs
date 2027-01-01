@@ -253,6 +253,9 @@ impl Actor {
             if let Some(w) = &sub.wait_chat {
                 details["waitChat"] = json!(w);
             }
+            if let Some(e) = &sub.english {
+                details["english"] = json!(e);
+            }
             let images = crate::message_images::for_submission(&self.sh.db, sid);
             if !images.is_empty() {
                 details["images"] = json!(images);
@@ -329,7 +332,7 @@ impl Actor {
         if let Some(row) = &row {
             self.emit_rows(std::slice::from_ref(&row.source_key));
         }
-        let mut cmd = json!({"type": "prompt", "submissionId": sid, "text": sub.text});
+        let mut cmd = json!({"type": "prompt", "submissionId": sid, "text": sub.for_agent()});
         if again {
             cmd["again"] = json!(true);
         }
@@ -359,7 +362,7 @@ impl Actor {
                     cmd["text"] = json!(if sub.text.trim().is_empty() {
                         note
                     } else {
-                        format!("{}\n\n{note}", sub.text)
+                        format!("{}\n\n{note}", sub.for_agent())
                     });
                 }
             } else {

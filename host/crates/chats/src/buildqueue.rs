@@ -326,6 +326,7 @@ impl Starter for ChatStarter {
                 context: None,
                 page_title: None,
                 page_overview: None,
+                english: None,
                 kind: Some(MessageKind::InitialPrompt),
             },
             None,

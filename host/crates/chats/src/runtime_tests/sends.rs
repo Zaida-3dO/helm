@@ -633,3 +633,58 @@ async fn a_retry_answers_like_a_new_send_when_the_chat_cannot_take_it() {
         "archiving marks the unsent row uncertain — never carried, never resent"
     );
 }
+
+/// A message typed in another language goes to the agent in English, wherever its words are handed
+/// over; the chat keeps what was typed, and the row says what the agent got.
+#[tokio::test(start_paused = true)]
+async fn what_was_typed_in_another_language_reaches_the_agent_in_english() {
+    let mut h = harness();
+    let chat = h.create().await;
+    let mut w = first_turn(&mut h, &chat).await;
+    let english = json!({"text": "Yes, run it", "rough": true});
+    h.call(
+        "chat_send",
+        json!({"chatId": chat, "submissionId": uuid::Uuid::new_v4().to_string(), "text": "Si, ejecutalo",
+               "action": "default", "draftRevision": 0, "english": english}),
+    )
+    .await
+    .unwrap();
+    let p = w.expect("prompt").await;
+    assert_eq!(p["text"], "Yes, run it");
+    ack(&w, &p).await;
+    echo(&w, p["submissionId"].as_str().unwrap()).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    h.until("idle", |h| h.status(&chat) == "idle").await;
+    let row = user_row(&h, &chat, "Si, ejecutalo");
+    let kept = h.col(&format!(
+        "SELECT json_extract(details, '$.english') FROM messages WHERE id = {row}"
+    ));
+    assert_eq!(serde_json::from_str::<Value>(&kept[0]).unwrap(), english);
+    // A fork's first prompt carries it in English.
+    let log = crate::session_log::read(&crate::session_log::log_path(
+        &h.profile.path("sessions"),
+        &chat,
+    ))
+    .unwrap();
+    let carried = crate::fork::carry_text(&log.entries).unwrap();
+    assert!(carried.contains("User: Yes, run it") && !carried.contains("ejecutalo"));
+    // An edit is a message of its own, with its own English.
+    let o = crate::edit::open(&h.db, &chat, row).unwrap();
+    assert_eq!(o.text, "Si, ejecutalo");
+    h.call(
+        "message_resend",
+        json!({"chatId": chat, "messageId": row, "revision": o.revision,
+               "submissionId": uuid::Uuid::new_v4().to_string(), "text": "No, espera",
+               "english": {"text": "No, wait"}}),
+    )
+    .await
+    .unwrap();
+    w.expect("shutdown").await;
+    w.exit().await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    assert_eq!(p["text"], "No, wait");
+}

@@ -1,8 +1,10 @@
 //! The Spanish layer: chat text shown as simple Spanish, pitched just above what the reader
-//! already knows, so an evening of reading chats is also practice. The agents never change and
-//! never see any of it: the messages, the session log, search and memories stay as they are, and
-//! the Spanish lives only in side tables beside them. Translating is done by a local model; there
-//! is no fallback to any other.
+//! already knows, so an evening of reading chats is also practice. The agents never
+//! see any of it: the messages, the session log, search and memories stay as they are, and the
+//! Spanish lives only in side tables beside them. What the reader types in Spanish stays as typed
+//! in the chat and reaches the agent in English. Messages are translated by a local model, with a
+//! small offline engine to stand in; what is looked up in a chat, or typed into it, goes to that
+//! chat's own model.
 //!
 //! | Module | What |
 //! |---|---|

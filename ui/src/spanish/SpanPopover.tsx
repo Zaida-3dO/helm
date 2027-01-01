@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { EsSpanAnswer } from '../api/generated/spanish/index.ts';
+import { QuickMark } from './marks.tsx';
 import { WheelMark } from '../ui/status/WheelMark.tsx';
 import type { SpanishStore } from './store.ts';
 import './spanish.css';
@@ -76,7 +77,7 @@ function Card({ store, shown, onClose }: { store: SpanishStore; shown: SpanShown
           {answer.text}
         </div>
       )}
-      {done && answer.rough && <div className="es-card-form">Quick offline translation</div>}
+      {done && answer.rough && <QuickMark improving={answer.improving} />}
       {!pending && !done && (
         <div className="es-span-reason muted" data-testid="es-span-reason">
           {error ?? answer?.reason ?? 'This could not be translated.'}

@@ -421,6 +421,7 @@ async fn a_crash_between_stage_and_apply_is_repaired_at_startup() {
             revision: o.revision,
             submission_id: sid.clone(),
             text: "first, edited".into(),
+            english: None,
         },
     )
     .unwrap();
@@ -478,6 +479,7 @@ async fn a_crash_between_stage_and_apply_is_repaired_at_startup() {
             revision: o.revision,
             submission_id: sid.clone(),
             text: "first, edited".into(),
+            english: None,
         },
     )
     .unwrap();
@@ -503,6 +505,7 @@ async fn a_crash_between_stage_and_apply_is_repaired_at_startup() {
             revision: o.revision,
             submission_id: again.clone(),
             text: "first, edited again".into(),
+            english: None,
         },
     )
     .unwrap();
@@ -534,6 +537,7 @@ async fn an_image_only_message_edits_with_empty_text() {
             revision: o.revision,
             submission_id: sid.clone(),
             text: String::new(),
+            english: None,
         },
     )
     .unwrap();
@@ -561,6 +565,7 @@ async fn an_image_only_message_edits_with_empty_text() {
             revision: o.revision,
             submission_id: uuid::Uuid::new_v4().to_string(),
             text: "  ".into(),
+            english: None,
         },
     )
     .unwrap_err();

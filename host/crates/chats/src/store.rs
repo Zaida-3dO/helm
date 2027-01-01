@@ -1328,11 +1328,15 @@ fn parse_mode(s: &str) -> SubmissionMode {
     }
 }
 
+/// A message row's words for an agent: the English of one typed in another language, else its text.
+pub(crate) const AGENT_TEXT: &str =
+    "COALESCE(CASE WHEN json_valid(details) THEN json_extract(details, '$.english.text') END, text)";
+
 /// A submission with no origin row reads as `unknown`, which parses to `app`: never the user's own
 /// typing, so it cannot pass for consent.
 const SUBMISSION_SELECT: &str = "SELECT s.id, s.chat_id, s.text, s.mode, s.state, \
      COALESCE(m.origin, 'unknown'), s.created_at, m.priority, m.page_title, m.page_overview, \
-     m.kind, m.wait_chat \
+     m.kind, m.wait_chat, m.english, COALESCE(m.english_rough, 0) \
      FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id";
 
 /// The stored kind text: anything unknown reads as no kind, so a value from a newer version
@@ -1363,6 +1367,13 @@ fn submission_from_row(r: &Row<'_>) -> rusqlite::Result<Submission> {
         page_overview: r.get(9)?,
         kind: parse_kind(r.get(10)?),
         wait_chat: parse_wait_chat(r.get(11)?),
+        english: match r.get(12)? {
+            Some(text) => Some(TypedEnglish {
+                text,
+                rough: r.get(13)?,
+            }),
+            None => None,
+        },
     })
 }
 

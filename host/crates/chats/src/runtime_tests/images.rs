@@ -842,6 +842,7 @@ async fn a_failed_edit_leaves_no_stray_image_file() {
             revision: o.revision,
             submission_id: sid.clone(),
             text: "first, edited".into(),
+            english: None,
         },
     )
     .unwrap_err();

@@ -1700,6 +1700,7 @@ fn picture_variations(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_
         context: None,
         page_title: None,
         page_overview: None,
+        english: None,
         kind: None,
     };
     let sent = crate::ops::runtime(ctx).and_then(|rt| {

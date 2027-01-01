@@ -7,6 +7,7 @@ export type { EsActiveReason } from './EsActiveReason.ts';
 export type { EsBucket } from './EsBucket.ts';
 export type { EsChatMode } from './EsChatMode.ts';
 export type { EsCheck } from './EsCheck.ts';
+export type { EsEnglish } from './EsEnglish.ts';
 export type { EsFix } from './EsFix.ts';
 export type { EsImportCandidate } from './EsImportCandidate.ts';
 export type { EsImportResult } from './EsImportResult.ts';

@@ -887,7 +887,7 @@ fn on_another_pc(rt: &ChatRuntime, chat: &ChatRecord) -> Option<String> {
 fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
     let rows = rt.db().snapshot(|tx| {
         let mut st = tx.prepare(
-            "SELECT s.text, COALESCE(m.origin, 'typed'), m.kind,
+            "SELECT COALESCE(m.english, s.text), COALESCE(m.origin, 'typed'), m.kind,
                     EXISTS(SELECT 1 FROM chat_attachments a WHERE a.submission_id = s.id)
                     OR EXISTS(SELECT 1 FROM chat_attachment_refs r WHERE r.submission_id = s.id)
              FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
@@ -1806,6 +1806,7 @@ async fn carry_on(
             context: None,
             page_title: None,
             page_overview: None,
+            english: None,
             // The successor's brief is Helm's own continuation word: the kind marks it as roll-over's
             // own, so the transcript folds it under one collapsed line.
             kind: Some(MessageKind::RollOver),

@@ -212,6 +212,24 @@ pub(crate) fn emit_pending(rt: &ChatRuntime, chat_id: &str) {
     }
 }
 
+/// Keep the English of a message typed in another language beside it.
+pub(crate) fn keep_english(
+    tx: &rusqlite::Transaction<'_>,
+    submission_id: &str,
+    english: Option<&TypedEnglish>,
+) -> rusqlite::Result<()> {
+    let Some(e) = english
+        .filter(|e| !e.text.trim().is_empty() && e.text.len() <= store::MAX_SUBMISSION_BYTES)
+    else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE submission_meta SET english = ?2, english_rough = ?3 WHERE submission_id = ?1",
+        params![submission_id, e.text, e.rough],
+    )?;
+    Ok(())
+}
+
 /// `chat_send`. `context` is the registered panel-context builder,
 /// called only for a composer send that carries a `context` payload.
 pub fn chat_send(
@@ -341,6 +359,9 @@ pub fn chat_send(
             if matches!(origin, SendOrigin::Composer | SendOrigin::Page) {
                 crate::sender::record_here(tx, &sid, &a.chat_id, now)?;
             }
+            if origin == SendOrigin::Composer {
+                keep_english(tx, &sid, a.english.as_ref())?;
+            }
             if origin == SendOrigin::Page {
                 // A page's send keeps the words it wants on its card beside the origin, so the
                 // transcript can name the page again after a reload. Long ones are cut short
@@ -401,7 +422,11 @@ pub fn chat_send(
             }
             // The fallback title: the first non-blank line, at most 72
             // characters, replacing only "New chat" and never a manual title.
-            crate::titles::write_fallback(tx, &a.chat_id, &a.text)?;
+            crate::titles::write_fallback(
+                tx,
+                &a.chat_id,
+                TypedEnglish::or(&a.english, &a.text),
+            )?;
             // Clear the draft unless the composer has saved a newer one meanwhile. A send from a
             // button, a notification or a quick reply never touches the draft.
             if origin == SendOrigin::Composer {
@@ -470,9 +495,9 @@ pub fn chat_send(
                 // the chat's.
                 let body = match parked {
                     crate::titles::Parked::None => {
-                        crate::titles::job(crate::titles::unframed(&s.text), None, forked)
+                        crate::titles::job(crate::titles::unframed(s.for_agent()), None, forked)
                     }
-                    _ => crate::titles::retry_job(rt, &a.chat_id, &s.text, forked),
+                    _ => crate::titles::retry_job(rt, &a.chat_id, s.for_agent(), forked),
                 };
                 crate::titles::start(rt, &a.chat_id, body);
             }

@@ -6,6 +6,7 @@ import type { Api } from '../api/client.ts';
 import type {
   EsActive,
   EsChatMode,
+  EsEnglish,
   EsImportCandidate,
   EsImportResult,
   EsLessonAnswer,
@@ -87,6 +88,8 @@ export function esOps(api: Api) {
     /** Translate a selection on its own: `en` from a Spanish text, `es` from an English one. */
     span: (text: string, to: 'en' | 'es', chatId?: string) => api<EsSpanAnswer>('es_span', { text, to, ...(chatId ? { chatId } : {}) }),
     spanGet: (id: number) => api<EsSpanAnswer>('es_span_get', { id }),
+    /** What the reader typed, in English for the agent; answers once the chat's own model has. */
+    english: (chatId: string, text: string) => api<EsEnglish>('es_english', { chatId, text }),
     /** Where the offline translator's download stands; `fetch` starts it now. */
     offline: (fetch = false) => api<EsOffline>('es_offline', fetch ? { fetch } : {}),
     /** The bundled word table's entries for these forms: the dictionary form, what the form is in
@@ -94,7 +97,8 @@ export function esOps(api: Api) {
     wordInfo: (words: string[]) =>
       api<{ rows: EsWordInfoRow[] }>('es_word_info', { words }).then((r) => r.rows),
     /** What the asked-about words mean in one sentence: the stored entries when every word is
-     * there, else `pending`; `again` asks past a refusal. */
+     * there, else `pending`; `improving` while the chat's own model is asked for better ones;
+     * `again` asks past a refusal. */
     word: (req: { sentence: string; words: string[]; english?: string | null; again?: boolean; chatId?: string }) =>
       api<EsWordMeaning>('es_word', { ...req }),
     /** Whether this computer has the voice service, and the voice the card would use. */

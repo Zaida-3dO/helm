@@ -4,10 +4,11 @@
 //! |---|---|---|
 //! | `es_render` | `{chatId, ids, force?, again?, mode?}` | `{renderings: EsRendering[]}`; answers at once from the cache, else `pending` and a job is queued; `force` shows the Spanish although the view is off, `again` translates again whatever is cached, `mode: "full"` asks for the whole reply rather than a summary |
 //! | `es_events` | `{chatId, messageId, seen, hovered, spans, source?}` | `{}`; what the reader did with one message: `hovered` are dictionary forms, `spans` the selected texts |
-//! | `es_span` | `{chatId?, text, to}` | `EsSpanAnswer`; `to` is `en` or `es` |
+//! | `es_span` | `{chatId?, text, to}` | `EsSpanAnswer`; `to` is `en` or `es`; the quick answer first, then that of the chat's own model |
 //! | `es_span_get` | `{id}` | `EsSpanAnswer` |
 //! | `es_offline` | `{fetch?}` | `EsOffline`: where the offline translator's download stands; `fetch` starts it now |
-//! | `es_word` | `{sentence, words, english?}` | `EsWordMeaning`: the stored entries when every word is there, else `pending`; `again` asks past a refusal |
+//! | `es_word` | `{sentence, words, english?, chatId?}` | `EsWordMeaning`: the stored entries when every word is there, else `pending`; `improving` while the chat's own model is asked for better ones; `again` asks past a refusal |
+//! | `es_english` | `{chatId, text}` | `EsEnglish`: what the reader typed, in English for the agent; waits for the chat's own model, so the sender calls it before `chat_send` |
 //! | `es_lesson` | `{selection, sentence?, english?, again?}` | `EsLessonAnswer`: the stored lesson when it is ready, else `pending` and a job is queued; `again` is "Make it again" |
 //! | `es_lesson_vote` | `{lessonId, section, up, reasons?, note?}` | `{}`; the reader's up or down on one section, stored with the selection, the sentence, the section, the model and the guide version |
 //!
@@ -79,7 +80,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         let a: SpanArgs = parse(args)?;
         let (r, who) = reader(ctx)?;
         let answer = r
-            .span(&who, &a.text, &a.to, None)
+            .span(&who, &a.text, &a.to, a.chat_id.as_deref(), None)
             .map_err(ApiError::bad_args)?;
         to_value(&answer)
     })
@@ -88,6 +89,11 @@ pub fn register_ops(reg: &mut OpRegistry) {
         let (r, who) = reader(ctx)?;
         let answer = r.span_get(&who, a.id).map_err(ApiError::bad_args)?;
         to_value(&answer)
+    })
+    .blocking("es_english", OpClass::Blocking, |ctx, args| {
+        let a: EnglishArgs = parse(args)?;
+        let (r, who) = reader(ctx)?;
+        to_value(&r.to_english(&who, &a.chat_id, &a.text))
     })
     .blocking("es_offline", OpClass::Blocking, |ctx, args| {
         let a: OfflineArgs = parse(args)?;
@@ -247,10 +253,16 @@ struct WordArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpanArgs {
     #[serde(default)]
-    #[allow(dead_code)]
     chat_id: Option<String>,
     text: String,
     to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnglishArgs {
+    chat_id: String,
+    text: String,
 }
 
 #[derive(Deserialize)]

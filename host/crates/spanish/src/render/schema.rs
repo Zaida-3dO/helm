@@ -154,8 +154,12 @@ pub fn init(tx: &Transaction<'_>) -> R<()> {
             )?;
         }
     }
+    // Asked again: selections stored with the model's thinking in the place of its answer, and words
+    // stored before an entry said what the word means by itself.
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS es_word_by_chat ON es_word(chat_id);
+        "DELETE FROM es_span WHERE result LIKE '(Thinking)%';
+         DELETE FROM es_word WHERE result NOT LIKE '%\"own\":%';
+         CREATE INDEX IF NOT EXISTS es_word_by_chat ON es_word(chat_id);
          CREATE INDEX IF NOT EXISTS es_lesson_by_chat ON es_lesson(chat_id);",
     )
 }
@@ -486,7 +490,7 @@ pub fn span_start(
 }
 
 /// Close a selection's row: `ready` with its translation, or `failed` / `waiting` with a reason.
-/// What became of a selection. A rough answer never replaces the local model's own.
+/// A rough answer never replaces the model's own, and a reason never an answer.
 pub fn span_finish(
     tx: &Transaction<'_>,
     id: i64,
@@ -497,7 +501,7 @@ pub fn span_finish(
 ) -> R<()> {
     tx.execute(
         "UPDATE es_span SET state = ?2, result = ?3, reason = ?4, rough = ?5
-         WHERE id = ?1 AND (?5 = 0 OR rough = 1 OR state != 'ready')",
+         WHERE id = ?1 AND (state != 'ready' OR (?2 = 'ready' AND (?5 = 0 OR rough = 1)))",
         params![id, state, result, reason, rough],
     )?;
     Ok(())

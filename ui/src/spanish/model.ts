@@ -176,13 +176,14 @@ export function splitSentences(text: string): SentenceSpan[] {
   return out;
 }
 
-/** Extend a selection to whole words: a word even partly covered counts. */
+/** Extend a selection to whole words: a word counts once one of its letters is selected, and not
+ * when the selection only reaches the space beside it (a double click takes that along). */
 export function snapOffsets(text: string, start: number, end: number): [number, number] {
   const is = (i: number) => i >= 0 && i < text.length && /[\p{L}\p{M}ñ]/u.test(text[i] ?? '');
   let s = start;
-  while (s > 0 && is(s - 1)) s -= 1;
+  while (s > 0 && is(s) && is(s - 1)) s -= 1;
   let e = end;
-  while (e < text.length && is(e)) e += 1;
+  while (e < text.length && is(e - 1) && is(e)) e += 1;
   return [s, e];
 }
 
@@ -449,6 +450,15 @@ export function readingFor<R extends Reading>(readings: readonly R[], meaning: s
   if (best || meaning) return best;
   const withSenses = readings.filter((r) => r.senses.length > 0);
   return new Set(withSenses.map((r) => r.lemma)).size === 1 ? withSenses[0] : undefined;
+}
+
+/** What the word itself means when it only opens a phrase: what the model says, else the dictionary's
+ * first meaning when the word can be read one way. Null when the unit is no more than the word, or
+ * nothing is known of it alone. */
+export function ownMeaning(unit: { key: string; unit: string; own: string | null } | undefined, readings: readonly Reading[]): string | null {
+  if (!unit || unitParts(unit.unit).length <= unitParts(unit.key).length) return null;
+  const first = readingFor(readings, null)?.senses[0];
+  return unit.own || (first ? senseText(first, '') : '') || null;
 }
 
 export interface Others {

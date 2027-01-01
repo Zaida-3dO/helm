@@ -283,6 +283,8 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
   // While this file exists, the stand-in for the local model is busy and the offline one answers.
   const busy = path.join(spanishProfile, "model-busy");
   let es: App | undefined;
+  /** The chat set to "always", which the steps after it go on in. */
+  let chosen = "";
   const esPage = () => es!.page;
   before(async () => {
     const rules = JSON.parse(fs.readFileSync(path.join(REPO, "checks", "e2e", "fixtures", "w3-spanish.json"), "utf8")) as object;
@@ -374,7 +376,7 @@ ${es?.log().slice(-3000)}`);
       const current = (await api(esPage(), "es_settings_get", {})) as Record<string, unknown>;
       const window = { from: at(Date.now() - 60 * 60_000), to: at(Date.now() + 60 * 60_000) };
       await api(esPage(), "es_settings_save", { settings: { ...current, enabled: true, window, offUntil: null } });
-      await newChat(esPage(), scratchDir("helm-e2e-chat-"));
+      chosen = await newChat(esPage(), scratchDir("helm-e2e-chat-"));
       const chip = (on: boolean) => esPage().locator(tid("es-chip", `[data-on="${on}"]`)).waitFor({ timeout: 10_000 });
       await chip(true);
       // The choice is on the settings page, and takes the hours with it.
@@ -397,6 +399,64 @@ ${es?.log().slice(-3000)}`);
       await esPage().locator(tid("es-body")).first().waitFor({ timeout: 30_000 });
     } catch (e) {
       await shot(esPage(), OUT, "w3-spanish-chosen-failed");
+      throw e;
+    }
+  });
+
+  test("S2b: what is typed in Spanish stays Spanish in the bubble and reaches the agent in English", async () => {
+    try {
+      const typed = "¿Cómo funciona el coche de mi hermano?";
+      await send(esPage(), typed);
+      const bubble = esPage().locator(tid("transcript-row", '[data-role="user"]')).last();
+      await bubble.filter({ hasText: "funciona el coche" }).waitFor({ timeout: 10_000 });
+      // The stand-in agent says back what it was given.
+      type Page = { messages: { role: string; text: string }[] };
+      let page: Page = { messages: [] };
+      for (let i = 0; i < 50 && !/car work/.test(page.messages.at(-1)?.text ?? ""); i++) {
+        await esPage().waitForTimeout(200);
+        page = (await api(esPage(), "transcript_page", { chatId: chosen })) as Page;
+      }
+      await waitStatus(esPage(), "idle");
+      assert.equal(page.messages.filter((m) => m.role === "user").at(-1)?.text, typed);
+      assert.match(page.messages.filter((m) => m.role === "assistant").at(-1)?.text ?? "", /Does the car work\?/);
+      assert.ok(page.messages.every((m) => m.role === "user" || !/coche/.test(m.text)), "the agent never saw the Spanish");
+      // The English is one click away.
+      assert.equal(await bubble.locator(tid("es-sent-text")).count(), 0);
+      await bubble.locator(tid("es-sent")).click();
+      await bubble.locator(tid("es-sent-text")).filter({ hasText: "Does the car work?" }).waitFor({ timeout: 5_000 });
+      await shot(esPage(), OUT, "S2b");
+    } catch (e) {
+      await shot(esPage(), OUT, "S2b-FAILED");
+      throw e;
+    }
+  });
+
+  test("S2c: leaving the chat while its message is put into English neither sends it twice nor loses what is typed next", async () => {
+    try {
+      const typed = "¿Dónde está la casa de mi abuela?";
+      const box = esPage().locator(tid("composer"));
+      await send(esPage(), typed);
+      await esPage().locator(tid("send", '[aria-busy="true"]')).waitFor({ timeout: 3_000 });
+      const other = ((await api(esPage(), "chat_list", {})) as { id: string }[]).find((c) => c.id !== chosen)!.id;
+      await openChat(esPage(), other);
+      await openChat(esPage(), chosen);
+      // Back before the English is there: the message is still on its way, and the keys do not send it again.
+      await esPage().locator(tid("send", '[aria-busy="true"]')).waitFor({ timeout: 3_000 });
+      await box.click();
+      await esPage().keyboard.press("Control+End");
+      await esPage().keyboard.press("Control+Enter");
+      await esPage().keyboard.insertText(" and one more thing");
+      await esPage().locator(tid("transcript-row", '[data-role="user"]')).filter({ hasText: "casa de mi abuela" }).waitFor({ timeout: 20_000 });
+      await waitStatus(esPage(), "idle");
+      await esPage().waitForTimeout(1_000);
+      assert.equal((await box.innerText()).trim(), "and one more thing");
+      const page = (await api(esPage(), "transcript_page", { chatId: chosen })) as { messages: { role: string; text: string }[] };
+      assert.equal(page.messages.filter((m) => m.role === "user" && m.text.includes("abuela")).length, 1);
+      await box.click();
+      await esPage().keyboard.press("Control+A");
+      await esPage().keyboard.press("Delete");
+    } catch (e) {
+      await shot(esPage(), OUT, "S2c-FAILED");
       throw e;
     }
   });

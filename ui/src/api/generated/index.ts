@@ -136,6 +136,7 @@ export type { ToolStopResult } from './ToolStopResult.ts';
 export type { TranscriptPage } from './TranscriptPage.ts';
 export type { TranscriptPageArgs } from './TranscriptPageArgs.ts';
 export type { TriageRow } from './TriageRow.ts';
+export type { TypedEnglish } from './TypedEnglish.ts';
 export type { UnreadClearArgs } from './UnreadClearArgs.ts';
 export type { UnreadState } from './UnreadState.ts';
 export type { Usage } from './Usage.ts';

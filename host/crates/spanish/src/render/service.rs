@@ -2,6 +2,11 @@
 //! runs the jobs in the line: message translations one at a time, and beside them what a card
 //! waits for.
 //!
+//! A card (a word, a selection) gets two answers: the offline translator's at once, and then the one
+//! of the chat's own model, which takes its place. Messages are put into Spanish by the local model
+//! alone. What the reader types in Spanish is put into English by the chat's own model before it is
+//! sent ([`Renderer::to_english`]).
+//!
 //! A message is looked up by its text, never by its row, so the desktop and the phone share a
 //! rendering of the same words. Asking never waits on a model: a cached rendering is answered at
 //! once, anything else is queued and answered `pending`, and an event says when it is done.
@@ -13,9 +18,9 @@ use super::plan::{self, Kind, Plan};
 use super::protect::{self, protect};
 use super::queue::{Class, Job, Pushed, Queue};
 use super::schema::{self, Row, SpanRow};
-use super::translator::{Offline, Translator, NO_LOCAL_MODEL};
+use super::translator::{is_claude, Offline, Translator, NO_LOCAL_MODEL};
 use super::types::{
-    EsCheck, EsFix, EsLessonAnswer, EsLessonSection, EsLessonVote, EsMode, EsOffline,
+    EsCheck, EsEnglish, EsFix, EsLessonAnswer, EsLessonSection, EsLessonVote, EsMode, EsOffline,
     EsRenderState, EsRendering, EsSpanAnswer, EsWord, EsWordMeaning, EsWordUnit,
 };
 use crate::learner::types::{
@@ -24,6 +29,7 @@ use crate::learner::types::{
 use crate::learner::Learner;
 use crate::lexicon::{fold, tokenize};
 use crate::settings::{self, Spanish, Zone};
+use helm_chats::local::{PAID_PROVIDER, PICTURE_PROVIDER};
 use helm_core::db::Database;
 use helm_ipc::{AppEvent, EventSink};
 use rusqlite::Connection;
@@ -57,9 +63,18 @@ const LOST: &str = "The Spanish lost part of the code or links, so this stays in
 const BUSY: &str = "The local model is busy.";
 const NO_ANSWER: &str = "The local model could not answer this.";
 const DOWNLOADING: &str = "The offline translator is still downloading.";
-/// How long the model has for what someone is looking at, when the offline translator could do it
-/// instead.
-const CARD_MODEL_MS: u64 = 6_000;
+const CLAUDE_SLOW: &str = "Claude did not answer in time.";
+const CLAUDE_NO_ANSWER: &str = "Claude could not answer this.";
+const OTHERS_FIRST: &str = "Helm is translating other messages first; this will be tried again.";
+/// How long a model has for one try, and for the whole of a job, in milliseconds.
+type Limit = (u64, u64);
+/// For the one answer the phone gets, when the offline translator could give it instead.
+const ONCE: Limit = (6_000, 7_500);
+/// For the better answer on a card. A local model may have to be loaded first.
+const BETTER_CLAUDE: Limit = (25_000, 30_000);
+const BETTER_LOCAL: Limit = (30_000, 45_000);
+/// For what the reader typed: they are waiting for it to be sent.
+const TYPED: Limit = (15_000, 18_000);
 /// How often the local model is waited for anew to replace a rough rendering, and how many of those
 /// waits a job it left unanswered counts for.
 const MAX_TRIES: u8 = 6;
@@ -76,6 +91,8 @@ pub struct Config {
     pub busy_max: Duration,
     /// How long a message waits for a busy model before the offline translator does it.
     pub grace: Duration,
+    /// How long the better answer on a card waits for a busy local model, when there is a quick one.
+    pub card_wait: Duration,
     /// After a job it did not answer, the model is not asked for what the offline translator can
     /// do for this long.
     pub struck_ms: i64,
@@ -92,6 +109,7 @@ impl Default for Config {
             busy_every: Duration::from_secs(3),
             busy_max: Duration::from_secs(600),
             grace: Duration::from_secs(2),
+            card_wait: Duration::from_secs(30),
             struck_ms: 60_000,
             snapshot_ttl_ms: 10_000,
             prepare: true,
@@ -132,17 +150,58 @@ pub(crate) struct RenderJob {
     phones: Vec<(Option<String>, String)>,
 }
 
+/// Which answer a card's job is to bring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// The offline translator's, at once.
+    Quick,
+    /// The chat's own model's, which takes the place of the quick one.
+    Better,
+    /// One answer and no second: the local model's, or the quick one while it is busy.
+    Once,
+    /// The local model's, made behind everything else before anyone asks.
+    Prepared,
+}
+
+impl How {
+    fn class(self, quick: Class) -> Class {
+        match self {
+            How::Quick | How::Once => quick,
+            How::Better => Class::Better,
+            How::Prepared => Class::Prep,
+        }
+    }
+
+    /// The line key of this job: those for one card run beside each other.
+    fn key(self, card: &str) -> String {
+        match self {
+            How::Quick => card.to_owned(),
+            How::Better => format!("b|{card}"),
+            How::Once => format!("o|{card}"),
+            How::Prepared => format!("p|{card}"),
+        }
+    }
+}
+
+/// Why a card has no answer: its state and a plain sentence.
+type Refused = (EsRenderState, String);
+
 pub(crate) struct SpanJob {
+    how: How,
     id: i64,
     profile: String,
     text: String,
     to: String,
     band: String,
+    /// The chat it was selected in, whose model gives the better answer.
+    chat_id: Option<String>,
     /// Phone requests waiting for it: the hub person and the request id.
     phones: Vec<(Option<String>, String)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct WordJob {
+    how: How,
     profile: String,
     sha: String,
     sentence: String,
@@ -150,9 +209,8 @@ pub(crate) struct WordJob {
     /// reads the sentence against what it said, so a meaning is not guessed from the Spanish alone.
     english: Option<String>,
     words: Vec<String>,
-    /// Prepared behind a finished translation, so a hover is instant: behind everything else.
-    prepared: bool,
-    /// The chat the sentence was read in: its answer is forgotten with it.
+    /// The chat the sentence was read in: its model gives the better answer, and the stored one is
+    /// forgotten with it.
     chat_id: Option<String>,
 }
 
@@ -219,7 +277,6 @@ impl Job for Work {
                 }
             }
             (Work::Word(a), Work::Word(b)) => {
-                a.prepared &= b.prepared;
                 for w in &b.words {
                     if !a.words.contains(w) {
                         a.words.push(w.clone());
@@ -272,8 +329,6 @@ pub struct Renderer {
     /// there, where an agent may change it without a release.
     guidance: Mutex<Option<PathBuf>>,
     pauses: Mutex<HashMap<String, Pause>>,
-    /// Sentences a card asked about while their prepared job was running: it stops waiting.
-    looked_at: Mutex<HashSet<String>>,
     /// Until when the model counts as busy because it left a job unanswered.
     struck: Mutex<i64>,
     snapshots: Mutex<HashMap<String, (i64, Snapshot)>>,
@@ -299,11 +354,12 @@ fn span_key(id: i64) -> String {
 }
 
 /// What a card says when the translator's run did not work: never the helper's own words.
-fn plain_failure(error: &str) -> &'static str {
-    if error.contains("timed out") {
-        BUSY
-    } else {
-        NO_ANSWER
+fn plain_failure(error: &str, claude: bool) -> &'static str {
+    match (error.contains("timed out"), claude) {
+        (true, true) => CLAUDE_SLOW,
+        (false, true) => CLAUDE_NO_ANSWER,
+        (true, false) => BUSY,
+        (false, false) => NO_ANSWER,
     }
 }
 
@@ -313,11 +369,6 @@ fn unanswered(error: &str) -> bool {
     ["timed out", "connect", "econn"]
         .iter()
         .any(|said| e.contains(said))
-}
-
-/// The key of the pause after a better answer could not be made for a sentence that has a rough one.
-fn better_word_key(key: &str) -> String {
-    format!("p|{key}")
 }
 
 fn helper_mode(mode: EsMode) -> &'static str {
@@ -371,7 +422,6 @@ impl Renderer {
             phone: Mutex::new(None),
             guidance: Mutex::new(None),
             pauses: Mutex::new(HashMap::new()),
-            looked_at: Mutex::default(),
             struck: Mutex::new(0),
             snapshots: Mutex::new(HashMap::new()),
             cfg,
@@ -480,16 +530,36 @@ impl Renderer {
             .unwrap_or_default()
     }
 
-    /// The local model this reader's jobs go to. With `limit`, how long it has for one call.
-    fn route(&self, profile: &str, limit: Option<u64>) -> Result<Value, String> {
+    /// The local model this reader's jobs go to.
+    fn route(&self, profile: &str) -> Result<Value, String> {
         let preferred = self.settings(profile).model;
-        let mut route = self.translator.route(preferred.as_deref())?;
-        if let Some(ms) = limit {
-            // For each try, and for the whole of the job.
-            route["timeoutMs"] = json!(ms);
-            route["wholeMs"] = json!(ms + ms / 4);
+        self.translator.route(preferred.as_deref())
+    }
+
+    /// The model of the chat something was read or typed in. Without such a chat, or in one that only
+    /// makes pictures or is billed for each answer, it is the local model.
+    fn chat_route(&self, profile: &str, chat_id: Option<&str>) -> Result<Value, String> {
+        let chat = chat_id.and_then(|c| self.chat_model(c));
+        match chat.as_ref().map(|(p, m)| (p.as_deref(), m.as_deref())) {
+            None | Some((Some(PICTURE_PROVIDER | PAID_PROVIDER), _)) => self.route(profile),
+            Some((provider, model)) => self.translator.route_chat(provider, model),
         }
-        Ok(route)
+    }
+
+    /// A chat's local server (none: Claude) and its model.
+    fn chat_model(&self, chat_id: &str) -> Option<(Option<String>, Option<String>)> {
+        use rusqlite::OptionalExtension;
+        self.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT provider, model FROM chats WHERE id = ?1",
+                    [chat_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
     }
 
     /// A job failed. When the model left it unanswered, the offline translator goes first for a
@@ -497,6 +567,14 @@ impl Renderer {
     fn strike(&self, profile: &str, error: &str) {
         if unanswered(error) && self.offline_for(profile).is_some() {
             *lock(&self.struck) = helm_core::now_ms() + self.cfg.struck_ms;
+        }
+    }
+
+    /// The local model answered a job, so it is there again: one that was still loading when it left
+    /// a job unanswered is not passed over any longer.
+    fn answered(&self, route: &Value) {
+        if !is_claude(route) {
+            *lock(&self.struck) = 0;
         }
     }
 
@@ -844,16 +922,32 @@ impl Renderer {
     fn push(&self, key: String, class: Class, work: Work, now: i64) {
         self.ensure_worker();
         if let Pushed::Displaced(old, work) = self.queue.push(class, key, work) {
-            // Its rows ask again when they are seen; not at once, or the line would only churn.
-            self.pause(
-                &old,
-                EsRenderState::Waiting,
-                "Helm is translating other messages first; this will be tried again.",
-                now,
-                DISPLACED_PAUSE_MS,
-            );
-            if let Work::Render(j) = work {
-                self.emit_rendering(&j.targets);
+            match work {
+                // Its rows ask again when they are seen; not at once, or the line would only churn.
+                Work::Render(j) => {
+                    self.pause(
+                        &old,
+                        EsRenderState::Waiting,
+                        OTHERS_FIRST,
+                        now,
+                        DISPLACED_PAUSE_MS,
+                    );
+                    self.emit_rendering(&j.targets);
+                }
+                // A card still open asks again once it is told; a selection is not asked about twice,
+                // so one with no answer yet says why.
+                Work::Span(j) => {
+                    self.finish_span(
+                        j.id,
+                        EsRenderState::Waiting,
+                        None,
+                        Some(OTHERS_FIRST),
+                        false,
+                    );
+                    self.emit_span(j.id);
+                }
+                Work::Word(j) => self.emit_word(&j.sha),
+                Work::Lesson(_) => {}
             }
         }
     }
@@ -866,15 +960,19 @@ impl Renderer {
         {
             return;
         }
-        // A card and a lesson each have a worker of their own: a card is never held up by a
-        // message waiting for the model, nor by a lesson that takes minutes.
-        // What only the model can do, and what waits for it to do better, never holds a message up.
-        let workers: [(&str, Takes); 4] = [
+        // A card and a lesson each have workers of their own: a card is never held up by a message
+        // waiting for the model, by the better answer to another card, nor by a lesson that takes
+        // minutes. What only the model can do, and what waits for it to do better, never holds a
+        // message up.
+        let better: Takes = |c| c == Class::Better;
+        let workers: [(&str, Takes); 6] = [
             ("spanish-translate", |c| {
-                c != Class::Lesson && !c.background()
+                !matches!(c, Class::Lesson | Class::Better) && !c.background()
             }),
             ("spanish-background", Class::background),
             ("spanish-card", |c| matches!(c, Class::Span | Class::Word)),
+            ("spanish-better", better),
+            ("spanish-better-2", better),
             ("spanish-lesson", |c| c == Class::Lesson),
         ];
         for (name, takes) in workers {
@@ -1087,12 +1185,14 @@ impl Renderer {
     // ---- Selections ----
 
     /// Translate a selection on its own. The answer is the row at once (`pending` unless it was
-    /// asked before); an event says when it is done.
+    /// asked before); an event says when it moved. On the desktop the quick answer comes first and
+    /// then that of the model of `chat_id`; the phone takes one answer and gets one.
     pub fn span(
         &self,
         profile: &str,
         text: &str,
         to: &str,
+        chat_id: Option<&str>,
         phone: Option<(Option<String>, String)>,
     ) -> Result<EsSpanAnswer, String> {
         let text = text.trim();
@@ -1114,55 +1214,60 @@ impl Renderer {
             .db
             .snapshot(|tx| schema::span_find(tx, profile, &sha, to, &band))
             .map_err(|e| e.to_string())?;
-        if let Some(row) = &existing {
-            if row.state == "ready" {
-                // Selected again, a rough one is shown and the local model asked for its own.
-                if row.rough && !self.queue.has(&span_key(row.id)) {
-                    let job = SpanJob {
-                        id: row.id,
-                        profile: profile.to_owned(),
-                        text: text.to_owned(),
-                        to: to.to_owned(),
-                        band: band.clone(),
-                        phones: Vec::new(),
-                    };
-                    self.push(span_key(row.id), Class::Span, Work::Span(job), now);
-                }
-                let answer = span_answer(row);
-                if let Some((hub, request)) = &phone {
-                    self.deliver_span(hub.as_deref(), request, &answer);
-                }
-                return Ok(answer);
+        let push = |how: How, id: i64, phones| {
+            let job = SpanJob {
+                how,
+                id,
+                profile: profile.to_owned(),
+                text: text.to_owned(),
+                to: to.to_owned(),
+                band: band.clone(),
+                chat_id: chat_id.map(str::to_owned),
+                phones,
+            };
+            self.push(
+                how.key(&span_key(id)),
+                how.class(Class::Span),
+                Work::Span(job),
+                now,
+            );
+        };
+        if let Some(row) = existing.as_ref().filter(|r| r.state == "ready") {
+            // Selected again, a quick one is shown and the model asked for its own.
+            let better = How::Better.key(&span_key(row.id));
+            if row.rough && !self.queue.has(&better) && self.paused(&better, now).is_none() {
+                push(How::Better, row.id, Vec::new());
             }
+            let answer = self.span_answer(row);
+            if let Some((hub, request)) = &phone {
+                self.deliver_span(hub.as_deref(), request, &answer);
+            }
+            return Ok(answer);
         }
         let waiting_already = existing.as_ref().is_some_and(|r| {
             r.state == "pending"
                 && now - r.created_at < SPAN_STALE_MS
-                && self.queue.has(&span_key(r.id))
+                && [How::Quick, How::Better, How::Once]
+                    .iter()
+                    .any(|how| self.queue.has(&how.key(&span_key(r.id))))
         });
-        let id = if waiting_already {
-            existing.as_ref().map_or(0, |r| r.id)
-        } else {
-            self.db
+        let id = match &existing {
+            Some(r) if waiting_already => r.id,
+            _ => self
+                .db
                 .write(|tx| schema::span_start(tx, profile, &sha, to, &band, now))
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
         };
-        let job = SpanJob {
-            id,
-            profile: profile.to_owned(),
-            text: text.to_owned(),
-            to: to.to_owned(),
-            band,
-            phones: phone.into_iter().collect(),
-        };
-        self.push(span_key(id), Class::Span, Work::Span(job), now);
-        Ok(EsSpanAnswer {
-            id,
-            state: EsRenderState::Pending,
-            text: None,
-            reason: None,
-            rough: false,
-        })
+        if phone.is_some() {
+            push(How::Once, id, phone.into_iter().collect());
+        } else if !waiting_already {
+            self.unpause(&How::Better.key(&span_key(id)));
+            if self.offline_for(profile).is_some() {
+                push(How::Quick, id, Vec::new());
+            }
+            push(How::Better, id, Vec::new());
+        }
+        self.span_get(profile, id)
     }
 
     pub fn span_get(&self, profile: &str, id: i64) -> Result<EsSpanAnswer, String> {
@@ -1170,8 +1275,30 @@ impl Renderer {
             .db
             .snapshot(|tx| schema::span_get(tx, id, profile))
             .map_err(|e| e.to_string())?;
-        row.map(|r| span_answer(&r))
+        row.map(|r| self.span_answer(&r))
             .ok_or_else(|| "There is no such selection.".to_owned())
+    }
+
+    fn span_answer(&self, r: &SpanRow) -> EsSpanAnswer {
+        EsSpanAnswer {
+            id: r.id,
+            state: match r.state.as_str() {
+                "ready" => EsRenderState::Ready,
+                "failed" => EsRenderState::Failed,
+                "waiting" => EsRenderState::Waiting,
+                _ => EsRenderState::Pending,
+            },
+            text: r.result.clone(),
+            reason: r.reason.clone(),
+            rough: r.rough,
+            improving: r.rough && self.improving(&span_key(r.id), helm_core::now_ms()),
+        }
+    }
+
+    /// Whether the better answer to a card is on its way: one that was given up is paused.
+    fn improving(&self, card: &str, now: i64) -> bool {
+        let key = How::Better.key(card);
+        self.queue.has(&key) && self.paused(&key, now).is_none()
     }
 
     fn deliver_span(&self, hub: Option<&str>, request: &str, answer: &EsSpanAnswer) {
@@ -1237,7 +1364,7 @@ impl Renderer {
     /// do it instead, looked at each time: then the wait is short.
     fn wait_model(&self, profile: &str, offline: impl Fn() -> bool) -> Result<Value, String> {
         let start = Instant::now();
-        let route = self.route(profile, None)?;
+        let route = self.route(profile)?;
         loop {
             match self.standing(&route, false) {
                 Standing::Free => return Ok(route),
@@ -1258,21 +1385,12 @@ impl Renderer {
     }
 
     /// [`wait_model`](Self::wait_model) for work in the background: behind every message and card,
-    /// when `patient` also for a model that is not there yet, and ended early once the job is
-    /// `wanted` now.
-    fn wait_behind(
-        &self,
-        profile: &str,
-        patient: bool,
-        wanted: impl Fn() -> bool,
-    ) -> Result<Value, String> {
+    /// and when `patient` also for a model that is not there yet.
+    fn wait_behind(&self, profile: &str, patient: bool) -> Result<Value, String> {
         let start = Instant::now();
         loop {
             // Asked anew each time: another model may be on the card by now.
-            let route = self.route(profile, None);
-            if wanted() {
-                return route;
-            }
+            let route = self.route(profile);
             let standing = match &route {
                 Ok(_) if self.queue.wanted_waits() => Standing::Busy,
                 Ok(r) => self.standing(r, false),
@@ -1297,75 +1415,171 @@ impl Renderer {
         }
     }
 
+    /// Ask one model for a card's answer, within `limit`. A local one is first waited for, `wait` at
+    /// most, when there is an offline translator: the card has its answer by then, or can have it.
+    fn ask_model<T>(
+        &self,
+        profile: &str,
+        route: Result<Value, String>,
+        (limit, wait): (Limit, Duration),
+        ask: &Value,
+        take: &dyn Fn(&Value) -> Option<T>,
+    ) -> Result<T, Refused> {
+        let route = route.map_err(|e| (EsRenderState::Waiting, e))?;
+        let claude = is_claude(&route);
+        if !claude && self.offline_for(profile).is_some() {
+            let start = Instant::now();
+            while self.standing(&route, true) != Standing::Free {
+                let left = wait.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Err((EsRenderState::Waiting, BUSY.into()));
+                }
+                std::thread::sleep(self.cfg.busy_every.min(left));
+            }
+        }
+        let mut job = ask.clone();
+        merge_route(&mut job, &route);
+        job["timeoutMs"] = json!(limit.0);
+        job["wholeMs"] = json!(limit.1);
+        let answer = self.translator.run(&job).map_err(|e| {
+            if !claude {
+                self.strike(profile, &e);
+            }
+            (EsRenderState::Waiting, plain_failure(&e, claude).to_owned())
+        })?;
+        self.answered(&route);
+        let none = if claude { CLAUDE_NO_ANSWER } else { NO_ANSWER };
+        take(&answer).ok_or((EsRenderState::Failed, none.to_owned()))
+    }
+
+    /// The answer to a card's question, and whether it is the quick one. `take` reads a model's,
+    /// `quick` makes the offline translator's, and `has_one` says whether the card has one by now.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_card<T>(
+        &self,
+        how: How,
+        profile: &str,
+        chat_id: Option<&str>,
+        ask: &Value,
+        take: &dyn Fn(&Value) -> Option<T>,
+        quick: &dyn Fn(&dyn Offline) -> Option<T>,
+        has_one: &dyn Fn() -> bool,
+    ) -> Result<(T, bool), Refused> {
+        let quickly = || self.offline_for(profile).and_then(quick).map(|t| (t, true));
+        let model = |route, limit, wait| {
+            self.ask_model(profile, route, (limit, wait), ask, take)
+                .map(|t| (t, false))
+        };
+        match how {
+            How::Quick => quickly().ok_or((EsRenderState::Failed, NO_ANSWER.into())),
+            How::Once => {
+                let offline = self.offline_for(profile).is_some();
+                let limit = if offline { ONCE } else { BETTER_LOCAL };
+                model(self.route(profile), limit, Duration::ZERO).or_else(|e| quickly().ok_or(e))
+            }
+            How::Prepared => model(
+                self.wait_behind(profile, true),
+                BETTER_LOCAL,
+                Duration::ZERO,
+            ),
+            How::Better => {
+                let route = self.chat_route(profile, chat_id);
+                let claude = route.as_ref().is_ok_and(is_claude);
+                let limit = if claude { BETTER_CLAUDE } else { BETTER_LOCAL };
+                model(route, limit, self.cfg.card_wait).or_else(|e| {
+                    if has_one() {
+                        return Err(e);
+                    }
+                    if let Some(made) = quickly() {
+                        return Ok(made);
+                    }
+                    if claude && self.offline_for(profile).is_none() {
+                        return model(self.route(profile), BETTER_LOCAL, Duration::ZERO)
+                            .map_err(|_| e);
+                    }
+                    Err(e)
+                })
+            }
+        }
+    }
+
     fn run_span(&self, job: SpanJob) {
-        let state_of = |r: &Option<SpanRow>| r.as_ref().map(|r| r.state.clone());
-        let row = self
-            .db
-            .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
-            .ok()
-            .flatten();
-        // One that has a rough answer already is only asked of the model.
-        let rough_before = row.as_ref().is_some_and(|r| r.rough);
-        if state_of(&row).as_deref() == Some("ready") && !rough_before {
-            if let Some(r) = &row {
-                for (hub, request) in &job.phones {
-                    self.deliver_span(hub.as_deref(), request, &span_answer(r));
+        let card = span_key(job.id);
+        let row = || {
+            self.db
+                .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
+                .ok()
+                .flatten()
+        };
+        let has_one = || row().is_some_and(|r| r.state == "ready");
+        // A quick answer is only made better; any other ends the asking.
+        let done = row().is_none_or(|r| r.state == "ready" && !(r.rough && job.how == How::Better));
+        if !done {
+            let ask = json!({ "task": "span", "text": job.text, "to": job.to, "band": job.band });
+            let made = self.answer_card(
+                job.how,
+                &job.profile,
+                job.chat_id.as_deref(),
+                &ask,
+                &|v| v["text"].as_str().map(str::to_owned),
+                &|o| Self::offline_text(o, &job.text, &job.to),
+                &has_one,
+            );
+            let better = How::Better.key(&card);
+            let given_up = |state, why: &str| {
+                self.pause(&better, state, why, helm_core::now_ms(), PAUSE_MS);
+            };
+            match &made {
+                Ok((text, rough)) => {
+                    self.finish_span(job.id, EsRenderState::Ready, Some(text), None, *rough);
+                    if job.how == How::Better {
+                        if *rough {
+                            given_up(EsRenderState::Waiting, NO_ANSWER);
+                        } else {
+                            self.unpause(&better);
+                        }
+                    }
+                }
+                // The better answer is still to come, or has failed and said so.
+                Err(_) if job.how == How::Quick && self.queue.has(&better) => {}
+                Err((state, why)) => {
+                    let why = self.refusal(&job.profile, why);
+                    self.finish_span(job.id, *state, None, Some(&why), false);
+                    if job.how == How::Better {
+                        given_up(*state, &why);
+                    }
                 }
             }
-            return;
         }
-        // A selection is something the reader is looking at: it never waits for the model to be
-        // free. While it is not, the offline translator answers.
-        let offline = self.offline_for(&job.profile);
-        let asked: Result<String, (&'static str, String)> = (|| {
-            let route = self
-                .route(&job.profile, offline.map(|_| CARD_MODEL_MS))
-                .map_err(|e| ("waiting", e))?;
-            if offline.is_some() && self.standing(&route, true) != Standing::Free {
-                return Err(("waiting", BUSY.to_owned()));
-            }
-            let mut v = json!({ "task": "span", "text": job.text, "to": job.to, "band": job.band });
-            merge_route(&mut v, &route);
-            let answer = self.translator.run(&v).map_err(|e| {
-                self.strike(&job.profile, &e);
-                ("failed", plain_failure(&e).to_owned())
-            })?;
-            answer
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or(("failed", NO_ANSWER.to_owned()))
-        })();
-        if rough_before && asked.is_err() {
-            return;
-        }
-        let rough = match (&asked, offline) {
-            (Err(_), Some(o)) => Self::offline_text(o, &job.text, &job.to),
-            _ => None,
-        };
-        let (state, text, reason) = match (&rough, &asked) {
-            (Some(t), _) | (None, Ok(t)) => ("ready", Some(t.as_str()), None),
-            (None, Err((state, why))) => (*state, None, Some(self.refusal(&job.profile, why))),
-        };
-        let _ = self.db.write(|tx| {
-            schema::span_finish(tx, job.id, state, text, reason.as_deref(), rough.is_some())
-        });
-        self.events.emit(
-            AppEvent::new("spanish")
-                .with("what", "span")
-                .with("id", job.id),
-        );
-        let answer = self
-            .db
-            .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
-            .ok()
-            .flatten()
-            .map(|r| span_answer(&r));
-        if let Some(answer) = answer {
+        self.emit_span(job.id);
+        if let (false, Some(r)) = (job.phones.is_empty(), row()) {
+            let answer = self.span_answer(&r);
             for (hub, request) in &job.phones {
                 self.deliver_span(hub.as_deref(), request, &answer);
             }
         }
+    }
+
+    fn finish_span(
+        &self,
+        id: i64,
+        state: EsRenderState,
+        text: Option<&str>,
+        why: Option<&str>,
+        rough: bool,
+    ) {
+        let state = match state {
+            EsRenderState::Ready => "ready",
+            other => state_name(&other),
+        };
+        let _ = self
+            .db
+            .write(|tx| schema::span_finish(tx, id, state, text, why, rough));
+    }
+
+    fn emit_span(&self, id: i64) {
+        self.events
+            .emit(AppEvent::new("spanish").with("what", "span").with("id", id));
     }
 
     /// Whether Spanish is still shown in one of these chats: work nobody asked for is left out
@@ -1470,7 +1684,7 @@ impl Renderer {
         let route = if job.rerender || job.mode == EsMode::OwnSpanish {
             // Nobody waits for a newer one. What the reader asked for, or has no answer to yet,
             // is told at once that there is no model.
-            self.wait_behind(&job.profile, job.rerender && !job.again, || false)
+            self.wait_behind(&job.profile, job.rerender && !job.again)
         } else {
             self.wait_model(&job.profile, || offline().is_some())
         };
@@ -1644,6 +1858,7 @@ impl Renderer {
         }
         merge_route(&mut v, route);
         let answer = self.translator.run(&v)?;
+        self.answered(route);
         let spanish = answer
             .get("spanish")
             .and_then(Value::as_str)
@@ -2157,7 +2372,7 @@ impl Renderer {
     pub(crate) fn phone_span(&self, hub_person: Option<&str>, request: &str, text: &str, to: &str) {
         let profile = self.profile_of(hub_person);
         let target = Some((hub_person.map(str::to_owned), request.to_owned()));
-        if let Err(e) = self.span(&profile, text, to, target) {
+        if let Err(e) = self.span(&profile, text, to, None, target) {
             self.deliver_span(
                 hub_person,
                 request,
@@ -2167,17 +2382,90 @@ impl Renderer {
                     text: None,
                     reason: Some(e),
                     rough: false,
+                    improving: false,
                 },
             );
         }
     }
 
+    // ---- What the reader types ----
+
+    /// What the reader typed in Spanish, put into English for the agent by the chat's own model. The
+    /// text itself is not touched: it stays what they typed. Waits for the model, so never call it
+    /// under a lock.
+    pub fn to_english(&self, profile: &str, chat_id: &str, text: &str) -> EsEnglish {
+        let as_it_is = EsEnglish::default();
+        // A picture chat draws from any language, and a chat that is not here is not this one's to read.
+        let reads = self
+            .chat_model(chat_id)
+            .is_some_and(|(p, _)| p.as_deref() != Some(PICTURE_PROVIDER));
+        if !reads
+            || !self
+                .active(profile, Some(chat_id), helm_core::now_ms())
+                .active
+        {
+            return as_it_is;
+        }
+        // A command in front is for the program, not for the reader's Spanish.
+        let text = text.trim();
+        let (command, said) = match text.split_once(char::is_whitespace) {
+            Some((c, rest)) if c.starts_with('/') => text.split_at(text.len() - rest.len()),
+            _ if text.starts_with('/') => return as_it_is,
+            _ => ("", text),
+        };
+        let lang = self.learner.detect_language(said);
+        let protected = protect(said);
+        if !self.learner.meant_as_spanish(&protected.text) {
+            return as_it_is;
+        }
+        let answer = |english: String, rough| {
+            let same = english.trim() == said.trim();
+            EsEnglish {
+                english: (!same).then(|| format!("{command}{english}")),
+                rough: rough && !same,
+                failed: false,
+            }
+        };
+        let asked = self.chat_route(profile, Some(chat_id)).and_then(|route| {
+            if !is_claude(&route) && self.standing(&route, true) == Standing::Gone {
+                return Err(NO_LOCAL_MODEL.into());
+            }
+            let mut job = json!({ "task": "english", "text": protected.text });
+            merge_route(&mut job, &route);
+            job["timeoutMs"] = json!(TYPED.0);
+            job["wholeMs"] = json!(TYPED.1);
+            let answer = self.translator.run(&job)?;
+            self.answered(&route);
+            let english = answer["text"].as_str().unwrap_or("").trim();
+            if english.is_empty() {
+                return Err("there was no English".into());
+            }
+            protect::restore(english, &protected.spans, false)
+                .map_err(|_| "a part of the message was lost".to_owned())
+        });
+        match asked {
+            Ok(english) => answer(english, false),
+            Err(e) => {
+                log::warn!("what the reader typed could not be put into English: {e}");
+                // The offline translator reads a mix of two languages as one, and spoils it.
+                (lang == Lang::Spanish)
+                    .then(|| self.offline_for(profile))
+                    .flatten()
+                    .and_then(|o| Self::offline_text(o, said, "en"))
+                    .map(|english| answer(english, true))
+                    .unwrap_or(EsEnglish {
+                        failed: true,
+                        ..as_it_is
+                    })
+            }
+        }
+    }
+
     // ---- The word card ----
 
-    /// What the asked-about words mean in one sentence. The stored entries when every word is
-    /// there — a hover is then instant and the sentence is never asked twice — else `pending` and
-    /// a job in the line. Never waits on a model: a card answer goes ahead of the queued message
-    /// translations and never waits for a local chat to finish its turn.
+    /// What the asked-about words mean in one sentence: the stored entries when every word is there,
+    /// so a hover is then instant, else `pending`. Words with no entry are asked of the offline
+    /// translator, and those without a model's own of the model of the chat. Never waits for either.
     pub fn word_meaning(
         &self,
         profile: &str,
@@ -2195,85 +2483,53 @@ impl Renderer {
         }
         let now = helm_core::now_ms();
         let sha = plan::sha_of(text);
+        let card = word_key(&sha);
         let stored = self.stored_units(&sha);
+        let unanswered = unanswered_words(words, &stored);
         let missing = missing_words(words, &stored);
-        let key = word_key(&sha);
-        let all_in = |stored: &[EsWordUnit]| {
-            words
-                .iter()
-                .map(|w| w.trim())
-                .all(|w| w.is_empty() || stored.iter().any(|u| same_word(&u.key, w)))
+        let can_ask = |how: How| {
+            let key = how.key(&card);
+            !self.queue.has(&key) && self.paused(&key, now).is_none()
         };
-        if all_in(&stored) {
-            // The model's own answer to what is only a rough one is made behind everything else.
-            let paused = || self.paused(&better_word_key(&key), now).is_some();
-            if !missing.is_empty() && !self.queue.has(&key) && !paused() {
-                self.push_word(WordJob {
-                    profile: profile.to_owned(),
-                    sha: sha.clone(),
-                    sentence: text.to_owned(),
-                    english: english.map(str::to_owned),
-                    words: missing,
-                    prepared: true,
-                    chat_id: chat_id.map(str::to_owned),
-                });
+        let push = |how: How, words: Vec<String>| {
+            self.push_word(WordJob {
+                how,
+                profile: profile.to_owned(),
+                sha: sha.clone(),
+                sentence: text.to_owned(),
+                english: english.map(str::to_owned),
+                words,
+                chat_id: chat_id.map(str::to_owned),
+            });
+        };
+        if !unanswered.is_empty() && can_ask(How::Quick) && self.offline_for(profile).is_some() {
+            push(How::Quick, unanswered.clone());
+        }
+        if !missing.is_empty() && can_ask(How::Better) {
+            push(How::Better, missing.clone());
+        }
+        let improving = !missing.is_empty() && self.improving(&card, now);
+        let refused = self.paused(&How::Better.key(&card), now);
+        let (state, reason) = match refused {
+            _ if unanswered.is_empty() => (EsRenderState::Ready, None),
+            Some((state, why)) if !improving && !self.queue.has(&How::Quick.key(&card)) => {
+                (state, Some(why))
             }
-            return Ok(EsWordMeaning {
-                sha,
-                state: EsRenderState::Ready,
-                reason: None,
-                units: stored,
-            });
-        }
-        if self.queue.is_running(&key) {
-            lock(&self.looked_at).insert(key.clone());
-            // It may have been stored since it was looked for: then nobody waits for it.
-            let stored = self.stored_units(&sha);
-            let state = if all_in(&stored) {
-                lock(&self.looked_at).remove(&key);
-                EsRenderState::Ready
-            } else {
-                EsRenderState::Pending
-            };
-            return Ok(EsWordMeaning {
-                sha,
-                state,
-                reason: None,
-                units: stored,
-            });
-        }
-        // One that still waits in the line (prepared behind a translation, perhaps) is pushed
-        // again below: it joins, and moves ahead because someone is looking at it now.
-        if let Some((state, why)) = self.paused(&key, now) {
-            return Ok(EsWordMeaning {
-                sha,
-                state,
-                reason: Some(why),
-                units: stored,
-            });
-        }
-        let job = WordJob {
-            profile: profile.to_owned(),
-            sha: sha.clone(),
-            sentence: text.to_owned(),
-            english: english.map(str::to_owned),
-            words: missing,
-            prepared: false,
-            chat_id: chat_id.map(str::to_owned),
+            _ => (EsRenderState::Pending, None),
         };
-        self.push_word(job);
         Ok(EsWordMeaning {
             sha,
-            state: EsRenderState::Pending,
-            reason: None,
+            state,
+            reason,
             units: stored,
+            improving,
         })
     }
 
-    /// "Try again" on a card: drop the pause a refusal left, so the sentence is asked about again.
-    pub fn unpause_word(&self, key: &str) {
-        self.unpause(key);
-        self.unpause(&better_word_key(key));
+    /// "Try again" on a card: drop the pauses a refusal left, so the sentence is asked about again.
+    pub fn unpause_word(&self, card: &str) {
+        self.unpause(&How::Quick.key(card));
+        self.unpause(&How::Better.key(card));
     }
 
     fn stored_units(&self, sha: &str) -> Vec<EsWordUnit> {
@@ -2286,143 +2542,116 @@ impl Renderer {
     }
 
     fn push_word(&self, job: WordJob) {
-        let class = if job.prepared {
-            Class::Prep
-        } else {
-            Class::Word
-        };
-        let key = word_key(&job.sha);
-        self.ensure_worker();
-        let _ = self.queue.push(class, key, Work::Word(job));
+        let (key, class) = (job.how.key(&word_key(&job.sha)), job.how.class(Class::Word));
+        self.push(key, class, Work::Word(job), helm_core::now_ms());
     }
 
-    fn run_word(&self, mut job: WordJob) {
-        let key = word_key(&job.sha);
-        if job.prepared {
-            let chat = job.chat_id.as_deref();
-            if chat.is_some() && !self.still_on(&job.profile, chat.into_iter()) {
-                return;
-            }
-            // Prepared answers wait for room like a message translation; one left out is asked
-            // when a card wants it.
-            let looked_at = || lock(&self.looked_at).contains(&key);
-            let room = self.wait_behind(&job.profile, true, looked_at);
-            // Someone is looking at it now: it is a card's job like any other from here.
-            job.prepared = !looked_at();
-            // Switched off during the wait, or no room: left out.
-            let off = chat.is_some_and(|c| !self.still_on(&job.profile, std::iter::once(c)));
-            if job.prepared && (room.is_err() || off) {
-                return;
-            }
-        }
-        let offline = (!job.prepared)
-            .then(|| self.offline_for(&job.profile))
-            .flatten();
-        let asked: Result<Vec<EsWordUnit>, (EsRenderState, String)> = (|| {
-            let route = self
-                .route(&job.profile, offline.map(|_| CARD_MODEL_MS))
-                .map_err(|e| (EsRenderState::Waiting, e))?;
-            if offline.is_some() && self.standing(&route, true) != Standing::Free {
-                return Err((EsRenderState::Waiting, BUSY.into()));
-            }
-            let mut v = json!({
-                "task": "word",
-                "text": job.sentence,
-                "sentence": job.sentence,
-                "words": job.words,
-            });
-            if let Some(en) = &job.english {
-                v["english"] = json!(en);
-            }
-            merge_route(&mut v, &route);
-            let answer = self.translator.run(&v).map_err(|e| {
-                self.strike(&job.profile, &e);
-                (EsRenderState::Waiting, plain_failure(&e).to_owned())
-            })?;
-            let units: Vec<EsWordUnit> = answer
-                .get("words")
-                .and_then(|w| serde_json::from_value(w.clone()).ok())
-                .unwrap_or_default();
-            if units.is_empty() {
-                return Err((EsRenderState::Failed, NO_ANSWER.into()));
-            }
-            Ok(units)
-        })();
-        let outcome = asked.or_else(|e| {
-            let rough = offline.map(|o| rough_units(o, &job)).unwrap_or_default();
-            if rough.is_empty() {
-                Err(e)
+    fn emit_word(&self, sha: &str) {
+        self.events.emit(
+            AppEvent::new("spanish")
+                .with("what", "word")
+                .with("sha", sha),
+        );
+    }
+
+    fn run_word(&self, job: WordJob) {
+        let card = word_key(&job.sha);
+        let key = job.how.key(&card);
+        // What is still to be answered: another job may have been here since this one was queued.
+        let left = || {
+            let stored = self.stored_units(&job.sha);
+            if job.how == How::Quick {
+                unanswered_words(&job.words, &stored)
             } else {
-                Ok(rough)
+                missing_words(&job.words, &stored)
             }
+        };
+        let words = left();
+        // Prepared answers are made for nobody in particular: not once the view was switched off.
+        let off = || {
+            job.how == How::Prepared
+                && job
+                    .chat_id
+                    .as_deref()
+                    .is_some_and(|c| !self.still_on(&job.profile, std::iter::once(c)))
+        };
+        if words.is_empty() || off() {
+            if job.how == How::Better {
+                self.emit_word(&job.sha);
+            }
+            return;
+        }
+        let mut ask = json!({
+            "task": "word",
+            "text": job.sentence,
+            "sentence": job.sentence,
+            "words": words,
         });
-        let rough = matches!(&outcome, Ok(units) if units.iter().any(|u| u.rough));
-        let mut moved = true;
-        match outcome {
-            Ok(units) => {
-                // Read and written in one go: the other worker may hold entries of this sentence.
-                let _ = self.db.write(|tx| {
-                    let mut all: Vec<EsWordUnit> = schema::word_find(tx, &job.sha)?
-                        .map(|(r, _)| serde_json::from_str(&r).unwrap_or_default())
-                        .unwrap_or_default();
-                    for u in units {
-                        match all.iter_mut().find(|s| same_word(&s.key, &u.key)) {
-                            Some(s) if s.rough => *s = u,
-                            Some(_) => {}
-                            None => all.push(u),
-                        }
-                    }
-                    let kept = serde_json::to_string(&all).unwrap_or_default();
-                    schema::word_put(
-                        tx,
-                        &job.sha,
-                        &kept,
-                        job.chat_id.as_deref(),
-                        helm_core::now_ms(),
-                    )
-                });
-                self.unpause(&key);
+        if let Some(en) = &job.english {
+            ask["english"] = json!(en);
+        }
+        let made = self.answer_card(
+            job.how,
+            &job.profile,
+            job.chat_id.as_deref(),
+            &ask,
+            &|v| {
+                let units: Vec<EsWordUnit> = serde_json::from_value(v["words"].clone()).ok()?;
+                (!units.is_empty()).then_some(units)
+            },
+            &|o| {
+                let units = rough_units(o, &job.sentence, &words);
+                (!units.is_empty()).then_some(units)
+            },
+            &|| unanswered_words(&words, &self.stored_units(&job.sha)).is_empty(),
+        );
+        let (state, why) = match made {
+            Ok((units, _)) => {
+                self.keep_units(&job, units);
+                (EsRenderState::Failed, NO_ANSWER.to_owned())
             }
-            Err((state, why)) => {
-                let why = self.refusal(&job.profile, &why);
-                // A prepared answer nobody waits for leaves no refusal behind.
-                if job.prepared {
-                    moved = false;
-                } else {
-                    self.pause(&key, state, &why, helm_core::now_ms(), PAUSE_MS);
+            // A prepared answer nobody waits for leaves no refusal behind.
+            Err(_) if job.how == How::Prepared => return,
+            Err((state, why)) => (state, self.refusal(&job.profile, &why)),
+        };
+        // An open card asks again each time it looks: what did not come is left alone for a while.
+        // Said before the card is told, or it would be asked for once more at once.
+        if left().is_empty() {
+            self.unpause(&key);
+        } else if job.how != How::Prepared {
+            self.pause(&key, state, &why, helm_core::now_ms(), PAUSE_MS);
+        }
+        self.emit_word(&job.sha);
+    }
+
+    /// Store word answers, read and written in one go: another job may hold entries of this
+    /// sentence. A quick one never takes the place of another.
+    fn keep_units(&self, job: &WordJob, units: Vec<EsWordUnit>) {
+        let _ = self.db.write(|tx| {
+            let mut all: Vec<EsWordUnit> = schema::word_find(tx, &job.sha)?
+                .map(|(r, _)| serde_json::from_str(&r).unwrap_or_default())
+                .unwrap_or_default();
+            for u in units {
+                match all.iter_mut().find(|s| same_word(&s.key, &u.key)) {
+                    Some(s) if s.rough && !u.rough => *s = u,
+                    Some(_) => {}
+                    None => all.push(u),
                 }
             }
-        }
-        // A card showing a rough answer asks for the better one each time it looks: one that did
-        // not come is left alone for a while.
-        if job.prepared && !missing_words(&job.words, &self.stored_units(&job.sha)).is_empty() {
-            let now = helm_core::now_ms();
-            self.pause(
-                &better_word_key(&key),
-                EsRenderState::Waiting,
-                NO_ANSWER,
-                now,
-                PAUSE_MS,
-            );
-        }
-        let waited_for = lock(&self.looked_at).remove(&key);
-        // The card looks again (it polls while it is open), so the event only names the sentence.
-        if moved || waited_for {
-            self.events.emit(
-                AppEvent::new("spanish")
-                    .with("what", "word")
-                    .with("sha", job.sha.as_str()),
-            );
-        }
-        // The model's own answer goes behind it, once it can be asked.
-        if rough {
-            job.prepared = true;
-            self.push_word(job);
-        }
+            let kept = serde_json::to_string(&all).unwrap_or_default();
+            schema::word_put(
+                tx,
+                &job.sha,
+                &kept,
+                job.chat_id.as_deref(),
+                helm_core::now_ms(),
+            )
+        });
     }
 
     /// The marked words of a finished translation get their in-sentence answers prepared, one call
-    /// per sentence, behind everything else in the line: a hover is then instant. A sentence already stored is not asked about again.
+    /// per sentence, behind everything else in the line: a hover is then instant. A sentence already stored is not
+    /// asked about again.
     fn prepare_words(
         &self,
         profile: &str,
@@ -2463,12 +2692,12 @@ impl Renderer {
             }
             made += 1;
             self.push_word(WordJob {
+                how: How::Prepared,
                 profile: profile.to_owned(),
                 sha,
                 sentence,
                 english: english.map(str::to_owned),
                 words: missing,
-                prepared: true,
                 chat_id: chat_id.map(str::to_owned),
             });
         }
@@ -3109,22 +3338,6 @@ pub fn split_sentences(text: &str) -> Vec<String> {
     out
 }
 
-fn span_answer(r: &SpanRow) -> EsSpanAnswer {
-    let state = match r.state.as_str() {
-        "ready" => EsRenderState::Ready,
-        "failed" => EsRenderState::Failed,
-        "waiting" => EsRenderState::Waiting,
-        _ => EsRenderState::Pending,
-    };
-    EsSpanAnswer {
-        id: r.id,
-        state,
-        text: r.result.clone(),
-        reason: r.reason.clone(),
-        rough: r.rough,
-    }
-}
-
 /// The words of a rendering the reader may hover: those below the known line, each once.
 fn words_of(a: &Analysis) -> Vec<EsWord> {
     let mut out: Vec<EsWord> = Vec::new();
@@ -3155,22 +3368,32 @@ fn missing_words(words: &[String], stored: &[EsWordUnit]) -> Vec<String> {
         .collect()
 }
 
+/// The words with no answer at all.
+fn unanswered_words(words: &[String], stored: &[EsWordUnit]) -> Vec<String> {
+    words
+        .iter()
+        .map(|w| w.trim().to_owned())
+        .filter(|w| !w.is_empty() && !stored.iter().any(|u| same_word(&u.key, w)))
+        .collect()
+}
+
 /// What the offline translator makes of the words a card asks about: each followed through the
 /// sentence into its English.
-fn rough_units(o: &dyn Offline, job: &WordJob) -> Vec<EsWordUnit> {
+fn rough_units(o: &dyn Offline, sentence: &str, words: &[String]) -> Vec<EsWordUnit> {
     let said = |v: &Value, k: &str| {
         let t = v.get(k).and_then(Value::as_str)?.trim();
         (!t.is_empty()).then(|| t.to_owned())
     };
-    job.words
+    words
         .iter()
         .take(MAX_ROUGH_WORDS)
         .filter_map(|w| {
-            let v = o.translate(&job.sentence, "en", Some(w)).ok()?;
+            let v = o.translate(sentence, "en", Some(w)).ok()?;
             Some(EsWordUnit {
                 key: w.clone(),
                 unit: w.clone(),
                 meaning: said(&v, "meaning")?,
+                own: None,
                 other: Vec::new(),
                 en: said(&v, "marked").or_else(|| said(&v, "text")),
                 rough: true,

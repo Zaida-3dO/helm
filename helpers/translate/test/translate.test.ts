@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { checkPrompt, lessonPartsPrompt, lessonSectionPrompt, renderPrompt, SCENE_ICONS, spanPrompt, wordPrompt } from "../src/prompt.ts";
-import { answerWord, disagrees, parseCheck, parseLessonParts, parseLessonSection, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
+import { answerWord, disagrees, parseCheck, parseEnglish, parseLessonParts, parseLessonSection, parseRender, parseSpan, parseWord, translate, unitCarries, type TranslateJob } from "../src/translate.ts";
 
 /** A stand-in claude: answers each run with the next entry of a script (the last one repeats);
  * `SILENT` gives no answer. */
@@ -110,6 +110,16 @@ test("a span answer is the bare text", () => {
   assert.deepEqual(parseSpan("<text>la casa</text>"), { text: "la casa" });
   assert.deepEqual(parseSpan("<think>x</think>Hello"), { text: "Hello" });
   assert.equal(parseSpan("   "), null);
+  // In the tags asked for, and the last of them when a model thinks aloud first.
+  assert.deepEqual(parseSpan("The user wants <translation>x</translation>... so\n<translation>What size are they?</translation>"), { text: "What size are they?" });
+  // Without them, never a model thinking aloud: it says so, or it is far longer than the text was.
+  for (const aloud of ['(Thinking) The user wants me to translate "De qué tamaño son?"', "The user wants me to translate this.", "Okay, let me translate this.", "size ".repeat(40)]) {
+    assert.equal(parseSpan(aloud, "De qué tamaño son?"), null, aloud.slice(0, 30));
+  }
+  assert.deepEqual(parseSpan("What size are they?", "De qué tamaño son?"), { text: "What size are they?" });
+  // What goes to an agent as the reader's words is only ever what stands in its tags.
+  assert.deepEqual(parseEnglish("Sure:\n<english>\nYes, it is paired.\n</english>"), { text: "Yes, it is paired." });
+  assert.equal(parseEnglish("Yes, it is paired."), null);
 });
 
 test("the prompts carry the pitch, the placeholder rule and the feedback line", () => {
@@ -136,7 +146,7 @@ test("the prompts carry the pitch, the placeholder rule and the feedback line", 
   assert.match(renderPrompt({ mode: "summary", text: "Hi", ...PITCH }, false), /2 to 5 sentences/);
 
   assert.match(checkPrompt("Hola", false), /<fixed>/);
-  assert.match(spanPrompt("la casa", "en", "A1", false), /into English\. Answer with only the translation/);
+  assert.match(spanPrompt("la casa", "en", "A1", false), /into English\. Answer in exactly this form/);
   assert.match(spanPrompt("the house", "es", "A2", false), /simple Spanish at level A2/);
 });
 
@@ -157,25 +167,33 @@ test("a render job runs twice when the first answer is not in the form, and says
   assert.equal(ok.runs(), 1);
 });
 
-test("a job with no local model server is refused, and nothing is started", async () => {
-  const f = fakeClaude(["<es>Hola</es>"]);
+test("a job that does not say where it runs is refused, and nothing is started", async () => {
+  const f = fakeClaude(["<english>Yes.</english>"]);
   for (const over of [{ localBaseUrl: "" }, { localBaseUrl: undefined }, { localBaseUrl: "https://elsewhere.example" }, { model: "" }, { text: "  " }]) {
     const r = await translate(job({ ...over, command: f.command, commandArgs: f.commandArgs }));
     assert.ok("error" in r, JSON.stringify(over));
   }
   assert.equal(f.runs(), 0);
+  // One for a chat on Claude says so, with or without a model of its own.
+  for (const model of ["sonnet", undefined]) {
+    const on = { task: "english", text: "si", claude: true, localBaseUrl: undefined, model } as const;
+    assert.deepEqual(await translate(job({ ...on, command: f.command, commandArgs: f.commandArgs })), { text: "Yes." });
+  }
 });
 
 test("the word answer keeps the entries asked about, with a unit that carries the word", () => {
   const good = JSON.stringify({
     words: [
-      { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." },
+      { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", word: "forgotten (past form)", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." },
       { key: "viento", unit: "hace viento", meaning: "it is windy", other: [], en: "It ⟦is windy⟧ in autumn." },
     ],
   });
   const got = parseWord(good, ["olvidado", "viento"]);
   assert.equal(got?.words.length, 2);
-  assert.deepEqual(got?.words[0], { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." });
+  assert.deepEqual(got?.words[0], { key: "olvidado", unit: "se me ha olvidado", meaning: "I forgot it", own: "forgotten", other: ["it slipped my mind"], en: "⟦I forgot⟧ the key." });
+  // A word that stands alone has one meaning, said once.
+  const alone = JSON.stringify({ words: [{ key: "casa", unit: "casa", meaning: "house", word: "house", other: [], en: null }] });
+  assert.equal("own" in parseWord(alone, ["casa"])!.words[0]!, false);
   // A word it did not answer simply has no line; an answer left with nothing is no answer.
   assert.equal(parseWord(good, ["llave"]), null);
   const wrong = JSON.stringify({ words: [{ key: "viento", unit: "hace", meaning: "it makes", other: [], en: null }] });

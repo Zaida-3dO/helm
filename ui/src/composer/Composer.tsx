@@ -9,6 +9,8 @@ import { HOME_SEND_BEHAVIOR } from '../api/types.ts';
 import type { Flushers } from '../shell/quit.ts';
 import { playCue } from '../shell/sounds.ts';
 import { DraftSaver, takeHostDraft } from './drafts.ts';
+import { WheelMark } from '../ui/status/WheelMark.tsx';
+import { beginOnItsWay, onItsWay } from './onItsWay.ts';
 import { mergedDraft } from '../shell/follow.ts';
 import { Editor, type EditorHandle } from './Editor.tsx';
 import { resolveKey, sendLabel, sendTooltip, stopTooltip, type KeyContext, type SendShortcut } from './keymap.ts';
@@ -171,10 +173,22 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const stopping = useRef(false);
   // True while a send is on its way to the host: a second press does not send the message twice.
   const sendingRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
   // The draft as the composer last saw it: the empty→non-empty step is the first keystroke, which
   // warms a local chat's model so the first send is not held up loading it.
   const prevText = useRef(chat.draft ?? '');
   const [sending, setSending] = useState(false);
+  // A send that takes a while (typed Spanish is put into English first) shows the wheel.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!sending) return setSlow(false);
+    const t = setTimeout(() => setSlow(true), 400);
+    return () => clearTimeout(t);
+  }, [sending]);
   const behavior = thread?.sendBehavior ?? HOME_SEND_BEHAVIOR;
   const busy = isBusy(chat.status);
   // Send waits while Claude Code cannot be found, while the app is still checking for it at
@@ -547,20 +561,24 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // each id once, so one id can never run twice.
   const deliver = useCallback(
     async (text: string, action: SendAction, submissionId: string) => {
-      if (sendingRef.current) return;
+      if (sendingRef.current || onItsWay(chat.id)) return;
       const images = attachedRef.current;
       const sentRefs = refsRef.current;
+      const ids = [...images.map((a) => a.id), ...sentRefs.map((r) => r.id)];
       setUnconfirmed(null);
       sendingRef.current = true;
       setSending(true);
       const token = saver.beginSend();
+      const settle = beginOnItsWay(chat.id, text, ids);
+      let arrived = false;
       try {
         const extra = collectSendContributions(chat.id);
         await ops.send(chat.id, submissionId, text, action, saver.revision, {
           origin: 'composer',
           context: extra.context,
-          attachments: [...images.map((a) => a.id), ...sentRefs.map((r) => r.id)],
+          attachments: ids,
         });
+        arrived = true;
         if (scrollOnSendRef.current) announceSent(chat.id);
         // A round starts from the picked picture once; the host lets the pick go with it.
         if (picture) clearPictureReference(chat.id);
@@ -570,6 +588,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         setAttached((list) => list.filter((a) => !images.includes(a)));
         refsRef.current = refsRef.current.filter((r) => !sentRefs.includes(r));
         setRefs(refsRef.current);
+        // The chat was left meanwhile: its draft is another composer's now, or the host's alone.
+        if (!mounted.current) return;
         if (saver.sent(token, (editor.current?.getText() ?? '') === text)) {
           editor.current?.setText('');
           setEmpty(true);
@@ -590,6 +610,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         if (e instanceof ApiError && e.code === 'unconfirmed') setUnconfirmed(e.message || unconfirmedText(remote?.deviceName ?? 'The device'));
         else setError(e instanceof ApiError ? e.message : String(e));
       } finally {
+        settle(arrived);
         sendingRef.current = false;
         setSending(false);
       }
@@ -597,6 +618,39 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chat.id, ops, saver, pending, remote, picture],
   );
+
+  // A send that began before this chat was left and opened again: it is still sending here, and once
+  // the host has it, only what was typed since stays in the box.
+  useEffect(() => {
+    const s = onItsWay(chat.id);
+    if (!s || sendingRef.current) return;
+    let here = true;
+    sendingRef.current = true;
+    setSending(true);
+    void s.sent.then((arrived) => {
+      if (!here) return;
+      sendingRef.current = false;
+      setSending(false);
+      if (!arrived) return;
+      attachedRef.current.filter((a) => s.attachments.includes(a.id)).forEach((a) => URL.revokeObjectURL(a.url));
+      attachedRef.current = attachedRef.current.filter((a) => !s.attachments.includes(a.id));
+      setAttached(attachedRef.current);
+      refsRef.current = refsRef.current.filter((r) => !s.attachments.includes(r.id));
+      setRefs(refsRef.current);
+      if (!s.text) return;
+      if (editor.current?.getText() === s.text) {
+        saver.sent(saver.revision);
+        editor.current.setText('');
+        setEmpty(true);
+        prevText.current = '';
+      } else editor.current?.dropSent(s.text);
+    });
+    return () => {
+      here = false;
+      sendingRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chat.id, saver]);
 
   // Archive run from here behaves as it does in the sidebar: the same undo entry and Undo toast
   // (SidebarActions is the sidebar's own, imported not edited).
@@ -1308,9 +1362,12 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
               data-testid="send"
               disabled={blocked || sending || (empty && attached.length === 0 && refs.length === 0)}
               aria-busy={sending || undefined}
-              title={away ? `Sends as soon as ${remote?.deviceName ?? 'that PC'} is back` : offBy ?? (chat.archived ? 'Restore this chat to send' : runtime.blocked ? 'Connect Claude Code to send' : checking ? 'Starting Claude Code…' : starting ? 'Claude Code is starting' : sendTooltip(ctx, busy))}
+              className={slow ? 'ui-btn-busy' : undefined}
+              title={slow ? 'Sending…' : away ? `Sends as soon as ${remote?.deviceName ?? 'that PC'} is back` : offBy ?? (chat.archived ? 'Restore this chat to send' : runtime.blocked ? 'Connect Claude Code to send' : checking ? 'Starting Claude Code…' : starting ? 'Claude Code is starting' : sendTooltip(ctx, busy))}
               onClick={() => void send('default')}
-            />
+            >
+              {slow ? <WheelMark size={15} /> : undefined}
+            </Button>
           </div>
         </div>
       </div>

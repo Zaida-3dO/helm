@@ -1,5 +1,5 @@
 // The offline translator: a small engine on the processor (Mozilla's Bergamot, the one in Firefox)
-// that puts a text into the other language when no local model can be asked. It needs no model
+// that puts a text into the other language at once, before a model has answered or when none can be asked. It needs no model
 // server, no graphics card and no network: the host names the folder its files are in.
 //
 // - The engine knows nothing of Markdown, so a text goes through it line by line: list, heading

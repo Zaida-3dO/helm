@@ -940,16 +940,17 @@ pub(crate) fn retry_job(
 /// notes never name anything.
 fn substantive_texts(rt: &ChatRuntime, chat_id: &str, newest_first: bool) -> Vec<String> {
     let order = if newest_first {
-        "created_at DESC, rowid DESC"
+        "s.created_at DESC, s.rowid DESC"
     } else {
-        "created_at, rowid"
+        "s.created_at, s.rowid"
     };
     let mut out: Vec<String> = rt
         .db()
         .snapshot(|tx| {
             let mut st = tx.prepare(&format!(
-                "SELECT text FROM submissions WHERE chat_id = ?1 AND state <> 'rejected'
-                 AND id NOT IN (SELECT submission_id FROM submission_meta WHERE origin = 'app')
+                "SELECT COALESCE(m.english, s.text)
+                 FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND s.state <> 'rejected' AND COALESCE(m.origin, '') <> 'app'
                  ORDER BY {order} LIMIT 40",
             ))?;
             let rows = st.query_map([chat_id], |r| r.get::<_, String>(0))?;

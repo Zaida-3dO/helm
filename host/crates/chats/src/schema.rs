@@ -622,6 +622,14 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // the watched chat as JSON {chatId,title}, so the compact line can name it.
         ("submission_meta", "kind", "TEXT"),
         ("submission_meta", "wait_chat", "TEXT"),
+        // What the user typed in another language, in English, which the agent gets instead;
+        // `english_rough` when the offline translator made it. Null when the two are the same.
+        ("submission_meta", "english", "TEXT"),
+        (
+            "submission_meta",
+            "english_rough",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
         // The chat's own fast-mode pick: 1 on, 0 off, null follows the new-chat default.
         ("chats", "fast_mode", "INTEGER"),
         // The chat's own open-item state (which transcript cards are opened, whether its

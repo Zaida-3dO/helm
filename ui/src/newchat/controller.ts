@@ -793,14 +793,18 @@ export class NewChatController {
     if (d.item) await env.api('item_link_add', { itemId: d.item.id, chatId: chat.id, ...(d.item.title ? { title: d.item.title } : {}) }).catch(() => undefined);
     this.draft = null;
     this.made = null;
+    const here = this.open;
     this.open = false;
     try {
       env.storage.setItem(DRAFT_TEXT_KEY, '');
     } catch {
       // As above.
     }
-    this.lastSelected = chat.id;
-    env.select(chat.id);
+    // Left while it was being sent: the reader stays where they went.
+    if (here) {
+      this.lastSelected = chat.id;
+      env.select(chat.id);
+    }
     this.changed();
     return result;
   }
@@ -864,14 +868,17 @@ export class NewChatController {
     if (item) await env.api('item_link_add', { itemId: item.id, chatId: made.chatId, ...(item.title ? { title: item.title } : {}) }).catch(() => undefined);
     this.draft = null;
     this.madeRemote = null;
+    const here = this.open;
     this.open = false;
     try {
       env.storage.setItem(DRAFT_TEXT_KEY, '');
     } catch {
       // As above.
     }
-    this.lastSelected = made.chatId;
-    env.select(made.chatId);
+    if (here) {
+      this.lastSelected = made.chatId;
+      env.select(made.chatId);
+    }
     this.changed();
     return result;
   }

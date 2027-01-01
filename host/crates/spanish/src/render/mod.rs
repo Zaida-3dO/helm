@@ -7,17 +7,17 @@
 //! | [`protect`] | taking code, paths and links out of a text and putting them back byte for byte |
 //! | [`plan`] | which messages are shown in Spanish, in which mode, and the text that goes to the translator |
 //! | [`check`] | the self-check of a rendering against the reader's level |
-//! | [`queue`] | the line of jobs for the one local model |
-//! | [`translator`] | the seam to the translate helper, and how a job finds its local model |
-//! | [`offline`] | the files of the offline translator, which stands in when no local model can be asked |
+//! | [`queue`] | the line of jobs for the models |
+//! | [`translator`] | the seam to the translate helper, and how a job finds its model: a local one, or that of the chat |
+//! | [`offline`] | the files of the offline translator, which answers a card first and stands in when no model can be asked |
 //! | `service` | the renderer: answers asks from the cache, runs the jobs, scores what the reader wrote |
 //! | [`phone`] | the hooks the relay line calls for the phone, and what it carries back |
 //! | [`speech`] | the word card's speaker: the voice service on this computer, and nothing else |
 //! | [`lesson`] | the "Learn more" lesson: the grammar guide, the parts, the blocks and their checks |
 //!
 //! Nothing here changes a chat row, a session log or an agent's context: a rendering lives only in
-//! the tables of [`schema`], and the translator is a local model server or the
-//! offline engine, both on this computer.
+//! the tables of [`schema`]. Messages are translated on this computer, by a local model server or the
+//! offline engine; what is looked up in a chat, and what is typed into it, by that chat's own model.
 
 pub mod check;
 pub mod lesson;

@@ -30,7 +30,7 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
         json!({
             "type": "object",
             "merge": true,
-            "about": "Settings > Spanish, for the person who owns the chat: enabled (true or false), everyChat (true: every chat follows the window; false: nothing turns on by itself, only chats set to \"on\"), window ({from, to} as HH:MM local times, may cross midnight; null: all day), offUntil (a time in milliseconds when the layer is back on, null: not paused), dialect (\"es-ES\" or \"es-419\"), level (\"auto\" or \"A1\" to \"C1\"), strictness (\"gentle\", \"normal\" or \"stretch\"), longReplies (\"summary\" or \"full\"), phone (true or false: the phone shows Spanish too), model (a local model id, null: automatic), lessonModel (the local model that makes the lessons, null: automatic) and offline (true: a small translator on the processor stands in while no local model can be asked; its files, 54 MB, are downloaded once from Mozilla, and no text is sent). The layer shows chat text as simple Spanish for reading; the agents never see it. Send only the fields to change; null restores the defaults.",
+            "about": "Settings > Spanish, for the person who owns the chat: enabled (true or false), everyChat (true: every chat follows the window; false: nothing turns on by itself, only chats set to \"on\"), window ({from, to} as HH:MM local times, may cross midnight; null: all day), offUntil (a time in milliseconds when the layer is back on, null: not paused), dialect (\"es-ES\" or \"es-419\"), level (\"auto\" or \"A1\" to \"C1\"), strictness (\"gentle\", \"normal\" or \"stretch\"), longReplies (\"summary\" or \"full\"), phone (true or false: the phone shows Spanish too), model (a local model id, null: automatic), lessonModel (the local model that makes the lessons, null: automatic) and offline (true: a small translator on the processor gives the quick first answer to a lookup, and stands in for messages while no local model can be asked; its files, 54 MB, are downloaded once from Mozilla, and it sends no text). The layer shows chat text as simple Spanish for reading, made by a local model; a word looked up, and what the person types in Spanish, goes to the chat's own model (in a pay-as-you-go chat, to a local one). What is typed in the app reaches the agents in English, or as typed when that fails. Send only the fields to change; null restores the defaults.",
             "default": settings::to_value(&EsSettings::default()),
         }),
         || settings::to_value(&EsSettings::default()),
@@ -62,7 +62,7 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
             "type": "string",
             "options": ["follow", "on", "off"],
             "default": "follow",
-            "about": "Whether this chat shows as simple Spanish for reading: \"follow\" (the person's own setting, with its window), \"on\" (always, whatever the window) or \"off\" (never). The agents never see the Spanish.",
+            "about": "Whether this chat shows as simple Spanish for reading: \"follow\" (the person's own setting, with its window), \"on\" (always, whatever the window) or \"off\" (never). The agents never see the Spanish: what the person types in it in the app reaches them in English.",
         }),
         || json!(EsChatMode::Follow.as_str()),
         |tx, who| {

@@ -56,6 +56,10 @@ const OPS_STAY: &[(&str, &str)] = &[
         "the Spanish chip is not offered on another PC's chat",
     ),
     (
+        "es_english",
+        "Spanish help is offered only on chats that run here",
+    ),
+    (
         "es_span",
         "Spanish help is offered only on chats that run here",
     ),
@@ -479,6 +483,11 @@ const FIELDS: &[(&str, &str, &str)] = &[
     ("ChatSendArgs", "origin", "a page's send crosses as page"),
     ("ChatSendArgs", "page_title", "crosses in page"),
     ("ChatSendArgs", "page_overview", "crosses in page"),
+    (
+        "ChatSendArgs",
+        "english",
+        "Spanish help is offered only on chats that run here",
+    ),
     ("ChatCreateArgs", "cwd", "the project there says the folder"),
     (
         "ChatCreateArgs",

@@ -415,7 +415,33 @@ impl Lexicon {
             Lang::Mixed
         }
     }
+
+    /// Whether the writer meant Spanish. [`detect_language`](Self::detect_language) is generous: a
+    /// short English message with a name or a slip in it ("i don't see it", "restart local") looks
+    /// mixed to it. This asks for a word or a sign that only Spanish has, or for more than one word
+    /// of plain Spanish.
+    pub fn meant_as_spanish(&self, text: &str) -> bool {
+        let lang = self.detect_language(text);
+        let toks = tokenize(text);
+        lang != Lang::English
+            && (text.contains(['¿', '¡'])
+                || toks
+                    .iter()
+                    .any(|t| PLAINLY_SPANISH.contains(&t.text.to_lowercase().as_str()))
+                || (lang == Lang::Spanish && (toks.len() > 1 || !text.is_ascii())))
+    }
 }
+
+/// Small words that English has no use for, and short answers that stand alone.
+const PLAINLY_SPANISH: &[&str] = &[
+    "el", "los", "las", "un", "una", "unos", "unas", "del", "al", "que", "qué", "y", "es", "está",
+    "esta", "este", "esto", "eso", "esa", "ese", "se", "su", "sus", "mi", "mis", "tu", "tus", "te",
+    "yo", "lo", "le", "les", "nos", "por", "para", "con", "como", "cómo", "pero", "porque",
+    "cuando", "donde", "dónde", "muy", "más", "hay", "ser", "estoy", "están", "tengo", "tiene",
+    "quiero", "puedo", "puedes", "hacer", "haz", "hola", "gracias", "vale", "sigue", "adelante",
+    "perfecto", "claro", "listo", "bueno", "buenos", "buenas", "sí", "también", "ahora", "aquí",
+    "nada",
+];
 
 /// Whether a word is one of the most common English words, without loading the word list.
 pub fn common_english(word: &str) -> bool {

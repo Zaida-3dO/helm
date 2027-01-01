@@ -14,6 +14,7 @@ import type { SubmissionOrigin } from "./SubmissionOrigin";
 import type { TelegramSent } from "./TelegramSent";
 import type { ToolCallSummary } from "./ToolCallSummary";
 import type { ToolSource } from "./ToolSource";
+import type { TypedEnglish } from "./TypedEnglish";
 import type { Usage } from "./Usage";
 import type { WatchedChat } from "./WatchedChat";
 
@@ -42,6 +43,10 @@ pageTitle?: string, pageOverview?: string,
  * as a small tag on the card. Absent for the user's own sends and older rows.
  */
 kind?: MessageKind, 
+/**
+ * For a row the user typed in another language: the English the agent got.
+ */
+english?: TypedEnglish, 
 /**
  * For a `wait-finished` note about a chat: the watched chat, so the card's short line can
  * name and link it. Absent otherwise and when that chat is already gone.

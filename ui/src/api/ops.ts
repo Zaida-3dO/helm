@@ -2,6 +2,7 @@
 
 import type { Api } from './client.ts';
 import { buildActionSend } from '../actions/send.ts';
+import { englishOf } from '../spanish/outgoing.ts';
 import type { ChatFindResult, ChatStack, QueueSummary, StackFindResult } from './generated/index.ts';
 import type {
   AttentionSummary,
@@ -63,8 +64,9 @@ export function chatOps(api: Api) {
     /** Find across every session of the stack: newest session first, newest row first, up to the most rows the host answers (`truncated` says more were left out). */
     stackFind: (chatId: string, query: string, includeActivity: boolean) =>
       api<StackFindResult>('stack_find', { chatId, query, includeActivity, limit: 200 }),
-    send: (chatId: string, submissionId: string, text: string, action: SendAction, draftRevision: number, extras: SendExtras = {}) =>
-      api<{ submission: Submission; chat: ChatRecord }>('chat_send', {
+    send: async (chatId: string, submissionId: string, text: string, action: SendAction, draftRevision: number, extras: SendExtras = {}) => {
+      const english = (extras.origin ?? 'composer') === 'composer' ? await englishOf(api, chatId, text) : undefined;
+      return api<{ submission: Submission; chat: ChatRecord }>('chat_send', {
         chatId,
         submissionId,
         text,
@@ -73,7 +75,9 @@ export function chatOps(api: Api) {
         ...(extras.origin ? { origin: extras.origin } : {}),
         ...(extras.attachments?.length ? { attachments: extras.attachments } : {}),
         ...(extras.context !== undefined ? { context: extras.context } : {}),
-      }),
+        ...(english ? { english } : {}),
+      });
+    },
     stop: (chatId: string) => api<{ status: string }>('chat_stop', { chatId }),
     submissionAction: (submissionId: string, action: SubmissionAction) =>
       api<{ submission: Submission }>('submission_action', { submissionId, action }),
@@ -127,14 +131,17 @@ export function chatOps(api: Api) {
     editOpen: (chatId: string, messageId: number) =>
       api<{ messageId: number; revision: number; text: string; hasAttachments?: boolean }>('message_edit_open', { chatId, messageId }),
     /** Replace a sent message and everything after it; the old branch is kept. */
-    resend: (chatId: string, messageId: number, revision: number, text: string) =>
-      api<{ submission: Submission; chat: ChatRecord }>('message_resend', {
+    resend: async (chatId: string, messageId: number, revision: number, text: string) => {
+      const english = await englishOf(api, chatId, text);
+      return api<{ submission: Submission; chat: ChatRecord }>('message_resend', {
         chatId,
         messageId,
         revision,
         submissionId: globalThis.crypto.randomUUID(),
         text,
-      }),
+        ...(english ? { english } : {}),
+      });
+    },
     /** Promote a side chat into an ordinary chat, or discard it. */
     resolveSideChat: (chatId: string, action: 'promote' | 'discard', confirmed?: boolean) =>
       api<ChatRecord | null>('side_chat_resolve', { chatId, action, ...(confirmed ? { confirmed } : {}) }),

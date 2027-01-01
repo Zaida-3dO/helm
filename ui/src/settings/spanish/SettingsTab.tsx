@@ -126,8 +126,8 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
   return (
     <div className="es-settings" data-testid="es-settings">
       <p className="es-note">
-        Spanish shows your chats, and what you write, in Spanish pitched just above your level. The agent never sees it: your chats stay in English, and the Spanish is made on this
-        computer, so no text is sent anywhere else. Only messages that arrive while it is on are put into Spanish; the ones already there stay in English unless you
+        Spanish shows your chats, and what you write, in Spanish pitched just above your level. What you write here in Spanish is put into English on its way
+        to the agent; if that fails, Helm tells you and sends it as you typed it. Messages are put into Spanish on this computer. What you look up, and what you write in Spanish, goes to the chat’s own model, which reads that chat anyway; in a pay-as-you-go chat it stays on this computer, so it costs nothing. Only messages that arrive while it is on are put into Spanish; the ones already there stay in English unless you
         ask for one.
       </p>
       {error && (
@@ -229,7 +229,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
       </SettingRow>
 
       <SettingRow
-        title={<>Model that makes the Spanish <Tooltip text="Pick one here if you like its Spanish better. It is always a model on this computer."><IconInfo size={13} /></Tooltip></>}
+        title={<>Model that makes the Spanish <Tooltip text="Pick one here if you like its Spanish better. It is always a model on this computer. Words you look up go to the chat’s own model, unless this one had their meaning ready."><IconInfo size={13} /></Tooltip></>}
         description="Automatic uses the model that is already loaded, or the smallest one that can be reached."
         testId="es-row-model"
       >
@@ -260,7 +260,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
 
       <SettingRow
         title={<>Offline translator <Tooltip text="A small translator from Mozilla that runs on the processor. Its files (54 MB) are downloaded once; no text is sent."><IconInfo size={13} /></Tooltip></>}
-        description="While the local model is busy or off, this gives you a quick, rougher translation. The model’s own replaces it. Lessons always need the model."
+        description="Answers at once when you look something up, and puts messages into Spanish while the local model is busy or off. It is rougher, like any machine translation, and a model’s own replaces it. Lessons always need the model."
         testId="es-row-offline"
       >
         <div className="es-offline">

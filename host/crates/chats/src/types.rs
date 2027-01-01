@@ -1271,6 +1271,10 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<MessageKind>,
+    /// For a row the user typed in another language: the English the agent got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub english: Option<TypedEnglish>,
     /// For a `wait-finished` note about a chat: the watched chat, so the card's short line can
     /// name and link it. Absent otherwise and when that chat is already gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1778,6 +1782,36 @@ pub struct Submission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub wait_chat: Option<WatchedChat>,
+    /// What the user typed in another language, in English: what the agent is given in the place of
+    /// `text`. Absent when the two are the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub english: Option<TypedEnglish>,
+}
+
+/// The English of a message the user typed in another language. The agent gets this; the
+/// transcript keeps what they typed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TypedEnglish {
+    pub text: String,
+    /// Made by the quick offline translator: the chat's own model did not answer.
+    #[serde(default)]
+    pub rough: bool,
+}
+
+impl TypedEnglish {
+    /// The words of a message for an agent: the English when there is one, else what was typed.
+    pub fn or<'a>(english: &'a Option<Self>, typed: &'a str) -> &'a str {
+        english.as_ref().map_or(typed, |e| &e.text)
+    }
+}
+
+impl Submission {
+    /// The message as an agent reads it.
+    pub fn for_agent(&self) -> &str {
+        TypedEnglish::or(&self.english, &self.text)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -2274,6 +2308,11 @@ pub struct ChatSendArgs {
     #[serde(default)]
     #[ts(optional)]
     pub kind: Option<MessageKind>,
+    /// For a composer send typed in another language: the English the agent gets in its place.
+    /// Ignored for any other origin.
+    #[serde(default)]
+    #[ts(optional)]
+    pub english: Option<TypedEnglish>,
 }
 
 /// Where a user's send came from. Every origin is still the user's own send
@@ -2546,6 +2585,10 @@ pub struct MessageResendArgs {
     pub revision: i64,
     pub submission_id: String,
     pub text: String,
+    /// The English the agent gets, when the edit was typed in another language.
+    #[serde(default)]
+    #[ts(optional)]
+    pub english: Option<TypedEnglish>,
 }
 
 /// `chat_rename`: a manual title, 1–512 bytes; it always wins over an automatic one.

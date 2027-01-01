@@ -988,7 +988,11 @@ async fn read_mirror_chat(
 
 /// One transcript row as the tool shows it, with the link and the excerpt cut.
 fn read_message_row(id: &str, r: &Value, cap: usize) -> Value {
-    let (text, truncated) = cut_bytes(r["text"].as_str().unwrap_or(""), cap);
+    let text = r["details"]["english"]["text"]
+        .as_str()
+        .or(r["text"].as_str())
+        .unwrap_or("");
+    let (text, truncated) = cut_bytes(text, cap);
     let message_id = r["id"].as_i64().unwrap_or(0);
     let mut m = json!({
         "messageId": message_id,
@@ -1132,13 +1136,14 @@ fn page_rows(
 ) -> rusqlite::Result<Vec<Value>> {
     let asc = where_id.starts_with("id >");
     let mut st = tx.prepare(&format!(
-        "SELECT id, role, text, tool_name, timestamp,
+        "SELECT id, role, {}, tool_name, timestamp,
              CASE WHEN json_valid(details) THEN json_extract(details, '$.from') END
          FROM messages
          WHERE chat_id = ?1 AND active = 1 AND {where_id}
            AND (role IN ('user', 'assistant') OR (?3 AND role = 'toolResult'))
            AND (text <> '' OR role = 'toolResult')
          ORDER BY id {} LIMIT ?4",
+        crate::store::AGENT_TEXT,
         if asc { "ASC" } else { "DESC" },
     ))?;
     let rows = st
@@ -1191,7 +1196,11 @@ fn read_local_query(
         .snapshot(|tx| {
             let mut hits: Vec<Value> = Vec::new();
             let mut st = tx.prepare(
-                "SELECT m.id, m.role, m.timestamp, snippet(message_search, 0, '[', ']', '…', 12)
+                // What was typed in another language is shown to an agent in English.
+                "SELECT m.id, m.role, m.timestamp,
+                        COALESCE(CASE WHEN json_valid(m.details)
+                                      THEN substr(json_extract(m.details, '$.english.text'), 1, 200) END,
+                                 snippet(message_search, 0, '[', ']', '…', 12))
                  FROM message_search s JOIN messages m ON m.id = s.rowid
                  WHERE message_search MATCH ?1 AND m.chat_id = ?2 AND m.active = 1
                  ORDER BY rank LIMIT ?3",
@@ -1639,6 +1648,7 @@ async fn send_to_mirror_chat(
                 context: None,
                 page_title: None,
                 page_overview: None,
+                english: None,
                 kind: Some(kind),
             },
             acting,

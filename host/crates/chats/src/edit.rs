@@ -293,6 +293,7 @@ pub fn stage(
             },
         )?;
         crate::sender::record_here(tx, &sid, &a.chat_id, now)?;
+        crate::submit::keep_english(tx, &sid, a.english.as_ref())?;
         carry_images(
             tx,
             attachments,

@@ -551,6 +551,20 @@ fn languages_are_told_apart() {
     for (text, want) in rows {
         assert_eq!(lex.detect_language(text), want, "{text}");
     }
+    // Only what was meant as Spanish is translated on its way to an agent, however mixed it looks.
+    for (text, want) in [
+        ("i don't see it", false),
+        ("restart local", false),
+        ("continue", false),
+        ("send this to José please", false),
+        ("vale", true),
+        ("reinicia la casa", true),
+        ("continúa", true),
+        ("quiero que fix the login", true),
+        ("¿is it ready?", false),
+    ] {
+        assert_eq!(lex.meant_as_spanish(text), want, "{text}");
+    }
 }
 
 #[test]

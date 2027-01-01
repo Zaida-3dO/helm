@@ -1,8 +1,8 @@
 //! The line of jobs for the translator, taken the most wanted first and, among equals, the newest
-//! first: what the reader is looking at now matters more than what scrolled past. Four workers take
-//! from it: one for message translations, one only for what a card waits for, one only for lessons,
-//! and one for what can wait for the model as long as it takes, so none of those holds a message or
-//! a card up.
+//! first: what the reader is looking at now matters more than what scrolled past. Each kind of work
+//! has workers of its own: message translations, what a card waits for, the better answers that
+//! follow a card's quick ones, lessons, and what can wait for the model as long as it takes. So none
+//! of those holds a message or a card up.
 //! Nothing starts on its own: every job comes from a message on screen, a click or a phone message.
 
 use std::collections::HashMap;
@@ -10,17 +10,23 @@ use std::sync::{Condvar, Mutex};
 
 /// The most jobs that wait; past it the least wanted is dropped (see [`Queue::push`]).
 pub const MAX_WAITING: usize = 30;
+/// The most better answers that wait. A pointer passing over a text opens one card after another,
+/// and only the last few are still worth a model's time.
+pub const MAX_BETTER: usize = 3;
 
 /// How wanted a job is, most first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Class {
-    /// A selection the reader asked to translate.
+    /// A selection the reader asked to translate, quickly.
     Span,
     /// A lesson the reader asked for: the dialog is open and waiting on it.
     Lesson,
     /// A word card's in-sentence answer: someone is looking at it now, so it goes ahead of the
     /// queued message translations.
     Word,
+    /// The chat's own model on a card: it takes the place of the quick answer. Two with one key never
+    /// run side by side.
+    Better,
     /// The reader's own message.
     Own,
     /// A reply on screen.
@@ -115,6 +121,15 @@ impl<J: Job> Queue<J> {
             job,
         });
         let mut pushed = Pushed::Queued;
+        if class == Class::Better {
+            let better = |e: &Entry<J>| e.class == Class::Better;
+            if g.waiting.iter().filter(|e| better(e)).count() > MAX_BETTER {
+                if let Some(i) = g.waiting.iter().position(better) {
+                    let gone = g.waiting.remove(i);
+                    pushed = Pushed::Displaced(gone.key, gone.job);
+                }
+            }
+        }
         // A full line drops the least wanted job, the oldest among equals: a newer rendering of
         // a message that has one first, then a reply, then the reader's own message. Never a
         // selection, a lesson, a phone message or a check of what the reader wrote: nothing on
@@ -153,6 +168,7 @@ impl<J: Job> Queue<J> {
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| takes(e.class))
+                .filter(|(_, e)| e.class != Class::Better || !g.running.contains_key(&e.key))
                 .min_by_key(|(_, e)| (e.class, std::cmp::Reverse(e.seq)))
                 .map(|(i, _)| i);
             if let Some(i) = best {
@@ -177,6 +193,9 @@ impl<J: Job> Queue<J> {
                 g.running.remove(key);
             }
         }
+        drop(g);
+        // One with the same key may have waited for this.
+        self.cv.notify_all();
     }
 
     /// Whether work with this key waits or runs.
@@ -255,6 +274,23 @@ mod tests {
         put(&q, Class::Lesson, "l", "l");
         put(&q, Class::Reply, "r", "r");
         assert_eq!(q.next(|c| matches!(c, Class::Span | Class::Word)).0, "w");
+
+        // Better answers: the newest first, one at a time for a card, and only the last few wait.
+        let better = |c| c == Class::Better;
+        put(&q, Class::Better, "b1", "a");
+        assert_eq!(q.next(better).0, "b1");
+        put(&q, Class::Better, "b1", "b");
+        put(&q, Class::Better, "b2", "c");
+        assert_eq!(q.next(better).0, "b2", "b1 is being asked about");
+        q.done("b1");
+        assert_eq!(q.next(better).0, "b1");
+        for k in ["b1", "b2"] {
+            q.done(k);
+        }
+        for k in ["b3", "b4", "b5"] {
+            put(&q, Class::Better, k, "x");
+        }
+        assert!(matches!(put(&q, Class::Better, "b6", "x"), Pushed::Displaced(k, _) if k == "b3"));
 
         // A full line drops the least wanted job, the oldest among equals: a newer rendering
         // before a reply, a reply before the reader's own, never a selection or a phone message.

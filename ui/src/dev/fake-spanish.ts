@@ -141,6 +141,7 @@ const INFO: Record<string, Reading[]> = {
   olvidado: [reading('olvidar', 277, 'verb', ['to forget', 'to leave behind, to forget', '[with le] to elude, to escape, to slip'], 'past participle')],
 };
 const UNITS: Record<string, string> = { olvidado: 'se me ha olvidado' };
+const OWNS: Record<string, string> = { olvidado: 'forgotten' };
 const MEANINGS: Record<string, string> = {
   olvidado: 'I forgot',
   ordenador: 'computer',
@@ -283,11 +284,15 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       }
       case 'es_events':
         return {};
+      case 'es_english': {
+        const text = String(a.text);
+        return { english: /[¿¡áéíóúñ]/i.test(text) ? `(in English) ${text}` : null, rough: false, failed: false };
+      }
       case 'es_span': {
         const id = ++spanSeq;
         const text = String(a.text);
-        const answer = (): EsSpanAnswer => ({ id, state: 'ready', text: a.to === 'en' ? `(in English) ${text}` : `(en español) ${text}`, reason: null, rough: true });
-        spans.set(id, { id, state: 'pending', text: null, reason: null, rough: false });
+        const answer = (): EsSpanAnswer => ({ id, state: 'ready', text: a.to === 'en' ? `(in English) ${text}` : `(en español) ${text}`, reason: null, rough: true, improving: true });
+        spans.set(id, { id, state: 'pending', text: null, reason: null, rough: false, improving: false });
         setTimeout(() => {
           spans.set(id, answer());
           ctx.emit({ kind: 'spanish', what: 'span', id });
@@ -295,7 +300,7 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
         return spans.get(id);
       }
       case 'es_span_get':
-        return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.', rough: false };
+        return spans.get(Number(a.id)) ?? { id: Number(a.id), state: 'failed', text: null, reason: 'That translation is gone.', rough: false, improving: false };
       case 'es_offline':
         return { ready: true, downloading: false, doneMb: 54, totalMb: 54, reason: null };
       case 'es_word_info': {
@@ -305,15 +310,17 @@ export function spanishFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       case 'es_word': {
         const words = (a.words as string[]) ?? [];
         // "viento" stays pending, to show the card's waiting state.
-        if (words.some((w) => w.toLowerCase() === 'viento')) return { sha: 'viento', state: 'pending', reason: null, units: [] };
+        if (words.some((w) => w.toLowerCase() === 'viento')) return { sha: 'viento', state: 'pending', reason: null, units: [], improving: true };
         return {
           sha: String(a.sentence),
           state: 'ready',
           reason: null,
+          improving: words.some((w) => w.toLowerCase() === 'coche'),
           units: words.map((w) => ({
             key: w,
             unit: UNITS[w.toLowerCase()] ?? w,
             meaning: MEANINGS[w.toLowerCase()] ?? `meaning of ${w}`,
+            own: OWNS[w.toLowerCase()] ?? null,
             other: OTHERS[w.toLowerCase()] ?? [],
             en: ENS[w.toLowerCase()] ?? null,
             rough: w.toLowerCase() === 'coche',

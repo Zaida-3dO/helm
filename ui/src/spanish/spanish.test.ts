@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, marksKey, splitWords, wordKey } from './decorate.ts';
-import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, originalFor, otherTranslations, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
+import { chipModel, clockText, endingSplit, enParts, formLine, lettersOf, nextFourAm, noteFor, NO_FLAGS, originalFor, otherTranslations, ownMeaning, readingFor, rowMenuIds, sentenceAt, sentencesOf, showsSpanish, snapOffsets, splitSentences, unitAt, unitParts, VOTE_REASONS, wordLines, type RowFlags } from './model.ts';
 import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
@@ -348,6 +348,19 @@ test('the other translations: a phrase takes the model\'s wordings, one word onl
   // A phrase: at most two, none that says the answer again, and never the dictionary's.
   assert.deepEqual(otherTranslations('hace viento', 'it is windy', ['it is windy', 'windy', 'there is wind', 'it blows', 'gusty'], [tener]), { title: 'Also', rows: ['there is wind', 'it blows'] });
   assert.equal(otherTranslations('me ha olvidado', 'I forgot', [], [tener]), null);
+  // A word that opens a phrase says its own meaning too: the model's, else the dictionary's only one.
+  const phrase = { key: 'ha', unit: 'se ha emparejado', own: null };
+  const ha = reading('haber', 'to have', 'to exist');
+  for (const [unit, readings, want] of [
+    [{ ...phrase, own: 'has' }, [ha], 'has'],
+    [phrase, [ha], 'to have'],
+    [phrase, [ha, reading('otro', 'other')], null],
+    [phrase, [], null],
+    [{ key: 'ha', unit: 'ha', own: 'has' }, [ha], null],
+    [undefined, [ha], null],
+  ] as const) {
+    assert.equal(ownMeaning(unit, readings), want);
+  }
 });
 
 test('the card cuts sentences, snaps selections and reads the answer', () => {
@@ -359,9 +372,13 @@ test('the card cuts sentences, snaps selections and reads the answer', () => {
   assert.deepEqual(splitSentences('Ejecuta `cargo build. test` y listo.').map((s) => s.text), ['Ejecuta `cargo build. test` y listo.']);
   assert.deepEqual(splitSentences('Corre ⟦1⟧. Luego.').map((s) => s.text), ['Corre ⟦1⟧.', 'Luego.']);
   assert.deepEqual(splitSentences('La casa y la casa son casas.').map((s) => s.text), ['La casa y la casa son casas.']);
-  // Snapping: a word even partly covered counts, wholly.
+  // Snapping: a word with a letter covered counts, wholly.
   const text = 'Se me ha olvidado la llave.';
-  assert.deepEqual(snapOffsets(text, 8, 12), [6, 17], 'ha ol covers parts of "ha" and "olvidado"');
+  assert.deepEqual(snapOffsets(text, 7, 12), [6, 17], 'a olv covers parts of "ha" and "olvidado"');
+  // Only a word with a letter selected: the space a double click takes along brings in nothing.
+  for (const [from, to, want] of [[9, 18, 'olvidado '], [8, 17, ' olvidado'], [12, 18, 'olvidado '], [8, 19, ' olvidado la'], [5, 6, ' ']] as const) {
+    assert.equal(text.slice(...snapOffsets(text, from, to)), want, `${from} to ${to}`);
+  }
   const at = sentenceAt(splitSentences(text), ...snapOffsets(text, 8, 12));
   assert.equal(at?.text, text);
   // The English with the marked part, and nothing when the answer pointed at no part.

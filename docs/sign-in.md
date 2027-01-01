@@ -10,6 +10,8 @@ read and sets `CLAUDE_CODE_OAUTH_TOKEN` on the claude child only.
 
 - **Who receives it:** the worker or helper that launches claude, and that claude child with everything the child starts. Its
   hooks, its Bash commands and, with tools set to Full, its own native MCP servers all inherit the child's environment.
+- **Small jobs too:** a helper that asks Claude for one answer (a title, a word looked up in a Claude chat, what was typed there in
+  Spanish) is launched the same way, with no tools, settings or history. A job that names a local server never gets the token.
 - **Who never does:** Helm's own MCP client and the servers it starts (`HELM_CLAUDE_TOKEN` is stripped from them), a chat on a
   local model, an API-key launch, any command line or log line, and the usage meter.
 

@@ -171,10 +171,13 @@ pub struct EsWordUnit {
     pub unit: String,
     /// What the unit means in this sentence.
     pub meaning: String,
+    /// What the word asked about means by itself, when the unit is more than it.
+    #[serde(default)]
+    pub own: Option<String>,
     /// Other meanings the unit can have elsewhere, never repeating `meaning`.
     pub other: Vec<String>,
     pub en: Option<String>,
-    /// From the offline translator: the local model's answer replaces it.
+    /// The quick one, from the offline translator: the chat's own model replaces it.
     #[serde(default)]
     pub rough: bool,
 }
@@ -187,6 +190,8 @@ pub struct EsWordMeaning {
     pub state: EsRenderState,
     pub reason: Option<String>,
     pub units: Vec<EsWordUnit>,
+    /// The chat's own model is being asked for a better answer than a rough one here.
+    pub improving: bool,
 }
 
 /// A selection translated on its own.
@@ -198,9 +203,24 @@ pub struct EsSpanAnswer {
     pub state: EsRenderState,
     pub text: Option<String>,
     pub reason: Option<String>,
-    /// From the offline translator.
+    /// The quick one, from the offline translator.
     #[serde(default)]
     pub rough: bool,
+    /// The chat's own model is being asked for a better one.
+    #[serde(default)]
+    pub improving: bool,
+}
+
+/// What the reader typed, in English for the agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsEnglish {
+    /// None when there is nothing to put into English (or it could not be, see `failed`).
+    pub english: Option<String>,
+    /// From the offline translator: the chat's own model did not answer.
+    pub rough: bool,
+    /// It is Spanish and nothing could put it into English: it goes as it was typed.
+    pub failed: bool,
 }
 
 /// Where the offline translator's download stands.
@@ -409,10 +429,12 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     // Nothing else references these, so their files are written by name.
     EsWordMeaning::export_all_to(dir).map_err(|e| e.to_string())?;
     EsOffline::export_all_to(dir).map_err(|e| e.to_string())?;
+    EsEnglish::export_all_to(dir).map_err(|e| e.to_string())?;
     crate::render::speech::EsSpeechState::export_all_to(dir).map_err(|e| e.to_string())?;
     EsLessonAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
     Ok([
         EsCheck::ident(),
+        EsEnglish::ident(),
         EsFix::ident(),
         EsLessonAnswer::ident(),
         EsLessonBlock::ident(),

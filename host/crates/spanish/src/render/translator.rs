@@ -1,9 +1,12 @@
 //! Who does the translating, and how a job finds its model.
 //!
-//! Translation runs on a local model server set up in Helm, reached on this computer: the job names
-//! the server's loopback address and the helper refuses any job without one. When no local model can
-//! be asked, or it is busy, the offline translator stands in: a small engine on the processor, whose
-//! files [`super::offline`] downloads once. Neither sends a text anywhere.
+//! Messages are put into Spanish by a local model server set up in Helm, reached on this computer.
+//! What belongs to one chat (a word or a selection looked up in it, what the reader types into it)
+//! goes to that chat's own model, which reads the chat anyway: the same local server, or Claude,
+//! through the unmodified `claude` program and the reader's own sign-in. A job says which of the two
+//! it is for, and the helper refuses one that does not. The offline translator answers a card first
+//! and stands in when no model can be asked: a small engine on the processor, whose files
+//! [`super::offline`] downloads once; it sends nothing anywhere.
 //!
 //! [`Translator`] is the seam the rest of the part works through. [`HelperTranslator`] runs the
 //! translate helper through the chat runtime's spawner. [`FixtureTranslator`] answers from a
@@ -27,6 +30,10 @@ pub trait Translator: Send + Sync {
     /// `localBaseUrl`, `localKey` and the window sizes. `preferred` is the model the reader chose,
     /// when they chose one. An `Err` is a plain sentence for the reader.
     fn route(&self, preferred: Option<&str>) -> Result<Value, String>;
+
+    /// The way to a chat's own model: on a local server when the chat has a `provider`, else Claude,
+    /// which is marked `claude` and has no address.
+    fn route_chat(&self, provider: Option<&str>, model: Option<&str>) -> Result<Value, String>;
 
     /// Run one translate job and answer the helper's JSON line. An `Err` is a plain sentence.
     fn run(&self, job: &Value) -> Result<Value, String>;
@@ -111,6 +118,39 @@ pub struct HelperTranslator {
     offline: Option<HelperOffline>,
 }
 
+/// The way to `model` on a local server. A refusal (the graphics-card hold, a server that is off) is
+/// a sentence for the reader.
+fn local_route(lm: &dyn LocalModels, server_id: &str, model: &str) -> Result<Value, String> {
+    let server = lm.server(server_id, model, None)?;
+    let mut route = json!({
+        "model": model,
+        "localBaseUrl": server.base_url,
+        "localKey": server.key,
+    });
+    if let Some(n) = server.context_tokens {
+        route["localContextTokens"] = json!(n);
+    }
+    if let Some(n) = server.max_output_tokens {
+        route["localMaxOutputTokens"] = json!(n);
+    }
+    Ok(route)
+}
+
+/// The way to Claude for a chat on `model`. A few lines need none of the long context a model may be
+/// picked with.
+pub(super) fn claude_route(model: Option<&str>) -> Value {
+    let model = model
+        .map(|m| m.trim().trim_end_matches("[1m]"))
+        .filter(|m| !m.is_empty())
+        .unwrap_or("default");
+    json!({ "claude": true, "model": model })
+}
+
+/// Whether a job or a route is for Claude.
+pub(super) fn is_claude(job: &Value) -> bool {
+    job["claude"] == json!(true)
+}
+
 impl HelperTranslator {
     /// `profile_dir` is where the offline translator keeps its files; without one there is none.
     pub fn new(rt: ChatRuntime, profile_dir: Option<&Path>) -> Self {
@@ -142,19 +182,20 @@ impl Offline for HelperOffline {
     }
 
     fn translate(&self, text: &str, to: &str, mark: Option<&str>) -> Result<Value, String> {
-        let lane = if text.len() > SHORT {
-            &self.long
-        } else {
-            &self.short
-        };
+        let long = text.len() > SHORT;
+        let lane = if long { &self.long } else { &self.short };
         let _one = lane.lock().unwrap_or_else(|p| p.into_inner());
-        let job = json!({
+        let mut job = json!({
             "task": "offline",
             "text": text,
             "to": to,
             "mark": mark,
             "dir": self.files.dir(),
         });
+        // Somebody waits on a short one: a run that is stuck does not hold them for long.
+        if !long {
+            job["wholeMs"] = json!(10_000);
+        }
         answer_of(self.rt.spawner().run_translate(&job)?)
     }
 
@@ -185,30 +226,25 @@ impl Translator for HelperTranslator {
         let chosen = choose_model(&*lm, preferred).ok_or(NO_LOCAL_MODEL)?;
         let (server_id, model) = helm_chats::local::split(&chosen.id)
             .ok_or("The local model list gave a name Helm cannot read.")?;
-        // A refusal here (the graphics-card hold, a server that is off) is a sentence for the reader.
-        let server = lm.server(server_id, model, None)?;
-        let mut route = json!({
-            "model": model,
-            "localBaseUrl": server.base_url,
-            "localKey": server.key,
-        });
-        if let Some(n) = server.context_tokens {
-            route["localContextTokens"] = json!(n);
-        }
-        if let Some(n) = server.max_output_tokens {
-            route["localMaxOutputTokens"] = json!(n);
-        }
-        Ok(route)
+        local_route(&*lm, server_id, model)
+    }
+
+    fn route_chat(&self, provider: Option<&str>, model: Option<&str>) -> Result<Value, String> {
+        let Some(server_id) = provider else {
+            return Ok(claude_route(model));
+        };
+        let lm = self.rt.local_models().ok_or(NO_LOCAL_MODEL)?;
+        local_route(&*lm, server_id, model.ok_or(NO_LOCAL_MODEL)?)
     }
 
     fn run(&self, job: &Value) -> Result<Value, String> {
-        // The helper refuses it too; the host never starts a job that could go anywhere else.
+        // The helper refuses it too; a job that lost its address never ends up somewhere else.
         let local = job
             .get("localBaseUrl")
             .and_then(Value::as_str)
             .is_some_and(|u| !u.trim().is_empty());
-        if !local {
-            return Err("A translation only runs on a local model server.".into());
+        if local == is_claude(job) {
+            return Err("The translation does not say which model it is for.".into());
         }
         answer_of(self.rt.spawner().run_translate(job)?)
     }
@@ -264,6 +300,10 @@ impl Translator for NoTranslator {
         Err(NO_LOCAL_MODEL.into())
     }
 
+    fn route_chat(&self, _provider: Option<&str>, _model: Option<&str>) -> Result<Value, String> {
+        Err(NO_LOCAL_MODEL.into())
+    }
+
     fn run(&self, _job: &Value) -> Result<Value, String> {
         Err("Helm cannot translate here.".into())
     }
@@ -274,6 +314,9 @@ struct Rule {
     contains: String,
     #[serde(default)]
     task: Option<String>,
+    /// How long the answer takes.
+    #[serde(default)]
+    slow_ms: u64,
     answer: Value,
 }
 
@@ -309,13 +352,20 @@ impl Translator for FixtureTranslator {
         Ok(json!({ "model": "fixture", "localBaseUrl": "http://127.0.0.1:0" }))
     }
 
+    fn route_chat(&self, _provider: Option<&str>, _model: Option<&str>) -> Result<Value, String> {
+        self.route(None)
+    }
+
     fn run(&self, job: &Value) -> Result<Value, String> {
         let text = job.get("text").and_then(Value::as_str).unwrap_or("");
         let task = job.get("task").and_then(Value::as_str).unwrap_or("");
         self.rules
             .iter()
             .find(|r| text.contains(&r.contains) && r.task.as_deref().is_none_or(|t| t == task))
-            .map(|r| r.answer.clone())
+            .map(|r| {
+                std::thread::sleep(std::time::Duration::from_millis(r.slow_ms));
+                r.answer.clone()
+            })
             .ok_or_else(|| "The test translator has no answer for this text.".to_owned())
     }
 

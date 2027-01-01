@@ -1,25 +1,30 @@
 // The Spanish layer's translator. The host starts this helper once per job: a rendering of a
-// message, a check of the learner's own Spanish, or a selection translated on its own.
+// message, a check of the learner's own Spanish, what they typed put into English, a word or a
+// selection explained, or a part of a lesson.
 //
 // - The helper is plain: it builds the prompt from the job, asks once (and once more with a
 //   stricter ask when the answer is not in the form asked) and returns what it parsed. Which
 //   words are protected, which mode a message gets and whether a rendering is good enough are
 //   all decided by the host.
-// - It runs only on a local model server. A job without a loopback address is refused, so
-//   nothing here can reach any other model. With no server to ask, the host uses `offline.ts`.
+// - The host names where a job runs: a local model server by its loopback address, or `claude: true`
+//   for what belongs to a chat on Claude. A job with neither is refused, so nothing leaves this
+//   computer by mistake. With no model to ask, the host uses `offline.ts`.
 // - The launch reuses the titles helper's print-mode call: the unmodified `claude` binary in a
-//   fresh empty folder, no tools, no MCP servers, thinking off, and the server's key in the
-//   environment variable the host hands over.
+//   fresh empty folder, one line in the place of its own instructions, no tools, no MCP servers,
+//   no history, thinking off, and the sign-in or the server's key in the environment variable the
+//   host hands over.
 // - The parsers are lenient: tags in any case, chatter around them dropped, a "thinking" block
 //   ignored, list lines with odd separators or missing parts skipped.
 
 import { askClaude, type TitleJob } from "../../titles/src/title.ts";
 import {
   checkPrompt,
+  englishPrompt,
   lessonPartsPrompt,
   lessonSectionPrompt,
   renderPrompt,
   spanPrompt,
+  SYSTEM,
   wordPrompt,
   type Feedback,
   type LessonFeedback,
@@ -30,7 +35,7 @@ import {
 } from "./prompt.ts";
 
 export interface TranslateJob {
-  task: "render" | "check" | "span" | "word" | "lesson_parts" | "lesson_section";
+  task: "render" | "check" | "english" | "span" | "word" | "lesson_parts" | "lesson_section";
   /** The text: the message with placeholders, the learner's Spanish, the selection, or the part
    * a lesson section explains. */
   text: string;
@@ -59,8 +64,10 @@ export interface TranslateJob {
   timeoutMs?: number;
   /** Milliseconds for all the attempts together: past it the job answers with what it has. */
   wholeMs?: number;
-  /** The model and the local route; the host always sets them. */
+  /** The model, and where it is: a local server's address, or `claude`. The host always says. A
+   * Claude chat that names no model leaves it out. */
   model?: string;
+  claude?: boolean;
   localBaseUrl?: string;
   localContextTokens?: number;
   localMaxOutputTokens?: number;
@@ -89,6 +96,8 @@ export interface WordUnit {
   key: string;
   unit: string;
   meaning: string;
+  /** What the word asked about means by itself, when the unit is more than it. */
+  own?: string;
   other: string[];
   en: string | null;
 }
@@ -129,6 +138,7 @@ export const GRAMMAR_FEATURES = [
 export const TIMEOUTS: Record<TranslateJob["task"], number> = {
   render: 35_000,
   check: 25_000,
+  english: 15_000,
   span: 20_000,
   word: 20_000,
   // A lesson section thinks (the quick parts call does not): 25 to 40 s on an idle server, with
@@ -164,6 +174,19 @@ export function block(raw: string, tag: string, until: string[] = []): string | 
 /** A reasoning block some models print before the answer is not part of it. */
 export function withoutThinking(raw: string): string {
   return raw.replace(/<think(?:ing)?\s*>[\s\S]*?<\/think(?:ing)?\s*>/gi, "").replace(/^[\s\S]*?<\/think(?:ing)?\s*>/i, "");
+}
+
+/** The last whole `<tag>…</tag>`: one written while thinking aloud comes before the answer's own. */
+function lastBlock(raw: string, tag: string): string | null {
+  const all = [...raw.matchAll(new RegExp(`<${tag}\\s*>([\\s\\S]*?)</${tag}\\s*>`, "gi"))];
+  return all.at(-1)?.[1]?.trim() || null;
+}
+
+/** What the reader typed, in English. Only in the tags asked for: it goes to an agent as their
+ * words, so nothing else a model said may pass for it. */
+export function parseEnglish(raw: string): SpanAnswer | null {
+  const text = lastBlock(withoutThinking(raw), "english");
+  return text ? { text } : null;
 }
 
 /** Lines of `a | b | c`: the trimmed fields of each, skipping blank lines and lines of one field. */
@@ -345,6 +368,9 @@ export function disagrees(unit: string, meaning: string, en: string | null, sent
   return false;
 }
 
+/** The longest a word's own meaning may be, in words: past it, it explains rather than translates. */
+const MAX_OWN_WORDS = 6;
+
 /** The word call's answer: only the entries asked about, with a unit made of the sentence's words
  * that carries the word, and a meaning; an answer with nothing left is not an answer. */
 export function parseWord(raw: string, asked: string[], sentence = ""): WordAnswer | null {
@@ -393,7 +419,9 @@ export function parseWord(raw: string, asked: string[], sentence = ""): WordAnsw
       }
     }
     if (disagrees(unit, meaning, en, sentence)) unsure.push(key);
-    out.push({ key, unit, meaning, other, en });
+    const own = typeof o.word === "string" ? plain(o.word.trim()).split(/\s*;\s*|\s+\/\s+/)[0]!.trim() : "";
+    const wider = spanishWords(unit).length > spanishWords(key).length;
+    out.push({ key, unit, meaning, ...(wider && own && own.split(/\s+/).length <= MAX_OWN_WORDS ? { own } : {}), other, en });
   }
   if (!out.length) return null;
   return unsure.length ? { words: out, unsure } : { words: out };
@@ -437,10 +465,16 @@ export async function answerWord(
   return first ? { words: unmarked(first) } : { error: last };
 }
 
-export function parseSpan(raw: string): SpanAnswer | null {
+/** How a model that thinks aloud opens, without the tags that would say so. */
+const THINKING_ALOUD = /^\W*(thinking\b|the user (wants|is asking|asks|wrote)|(okay|ok|alright|let me|i need to|we need to)\b[^.]*\b(translat|user))/i;
+
+/** A selection's translation: what stands in the tags asked for. An answer with no tags is taken only
+ * when it can be one: `source` says how long the text was, and a model thinking aloud writes more. */
+export function parseSpan(raw: string, source = ""): SpanAnswer | null {
   let t = withoutThinking(raw).trim();
-  const inside = block(t, "text") ?? block(t, "translation");
+  const inside = lastBlock(t, "translation") ?? block(t, "text");
   if (inside) t = inside;
+  else if (THINKING_ALOUD.test(t) || (source && t.length > source.length * 3 + 60)) return null;
   t = t.replace(/<\/?[a-z]+\s*>/gi, "").replace(/^["'“”‘’«»\s]+|["'“”‘’«»\s]+$/g, "");
   return t ? { text: t } : null;
 }
@@ -490,16 +524,16 @@ export function parseLessonSection(raw: string): LessonSectionAnswer | null {
 /** Ask the model, then once more with a stricter ask when the answer was not in the form asked. */
 export async function translate(job: TranslateJob): Promise<Answer> {
   try {
-    if (!job.localBaseUrl || !String(job.localBaseUrl).trim()) {
-      return { error: "the translator only runs on a local model server" };
-    }
-    if (!job.model || !String(job.model).trim()) return { error: "the translator needs a local model name" };
+    const local = !!job.localBaseUrl && !!String(job.localBaseUrl).trim();
+    if (!local && job.claude !== true) return { error: "the job does not say where it runs" };
+    if (local && !String(job.model ?? "").trim()) return { error: "the translator needs a local model name" };
     if (typeof job.text !== "string" || !job.text.trim()) return { error: "there is nothing to translate" };
     if (job.text.length > MAX_TEXT_CHARS) return { error: "the text is too long to translate" };
     const task = job.task;
     if (
       task !== "render" &&
       task !== "check" &&
+      task !== "english" &&
       task !== "span" &&
       task !== "word" &&
       task !== "lesson_parts" &&
@@ -508,14 +542,15 @@ export async function translate(job: TranslateJob): Promise<Answer> {
       return { error: "unknown task" };
     const asked = { ...job, timeoutMs: job.timeoutMs ?? TIMEOUTS[task] } as TranslateJob;
     const ends = job.wholeMs ? Date.now() + job.wholeMs : Infinity;
-    const ask = (sent: TranslateJob, prompt: string, opts?: { think: boolean }): Promise<string> => {
+    const ask = (sent: TranslateJob, prompt: string, opts: { think?: boolean } = {}): Promise<string> => {
       const timeoutMs = Math.min(asked.timeoutMs ?? Infinity, ends - Date.now());
       if (timeoutMs <= 0) return Promise.reject(new Error("timed out"));
-      return askClaude({ ...sent, timeoutMs } as unknown as TitleJob, prompt, opts);
+      return askClaude({ ...sent, timeoutMs } as unknown as TitleJob, prompt, { ...opts, system: SYSTEM });
     };
     if (task === "word") return await answerWord(asked, (prompt) => ask(asked, prompt));
     const prompt = (strict: boolean): string => {
       if (task === "check") return checkPrompt(job.text, strict);
+      if (task === "english") return englishPrompt(job.text, strict);
       if (task === "span") return spanPrompt(job.text, job.to === "en" ? "en" : "es", job.band ?? "A1", strict);
       if (task === "lesson_parts") return lessonPartsPrompt(asked.text, asked.sentence ?? null, asked.english ?? null, strict);
       if (task === "lesson_section") {
@@ -547,8 +582,10 @@ export async function translate(job: TranslateJob): Promise<Answer> {
             ? parseRender(raw)
             : task === "check"
               ? parseCheck(raw)
-              : task === "span"
-                ? parseSpan(raw)
+              : task === "english"
+                ? parseEnglish(raw)
+                : task === "span"
+                ? parseSpan(raw, job.text)
                 : task === "lesson_parts"
                   ? parseLessonParts(raw)
                   : parseLessonSection(raw);

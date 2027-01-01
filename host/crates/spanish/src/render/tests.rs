@@ -5,7 +5,9 @@ use super::phone::PhoneOut;
 use super::plan::{chunks, clip, own_text, plan, Kind};
 use super::protect::{placeholders, protect, restore, RestoreError, Span, SpanKind};
 use super::service::{Config, RenderOpts, Renderer};
-use super::translator::{FixtureTranslator, Offline, Translator, NO_LOCAL_MODEL};
+use super::translator::{
+    claude_route, is_claude, FixtureTranslator, Offline, Translator, NO_LOCAL_MODEL,
+};
 use super::types::{EsFix, EsMode, EsOffline, EsRenderState};
 use crate::learner::types::{Band, EsChatMode, Lang, LongReplies};
 use crate::learner::{load_cell, Learner};
@@ -643,6 +645,8 @@ struct Script {
     /// The model's server does not answer, or every job sent to it fails.
     gone: AtomicBool,
     fails: AtomicBool,
+    /// Claude does not answer.
+    claude_down: AtomicBool,
     /// There is an offline translator, and its files are here.
     offline: AtomicBool,
 }
@@ -707,14 +711,29 @@ impl Translator for Script {
         Ok(json!({"model": "m", "localBaseUrl": "http://127.0.0.1:1"}))
     }
 
+    fn route_chat(&self, provider: Option<&str>, model: Option<&str>) -> Result<Value, String> {
+        match provider {
+            Some(helm_chats::local::PAID_PROVIDER) => panic!("a paid model was asked"),
+            Some(_) => self.route(None),
+            None => Ok(claude_route(model)),
+        }
+    }
+
     fn run(&self, job: &Value) -> Result<Value, String> {
         self.calls.lock().unwrap().push(job.clone());
-        if self.fails.load(Ordering::SeqCst) {
+        if self.fails.load(Ordering::SeqCst)
+            || (is_claude(job) && self.claude_down.load(Ordering::SeqCst))
+        {
             return Err("timed out".into());
         }
         let text = job["text"].as_str().unwrap_or("");
         match job["task"].as_str().unwrap_or("") {
             "span" => Ok(json!({"text": "la casa"})),
+            "english" => Ok(json!({ "text": match text {
+                _ if text.contains("SLIPS") => "I lost it".to_owned(),
+                _ if text.contains("emparejado") => text.to_owned(),
+                _ => format!("In English {}", if text.contains('⟦') { "⟦1⟧" } else { "it is" }),
+            }})),
             "check" => Ok(json!({
                 "fixed": "¿Yo quiero café, por favor?",
                 "words": [
@@ -1023,6 +1042,7 @@ fn world_of(prepare: bool, busy_max: Duration) -> World {
             busy_every: Duration::from_millis(5),
             busy_max,
             grace: Duration::from_millis(10),
+            card_wait: busy_max,
             struck_ms: 30,
             snapshot_ttl_ms: 0,
             prepare,
@@ -1331,7 +1351,7 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     assert!(w.wait());
     assert_eq!(w.script.calls().len(), calls);
     // A selection is being looked at, so it never waits.
-    let asked = w.r.span(&w.pid, "the dog", "en", None).unwrap();
+    let asked = w.r.span(&w.pid, "the dog", "en", None, None).unwrap();
     assert!(w.wait());
     assert_eq!(
         w.r.span_get(&w.pid, asked.id).unwrap().state,
@@ -1546,60 +1566,116 @@ fn a_card_and_the_phone_get_the_rough_answer_first_and_the_better_one_after() {
     };
     slots(0);
 
-    // A selection: rough at once, and the model's when it is picked again.
-    let asked = w.r.span(&w.pid, "the `big` house", "es", None).unwrap();
-    assert!(w.wait());
-    let got = w.r.span_get(&w.pid, asked.id).unwrap();
+    // A selection: the quick answer at once, and then the model's in its place.
+    let asked =
+        w.r.span(&w.pid, "the `big` house", "es", None, None)
+            .unwrap();
+    let span = |id| w.r.span_get(&w.pid, id).unwrap();
+    wait_for("a quick answer", &|| span(asked.id).rough);
+    let got = span(asked.id);
     assert_eq!(
-        (got.rough, got.text.as_deref()),
+        (got.improving, got.text.as_deref()),
         (true, Some("Rápido: the `big` house"))
     );
     slots(1);
-    let picked = w.r.span(&w.pid, "the `big` house", "es", None).unwrap();
-    assert!(picked.rough && picked.state == EsRenderState::Ready);
+    wait_for("the better answer", &|| !span(asked.id).rough);
     assert!(w.wait());
-    let got = w.r.span_get(&w.pid, asked.id).unwrap();
-    assert_eq!((got.rough, got.text.as_deref()), (false, Some("la casa")));
+    let got = span(asked.id);
+    assert_eq!(
+        (got.improving, got.text.as_deref()),
+        (false, Some("la casa"))
+    );
 
-    // A word: the same, its better meaning made without being asked for.
+    // A word: the same.
     slots(0);
-    let word = || {
-        let words = ["habló".to_owned()];
-        w.r.word_meaning(&w.pid, "El psicólogo habló.", &words, None, None)
+    let word = |sentence: &str, word: &str, chat: Option<&str>| {
+        w.r.word_meaning(&w.pid, sentence, &[word.to_owned()], None, chat)
             .unwrap()
     };
-    assert_eq!(word().state, EsRenderState::Pending);
-    wait_for("a rough word", &|| word().state == EsRenderState::Ready);
-    let unit = word().units.remove(0);
-    assert_eq!((unit.rough, unit.meaning.as_str()), (true, "quick habló"));
+    let spoke = || word("El psicólogo habló.", "habló", None);
+    assert_eq!(spoke().state, EsRenderState::Pending);
+    wait_for("a quick word", &|| spoke().state == EsRenderState::Ready);
+    let got = spoke();
+    assert!(got.improving && got.units[0].rough);
+    assert_eq!(got.units[0].meaning, "quick habló");
     slots(1);
-    wait_for("the better word", &|| !word().units[0].rough);
-    assert_eq!(word().units[0].meaning, "meaning of habló");
+    wait_for("the better word", &|| !spoke().units[0].rough);
+    assert!(w.wait());
+    assert!(!spoke().improving);
+    assert_eq!(spoke().units[0].meaning, "meaning of habló");
 
-    // One the model cannot do better is left as it is for a while, and says nothing of it: an open
-    // card would ask again each time.
-    slots(0);
-    let other = || {
-        let words = ["llegó".to_owned()];
-        w.r.word_meaning(&w.pid, "El tren llegó.", &words, None, None)
-            .unwrap()
-    };
-    other();
-    wait_for("another rough word", &|| {
-        other().state == EsRenderState::Ready
-    });
+    // One the model cannot do better is asked once and then left as it is for a while: an open
+    // card would ask again each time it looks.
     w.script.fails.store(true, Ordering::SeqCst);
-    let (calls, told) = (w.script.calls().len(), w.events_of("word").len());
-    slots(1);
-    wait_for("a failed try", &|| w.script.calls().len() > calls);
-    assert!(w.wait());
+    let calls = w.script.calls().len();
+    let came = || word("El tren llegó.", "llegó", None);
+    came();
     for _ in 0..3 {
-        assert!(other().units[0].rough);
         assert!(w.wait());
+        let got = came();
+        assert!(got.units[0].rough && !got.improving);
     }
     assert_eq!(w.script.calls().len(), calls + 1);
-    assert_eq!(w.events_of("word").len(), told);
     w.script.fails.store(false, Ordering::SeqCst);
+
+    // In a chat on Claude the better answer is Claude's, however busy the local model is: the job
+    // names the chat's model and no server.
+    slots(0);
+    let rain = || word("Ayer llovió.", "llovió", Some("c1"));
+    rain();
+    assert!(w.wait());
+    assert_eq!(rain().units[0].meaning, "meaning of llovió");
+    let asked = w.r.span(&w.pid, "the cat", "es", Some("c1"), None).unwrap();
+    assert!(w.wait());
+    assert_eq!(span(asked.id).text.as_deref(), Some("la casa"));
+    for job in w.script.calls().iter().rev().take(2) {
+        assert_eq!(
+            (&job["claude"], &job["model"]),
+            (&json!(true), &json!("default"))
+        );
+        assert!(job.get("localBaseUrl").is_none());
+    }
+    // Claude does not answer: the quick one stays. With no offline translator the local model is
+    // asked instead, and with that gone too the card says why.
+    w.script.claude_down.store(true, Ordering::SeqCst);
+    let asked =
+        w.r.span(&w.pid, "the bird", "es", Some("c1"), None)
+            .unwrap();
+    assert!(w.wait());
+    let got = span(asked.id);
+    assert!(got.rough && !got.improving);
+    w.script.offline.store(false, Ordering::SeqCst);
+    let snow = || word("Ayer nevó.", "nevó", Some("c1"));
+    snow();
+    assert!(w.wait());
+    assert_eq!(snow().units[0].meaning, "meaning of nevó");
+    w.script.no_model.store(true, Ordering::SeqCst);
+    let hail = || word("Ayer granizó.", "granizó", Some("c1"));
+    hail();
+    assert!(w.wait());
+    let got = hail();
+    assert_eq!(got.state, EsRenderState::Waiting);
+    assert_eq!(
+        got.reason.as_deref(),
+        Some("Claude did not answer in time.")
+    );
+    w.script.no_model.store(false, Ordering::SeqCst);
+    w.script.claude_down.store(false, Ordering::SeqCst);
+    w.script.offline.store(true, Ordering::SeqCst);
+
+    // A chat billed for each answer is never asked: the local model is.
+    slots(1);
+    let billed = |provider: Option<&str>| {
+        let sql = "UPDATE chats SET provider = ?1, model = ?1 WHERE id = 'c1'";
+        w.db.write(|tx| tx.execute(sql, [provider])).unwrap();
+    };
+    billed(Some(helm_chats::local::PAID_PROVIDER));
+    let wind = || word("Ayer sopló.", "sopló", Some("c1"));
+    wind();
+    assert!(w.wait());
+    assert_eq!(wind().units[0].meaning, "meaning of sopló");
+    assert_eq!(w.script.calls().last().unwrap()["model"], json!("m"));
+    billed(None);
 
     // The phone is sent both, and the better one once.
     let phone = Arc::new(FakePhone::default());
@@ -1710,12 +1786,96 @@ fn a_slot_is_free_when_one_is_idle_and_nothing_is_queued() {
 }
 
 #[test]
+fn what_the_reader_types_in_spanish_goes_out_in_english() {
+    let w = offline_world();
+    let down = |on| w.script.claude_down.store(on, Ordering::SeqCst);
+    let sent = |text: &str| {
+        let e = w.r.to_english(&w.pid, "c1", text);
+        (e.english, e.rough, e.failed)
+    };
+    let said = |t: &str| Some(t.to_owned());
+    let spanish = "¿Yo quiero un café por favor?";
+    let code = "Por favor ejecuta `cargo test` para mí ahora";
+    for (name, claude_gone, text, want) in [
+        (
+            "Spanish",
+            false,
+            spanish,
+            (said("In English it is"), false, false),
+        ),
+        (
+            "its code stays",
+            false,
+            code,
+            (said("In English `cargo test`"), false, false),
+        ),
+        (
+            "a command in front stays",
+            false,
+            "/review por favor revisa la casa",
+            (said("/review In English it is"), false, false),
+        ),
+        (
+            "English",
+            false,
+            "Please run the tests now",
+            (None, false, false),
+        ),
+        ("only a command", false, "/compact", (None, false, false)),
+        (
+            "nothing but code",
+            false,
+            "`cargo test`",
+            (None, false, false),
+        ),
+        (
+            "what comes back the same",
+            false,
+            "¿Qué significa la palabra emparejado?",
+            (None, false, false),
+        ),
+        // The quick one only when the chat's model gives none, or loses a part of the message.
+        (
+            "no answer",
+            true,
+            spanish,
+            (said("Rápido: ¿Yo quiero un café por favor?"), true, false),
+        ),
+        (
+            "a part lost",
+            false,
+            "SLIPS por favor ejecuta `x` para mí ahora",
+            (
+                said("Rápido: SLIPS por favor ejecuta `x` para mí ahora"),
+                true,
+                false,
+            ),
+        ),
+        (
+            "neither",
+            true,
+            "SHEDS por favor ejecuta `x` para mí ahora",
+            (None, false, true),
+        ),
+    ] {
+        down(claude_gone);
+        assert_eq!(sent(text), want, "{name}");
+    }
+    down(false);
+    // Not in a chat where the view is off.
+    w.set(json!({"enabled": false}));
+    let calls = w.script.calls().len();
+    assert_eq!(sent(spanish), (None, false, false));
+    assert_eq!(w.script.calls().len(), calls);
+}
+
+#[test]
 fn selections_and_the_phone_ride_the_same_cache() {
     let w = world();
     let history = w.history();
 
     // A selection: pending, then its answer, then from the cache.
-    let first = w.r.span(&w.pid, "the house", "es", None).unwrap();
+    let first = w.r.span(&w.pid, "the house", "es", None, None).unwrap();
     assert_eq!(first.state, EsRenderState::Pending);
     assert!(w.wait());
     let got = w.r.span_get(&w.pid, first.id).unwrap();
@@ -1724,7 +1884,7 @@ fn selections_and_the_phone_ride_the_same_cache() {
         (EsRenderState::Ready, Some("la casa"))
     );
     assert!(w.events_of("span").iter().any(|e| e["id"] == first.id));
-    let cached = w.r.span(&w.pid, "the house", "es", None).unwrap();
+    let cached = w.r.span(&w.pid, "the house", "es", None, None).unwrap();
     assert_eq!((cached.id, cached.state), (first.id, EsRenderState::Ready));
     assert_eq!(w.script.asked("the house"), 1);
     for (name, text, to) in [
@@ -1732,11 +1892,11 @@ fn selections_and_the_phone_ride_the_same_cache() {
         ("too long", &"x".repeat(2001)[..], "es"),
         ("a language", "hola", "fr"),
     ] {
-        assert!(w.r.span(&w.pid, text, to, None).is_err(), "{name}");
+        assert!(w.r.span(&w.pid, text, to, None, None).is_err(), "{name}");
     }
     // No model: the answer says so.
     w.script.no_model.store(true, Ordering::SeqCst);
-    let lost = w.r.span(&w.pid, "a dog", "en", None).unwrap();
+    let lost = w.r.span(&w.pid, "a dog", "en", None, None).unwrap();
     assert!(w.wait());
     let lost = w.r.span_get(&w.pid, lost.id).unwrap();
     assert_eq!(

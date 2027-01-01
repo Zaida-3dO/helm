@@ -2,6 +2,7 @@
 import type { MessageKind } from "./MessageKind";
 import type { SendAction } from "./SendAction";
 import type { SendOrigin } from "./SendOrigin";
+import type { TypedEnglish } from "./TypedEnglish";
 
 export type ChatSendArgs = { chatId: string, 
 /**
@@ -40,4 +41,9 @@ pageOverview?: string,
  * ([`MessageKind`]), stored with it and shown on the transcript card. Absent for the user's
  * own sends.
  */
-kind?: MessageKind, };
+kind?: MessageKind, 
+/**
+ * For a composer send typed in another language: the English the agent gets in its place.
+ * Ignored for any other origin.
+ */
+english?: TypedEnglish, };

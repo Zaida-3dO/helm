@@ -5,4 +5,8 @@ import type { EsWordUnit } from "./EsWordUnit";
 /**
  * The word card's answer for one sentence: ready entries, or why there are none yet.
  */
-export type EsWordMeaning = { sha: string, state: EsRenderState, reason: string | null, units: Array<EsWordUnit>, };
+export type EsWordMeaning = { sha: string, state: EsRenderState, reason: string | null, units: Array<EsWordUnit>, 
+/**
+ * The chat's own model is being asked for a better answer than a rough one here.
+ */
+improving: boolean, };

@@ -105,6 +105,11 @@ impl Learner {
             .unwrap_or(Lang::English)
     }
 
+    /// See [`Lexicon::meant_as_spanish`](crate::lexicon::Lexicon::meant_as_spanish).
+    pub fn meant_as_spanish(&self, text: &str) -> bool {
+        self.lexicon().is_ok_and(|l| l.meant_as_spanish(text))
+    }
+
     /// A short English meaning of a dictionary form, from the bundled list.
     pub fn gloss(&self, lemma: &str) -> Option<String> {
         self.lexicon().ok().and_then(|l| l.gloss(lemma))

@@ -214,9 +214,10 @@ export function jobLaunch(job: TitleJob): { model: string; local?: LocalLaunch }
 
 /**
  * One print-mode call: send the prompt as one stream-json user message, read the result text.
- * Thinking is off unless `opts.think` is set.
+ * Thinking is off unless `opts.think` is set. `opts.system` takes the place of Claude Code's own
+ * instructions, which a small job has no use for.
  */
-export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean } = {}): Promise<string> {
+export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean; system?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     let launch: { model: string; local?: LocalLaunch };
     try {
@@ -243,6 +244,7 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
       "--tools",
       "",
       "--strict-mcp-config",
+      ...(opts.system ? ["--system-prompt", opts.system] : []),
     ];
     if (launch.local) {
       // Same as the worker's local launch: pin the route and every model slot against any

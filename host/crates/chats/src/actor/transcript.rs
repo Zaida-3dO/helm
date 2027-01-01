@@ -297,6 +297,7 @@ impl Actor {
                     page_overview: sub.as_ref().and_then(|s| s.page_overview.clone()),
                     kind: sub.as_ref().and_then(|s| s.kind),
                     wait_chat: sub.as_ref().and_then(|s| s.wait_chat.clone()),
+                    english: sub.as_ref().and_then(|s| s.english.clone()),
                     images: (!images.is_empty()).then_some(images),
                     refs: (!refs.is_empty()).then_some(refs),
                     ..Default::default()

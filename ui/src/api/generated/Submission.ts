@@ -5,6 +5,7 @@ import type { MessageRef } from "./MessageRef";
 import type { SubmissionMode } from "./SubmissionMode";
 import type { SubmissionOrigin } from "./SubmissionOrigin";
 import type { SubmissionState } from "./SubmissionState";
+import type { TypedEnglish } from "./TypedEnglish";
 import type { WatchedChat } from "./WatchedChat";
 
 export type Submission = { id: string, chatId: string, text: string, mode: SubmissionMode, state: SubmissionState, origin: SubmissionOrigin, createdAt: number, 
@@ -32,4 +33,9 @@ kind?: MessageKind,
  * For a `wait-finished` note about a chat: the chat it watched, so the card can name it.
  * Absent otherwise and when that chat is already gone.
  */
-waitChat?: WatchedChat, };
+waitChat?: WatchedChat, 
+/**
+ * What the user typed in another language, in English: what the agent is given in the place of
+ * `text`. Absent when the two are the same.
+ */
+english?: TypedEnglish, };

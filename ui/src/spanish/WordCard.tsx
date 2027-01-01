@@ -1,8 +1,9 @@
 // The word card: what a word or a selection means in its sentence, with the speaker beside it.
 // It replaces the one-line hover tooltip and the selection popover inside Spanish text. From the
-// top: the heading (the unit, not just the word) with the speaker, the translation that fits this
-// sentence with its place reserved from the start, the other translations as quiet rows, then the
-// sentence with the unit marked and its English. A small pointer joins the card to its word. Under it
+// top: the heading with the speaker, the translation that fits this sentence with its place reserved
+// from the start, the other translations as quiet rows, then the sentence with the unit marked and its
+// English. A word that opens a phrase says what it means by itself and, under that, what the phrase
+// does. The quick answer comes first and says so; the chat's own model's takes its place. A small pointer joins the card to its word. Under it
 // "Learn more" opens the lesson; a card inside a lesson does not offer another.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -11,7 +12,8 @@ import { createPortal } from 'react-dom';
 import { IconSlow, IconSpeaker, IconStop } from '../ui/icons.tsx';
 import type { EsSpeechState, EsWordMeaning, SpanishEvent } from './api.ts';
 import { openLesson } from './LessonDialog.tsx';
-import { enParts, formLine, otherTranslations, readingFor, unitAt, unitParts } from './model.ts';
+import { QuickMark } from './marks.tsx';
+import { enParts, formLine, otherTranslations, ownMeaning, readingFor, unitAt, unitParts } from './model.ts';
 import { fetchSound } from './speak.ts';
 import { currentSpanishStore, type SpanishStore } from './store.ts';
 import './spanish.css';
@@ -115,9 +117,10 @@ export function markUnits(ranges: readonly Range[]): () => void {
 interface SpanSaid {
   text: string | null;
   rough: boolean;
+  improving: boolean;
   failed: string | null;
 }
-const NOTHING: SpanSaid = { text: null, rough: false, failed: null };
+const NOTHING: SpanSaid = { text: null, rough: false, improving: false, failed: null };
 const NOT_TRANSLATED = 'This could not be translated.';
 
 interface Place {
@@ -201,7 +204,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
           if (!m) return;
           sha = m.sha;
           setMeaning(m);
-          if (m.state === 'pending') later(() => ask(false));
+          if (m.state === 'pending' || m.improving) later(() => ask(false));
         });
       let sha = '';
       moved = (e) => e.what === 'word' && e.sha === sha && ask(false);
@@ -212,13 +215,13 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
       moved = (e) => e.what === 'span' && e.id === mine && ask(e.id);
       // Asked for once, then looked up: asking again would start a failed one over, unseen.
       const ask = (id?: number) =>
-        void (id === undefined ? store.ops.span(at.head, 'en') : store.ops.spanGet(id))
+        void (id === undefined ? store.ops.span(at.head, 'en', at.chatId) : store.ops.spanGet(id))
           .then((a) => {
             if (!live) return;
             mine = a.id;
-            if (a.state === 'ready' && a.text) setSpan({ text: a.text, rough: a.rough, failed: null });
-            else if (a.state === 'pending') later(() => ask(a.id));
-            else setSpan({ ...NOTHING, failed: a.reason ?? NOT_TRANSLATED });
+            if (a.state === 'pending' || a.improving) later(() => ask(a.id));
+            if (a.state === 'ready' && a.text) setSpan({ text: a.text, rough: a.rough, improving: a.improving, failed: null });
+            else if (a.state !== 'pending') setSpan({ ...NOTHING, failed: a.reason ?? NOT_TRANSLATED });
           })
           .catch((e: unknown) => live && setSpan({ ...NOTHING, failed: (e instanceof Error && e.message) || NOT_TRANSLATED }));
       ask();
@@ -246,15 +249,20 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
 
   const head = at.head.trim();
   const unit = meaning?.units.find((u) => u.key.toLowerCase() === head.toLowerCase());
-  const heading = unit?.unit ?? head;
+  // Only a word can open a phrase: a selection is read as the whole of what was selected.
+  const own = at.kind === 'word' ? ownMeaning(unit, store.readingsFor(head)) : null;
+  const phrase = own && unit ? unit : undefined;
+  const whole = unit?.unit ?? head;
+  const heading = phrase ? head : whole;
   const single = !at.whole && at.kind !== 'fix' && unitParts(heading).length === 1;
   const readings = single ? store.readingsFor(heading) : [];
   const known = at.whole ? at.original : undefined;
-  const answer = known ?? unit?.meaning ?? span.text;
+  const meant = own ?? unit?.meaning ?? null;
+  const answer = known ?? meant ?? span.text;
   const rough = !known && (unit?.rough ?? span.rough);
-  const others =
-    at.kind === 'fix' || at.whole ? null : otherTranslations(heading, unit?.meaning ?? null, unit?.other ?? [], readings);
-  const form = single ? formLine(readingFor(readings, unit?.meaning ?? null) ?? readings[0], heading) : '';
+  const improving = unit ? !!meaning?.improving : span.improving;
+  const others = at.kind === 'fix' || at.whole ? null : otherTranslations(whole, unit?.meaning ?? null, unit?.other ?? [], phrase ? [] : readings);
+  const form = single ? formLine(readingFor(readings, meant) ?? readings[0], heading) : '';
   const sentence = at.sentence && !at.whole ? at.sentence : null;
   // The message's own English is better than a rough one made back from its Spanish.
   const made = unit?.en && !(unit.rough && at.original) ? unit.en : null;
@@ -367,12 +375,15 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
               <span className="es-card-waiting" data-testid="es-card-waiting" role="status" aria-label="Translating" />
             )}
           </div>
-          {answer && rough && (
-            <div className="es-card-form" data-testid="es-card-rough">
-              Quick offline translation
-            </div>
-          )}
+          {answer && rough && <QuickMark improving={improving} />}
         </div>
+        {phrase && (
+          <div className="es-card-phrase" data-testid="es-card-phrase">
+            <span className="es-card-label">In this phrase</span>
+            <div lang="es">{markedSentence(phrase.unit, head)}</div>
+            <div className="es-card-phrase-meaning">{phrase.meaning}</div>
+          </div>
+        )}
         {others && (
           <div className="es-card-others" data-testid="es-card-other">
             <span className="es-card-label">{others.title}</span>
@@ -385,7 +396,7 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
         )}
         {sentence && (
           <div className="es-card-sentence" data-testid="es-card-sentence">
-            <div lang="es">{markedSentence(sentence, heading)}</div>
+            <div lang="es">{markedSentence(sentence, whole)}</div>
             {en && (
               <div className="es-card-en">
                 {en.before}
@@ -403,11 +414,11 @@ function Card({ store, at }: { store: SpanishStore; at: CardPayload }) {
             data-testid="es-card-learn"
             onClick={() =>
               openLesson(store, {
-                selection: at.whole ? head : heading,
+                selection: at.whole ? head : whole,
                 sentence: at.sentence ?? null,
                 english: at.english ?? null,
                 chatId: at.chatId,
-                translation: answer ?? null,
+                translation: phrase?.meaning ?? answer ?? null,
               })
             }
           >

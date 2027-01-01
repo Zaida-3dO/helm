@@ -105,7 +105,8 @@ pub fn carry_text(entries: &[Map<String, Value>]) -> Option<String> {
                     MessageRole::User => "User",
                     _ => "Assistant",
                 };
-                steps.push(format!("{who}: {}", session_log::cut(&m.text, CARRY_STEP)));
+                let text = TypedEnglish::or(&m.details.english, &m.text);
+                steps.push(format!("{who}: {}", session_log::cut(text, CARRY_STEP)));
             }
             Ok(Entry::Tool(t)) => steps.push(format!(
                 "Tool {} ({}): {}",

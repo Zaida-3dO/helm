@@ -387,8 +387,9 @@ export class SpanishStore {
   // ---- The word card ----
 
   /** The English original of a row, as the model's context for a word's meaning in its sentence. */
-  noteEnglish(rowId: number, english: string): void {
-    this.rowEnglish.set(rowId, english);
+  noteEnglish(rowId: number, english: string | undefined): void {
+    if (english === undefined) this.rowEnglish.delete(rowId);
+    else this.rowEnglish.set(rowId, english);
   }
 
   englishFor(rowId: number): string | undefined {
@@ -442,9 +443,10 @@ export class SpanishStore {
   askWord(sentence: string, words: string[], english?: string | null, again?: boolean, chatId?: string): Promise<EsWordMeaning | null> {
     const cached = this.meanings.get(sentence);
     if (cached && !again) {
-      // A rough answer may have been replaced since: the host is asked, and answers at once.
+      // A quick answer may have been replaced since: the host is asked, and answers at once.
       const missing = words.filter((w) => !cached.units.some((u) => !u.rough && u.key.toLowerCase() === w.trim().toLowerCase()));
-      if (missing.length === 0) return Promise.resolve(cached);
+      // Another word of the sentence may still be on its way; the ones asked about here are final.
+      if (missing.length === 0) return Promise.resolve(cached.improving || cached.state !== 'ready' ? { ...cached, state: 'ready', improving: false } : cached);
     }
     return this.ops
       .word({ sentence, words, english: english ?? null, ...(again ? { again: true } : {}), ...(chatId ? { chatId } : {}) })

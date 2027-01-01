@@ -1,7 +1,8 @@
 // A message body that can be read in Spanish. The transcript hands it the English it would draw
 // anyway; while the layer is off, or the Spanish is not there yet, the English is returned as it is
-// (a pending one gets a small wheel beside it). Display only: the row, its copy and what the
-// agent receives are never touched. A marked word opens the word card on hover or focus; a click
+// (a pending one gets a small wheel beside it). Display only: the row and its copy are never touched.
+// What the reader typed in Spanish reached the agent in English, and their bubble can show that
+// English. A marked word opens the word card on hover or focus; a click
 // pins it; the selection opens the same card by itself (see select-card.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -15,6 +16,7 @@ import { WheelMark } from '../ui/status/WheelMark.tsx';
 import { decorate, marksKey, pressStarts, unitRanges, whenUnselected } from './decorate.ts';
 import { lettersOf, noteFor, showsSpanish, splitSentences } from './model.ts';
 import { sentenceIn } from './select-card.ts';
+import { SentEnglish } from './marks.tsx';
 import { closeCard, markUnits, openCard } from './WordCard.tsx';
 import { spanishStoreFor, type SpanishStore } from './store.ts';
 import { observeRow } from './views.ts';
@@ -24,7 +26,7 @@ import './spanish.css';
 const NO_UNITS: ReadonlySet<string> = new Set();
 
 /** What the mark beside a message from the offline translator says. */
-const ROUGH_NOTE = 'A quick offline translation, made while the local model was busy or off. A better one replaces it when the model is free.';
+const ROUGH_NOTE = 'A quick machine translation, made while the local model was busy or off. A better one replaces it when the model is free.';
 
 /** How long the pointer rests on a word before its card shows, and on his own bubble before the original does. */
 export const WORD_DWELL_MS = 350;
@@ -48,6 +50,16 @@ export interface SpanishBodyProps {
 }
 
 export function SpanishBody(p: SpanishBodyProps) {
+  const sent = p.kind === 'own' ? p.row.details?.english : undefined;
+  return (
+    <>
+      <Body {...p} />
+      {sent && <SentEnglish english={sent} />}
+    </>
+  );
+}
+
+function Body(p: SpanishBodyProps) {
   const { row, chatId } = p;
   const shell = useShell();
   const store = spanishStoreFor(shell.api, shell.bus);
@@ -133,9 +145,12 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
 
   // A view that counts: on screen in Spanish.
   useEffect(() => (root.current ? observeRow(root.current, store.views, row.chatId, row.id) : undefined), [store, row.chatId, row.id]);
+  const sent = row.details?.english?.text;
   useEffect(() => {
-    store.noteEnglish(row.id, kind === 'own' ? original ?? row.text : row.text);
-  }, [store, row.id, kind, original, row.text]);
+    // The reader's own Spanish is not its own English: only what the agent got is.
+    const typed = r.mode === 'ownSpanish' ? undefined : original ?? row.text;
+    store.noteEnglish(row.id, kind === 'own' ? sent ?? typed : row.text);
+  }, [store, row.id, kind, original, row.text, r.mode, sent]);
   useEffect(
     () => () => {
       if (timer.current !== null) window.clearTimeout(timer.current);

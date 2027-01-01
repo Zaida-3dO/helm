@@ -12,6 +12,8 @@
     { "task": "word", "contains": "ordenador", "answer": { "words": [{ "key": "ordenador", "unit": "ordenador", "meaning": "computer", "other": [], "en": "the [computer] is big" }] } },
     { "task": "span", "contains": "dijiste", "answer": { "text": "You said: hello, the computer is big." } },
     { "task": "render", "contains": "good morning", "answer": { "spanish": "Buenos días.", "words": [] } },
+    { "task": "english", "contains": "funciona el coche", "answer": { "text": "Does the car work?" } },
+    { "task": "english", "contains": "la casa de mi abuela", "slow_ms": 6000, "answer": { "text": "Where is the house?" } },
     { "task": "offline", "contains": "You said", "answer": { "text": "Dijiste: buenos días a ti." } },
     { "task": "offline", "contains": "good morning", "answer": { "text": "Buenos días a ti." } },
     { "task": "offline", "contains": "Dijiste", "answer": { "text": "You told: good morning to you.", "meaning": "You said", "marked": "⟦You said⟧: good day to you." } }

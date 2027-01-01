@@ -19,10 +19,14 @@ unit: string,
  */
 meaning: string, 
 /**
+ * What the word asked about means by itself, when the unit is more than it.
+ */
+own: string | null, 
+/**
  * Other meanings the unit can have elsewhere, never repeating `meaning`.
  */
 other: Array<string>, en: string | null, 
 /**
- * From the offline translator: the local model's answer replaces it.
+ * The quick one, from the offline translator: the chat's own model replaces it.
  */
 rough: boolean, };
