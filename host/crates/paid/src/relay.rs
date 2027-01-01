@@ -5,7 +5,9 @@
 //! launch of that chat or the end of Helm. It never holds the key. The commands the chat runs
 //! inherit the token and could spend with it too, so the limit is kept here and not by the chat.
 //!
-//! Every request holds the most it can cost before it is sent, and is booked at what it did cost.
+//! Every request holds the most it can cost before it is sent, and is booked at what it did cost:
+//! the service's own figure where it gives one, else its tokens at the list price, which is also
+//! the most a provider may ask for it. One that is cut off is booked as if it had run to its end.
 //! An answer about money is a 400 that begins with [`PAID_STOPPED`]: Claude Code does not try such
 //! a request again, and the chat shows the sentence. Nothing here logs a key, a token or a body.
 
@@ -264,20 +266,30 @@ impl Relay {
         let model = self.catalogue.get(&launch.model).ok_or_else(|| {
             Refusal::money("that model is not offered any more. Give the chat another model.")
         })?;
-        let body = request_body(&given, &model).ok_or_else(|| {
+        let mut body = request_body(&given, &model).ok_or_else(|| {
             Refusal::new(400, "invalid_request_error", "The request has no messages.")
         })?;
         let input = estimate(&body);
-        let most = model.most(input, body["max_tokens"].as_u64().unwrap_or(0));
-        let held = self.budget.reserve(most).map_err(|why| {
+        body["provider"] = json!({"max_price": model.max_price(input)});
+        let answer = body["max_tokens"].as_u64().unwrap_or(0);
+        let spend = Spend {
+            id: uuid::Uuid::new_v4().to_string(),
+            service: Service::OpenRouter,
+            chat_id: Some(launch.chat_id.clone()),
+            what: model.name.clone(),
+            usd: model.most(input, answer),
+            estimated: true,
+        };
+        let held = self.budget.reserve_open(&spend).map_err(|why| {
             Refusal::money(&format!("{why} The limit is in Settings > Pay as you go."))
         })?;
         let meter = Meter {
             relay: self,
             model: &model,
             chat_id: &launch.chat_id,
-            held: Some(held),
+            held: Some((held, spend)),
             input,
+            answer,
             seen: Seen::default(),
         };
         self.ask(req, &key, &body, meter, conn)
@@ -428,7 +440,9 @@ fn service_refusal(status: u16, said: Option<String>, retry_after: Option<String
             "OpenRouter refused this: {}",
             said.as_deref().unwrap_or("it did not say why.")
         )),
-        404 => Refusal::money("OpenRouter does not offer that model now. Give the chat another."),
+        404 => Refusal::money(
+            "OpenRouter does not offer that model at its listed price now. Give the chat another.",
+        ),
         400 | 413 | 422 => Refusal::new(
             400,
             "invalid_request_error",
@@ -461,8 +475,10 @@ fn service_refusal(status: u16, said: Option<String>, retry_after: Option<String
 struct Seen {
     used: Option<Used>,
     cost: Option<f64>,
-    /// Bytes of text and thought that came, for an answer cut off before its figures.
+    /// Bytes of text and thought that came, for an answer that failed before its figures.
     written: u64,
+    /// The last figures came, or the service said that it failed: nothing more is being made.
+    over: bool,
 }
 
 impl Seen {
@@ -495,7 +511,11 @@ impl Seen {
         };
         match v["type"].as_str() {
             Some("message_start") => self.usage(&v["message"]["usage"]),
-            Some("message_delta") => self.usage(&v["usage"]),
+            Some("message_delta") => {
+                self.usage(&v["usage"]);
+                self.over = true;
+            }
+            Some("error") => self.over = true,
             Some("content_block_delta") => {
                 for k in ["text", "thinking", "partial_json"] {
                     self.written += v["delta"][k].as_str().map_or(0, |s| s.len() as u64);
@@ -511,8 +531,10 @@ struct Meter<'a> {
     relay: &'a Relay,
     model: &'a Model,
     chat_id: &'a str,
-    held: Option<Reservation>,
+    held: Option<(Reservation, Spend)>,
     input: u64,
+    /// The longest answer that was asked for.
+    answer: u64,
     seen: Seen,
 }
 
@@ -525,12 +547,12 @@ impl Meter<'_> {
 
 impl Drop for Meter<'_> {
     fn drop(&mut self) {
-        let Some(held) = self.held.take() else {
+        let Some((held, spend)) = self.held.take() else {
             return;
         };
         let seen = &self.seen;
         let used = seen.used.unwrap_or_default();
-        let (usd, estimated) = match seen.cost {
+        let (usd, estimated) = match seen.cost.filter(|_| seen.over) {
             Some(c) => (c, false),
             None => (
                 self.model.cost(&Used {
@@ -539,19 +561,22 @@ impl Drop for Meter<'_> {
                     } else {
                         used.input
                     },
-                    output: used.output.max(seen.written / 3),
+                    // Cut off, by the chat or on the way: some providers write on and charge for
+                    // the whole answer, and nobody says so afterwards.
+                    output: if seen.over {
+                        used.output.max(seen.written / 3)
+                    } else {
+                        self.answer
+                    },
                     ..used
                 }),
                 true,
             ),
         };
         held.settle(&Spend {
-            id: uuid::Uuid::new_v4().to_string(),
-            service: Service::OpenRouter,
-            chat_id: Some(self.chat_id.to_owned()),
-            what: self.model.name.clone(),
             usd,
             estimated,
+            ..spend
         });
         (self.relay.on_spend)(self.chat_id);
     }
@@ -722,6 +747,7 @@ fn pass_on(
     if !streamed {
         if let Ok(v) = serde_json::from_slice::<Value>(&pending) {
             seen.usage(&v["usage"]);
+            seen.over = true;
         }
     }
     conn.write_all(b"0\r\n\r\n")?;

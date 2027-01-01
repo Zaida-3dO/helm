@@ -94,6 +94,14 @@ fn make(ctx: &ToolCtx, paid: &Arc<Paid>, a: &Value) -> ToolResult {
     for i in &items {
         paid.folder(i.kind).map_err(refused)?;
     }
+    let live = paid.live_prices(&key, &items).map_err(refused)?;
+    if let Live::Other(now) = &live {
+        for i in &mut items {
+            if let Some(unit) = now.get(&i.endpoint) {
+                i.price = media::cents(i.price * media::dearer(&i.endpoint, *unit));
+            }
+        }
+    }
     let price = items.iter().map(|i| i.price).sum::<f64>();
     let month = paid.budget.month().map_err(refused)?;
     if price > month.left() + 1e-6 {
@@ -105,7 +113,6 @@ fn make(ctx: &ToolCtx, paid: &Arc<Paid>, a: &Value) -> ToolResult {
             usd(month.limit)
         )));
     }
-    let live = paid.live_prices(&key, &items).map_err(refused)?;
     let run = Run {
         id: uuid::Uuid::new_v4().to_string(),
         chat_id: ctx.caller_chat_id.clone(),
@@ -117,7 +124,7 @@ fn make(ctx: &ToolCtx, paid: &Arc<Paid>, a: &Value) -> ToolResult {
         items,
     };
     let other = match live {
-        Live::Other(names) => Some(names.join(" and ")),
+        Live::Other(now) => Some(json!(now)),
         _ => None,
     };
     let filed = file(ctx, paid, &kinds, &run, &files, other, text(a, "reason"));
@@ -151,7 +158,7 @@ fn file(
     kinds: &AllowKinds,
     run: &Run,
     files: &[media::Given],
-    other_price: Option<String>,
+    other_price: Option<Value>,
     reason: &str,
 ) -> Result<Option<String>, String> {
     let dir = paid.dir.join(&run.id);
@@ -164,8 +171,8 @@ fn file(
         .write(|tx| store::insert_run(tx, run, now_ms()))
         .map_err(sql)?;
     let mut target = json!({ "runId": run.id });
-    if let Some(names) = other_price {
-        target["otherPrice"] = json!(names);
+    if let Some(now) = other_price {
+        target["otherPrice"] = now;
     }
     let r = consent::request(
         &paid.db,

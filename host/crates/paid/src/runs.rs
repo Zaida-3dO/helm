@@ -19,7 +19,7 @@ use helm_core::now_ms;
 use helm_ipc::AppEvent;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,14 +49,26 @@ const ALREADY: &str =
 pub(crate) enum Live {
     /// Every one of them is a price Helm knows.
     Same,
-    /// These models have another price now.
-    Other(Vec<String>),
+    /// These endpoints have another price now, and this is a unit's.
+    Other(BTreeMap<String, f64>),
     /// fal did not say.
     Unknown,
 }
 
 fn state_error(e: rusqlite::Error) -> String {
     format!("The run could not be read or saved: {e}")
+}
+
+/// The models whose endpoints are the keys of `prices`, for a sentence.
+fn names(prices: &Value) -> String {
+    let mut names: Vec<&str> = prices
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .filter_map(|e| media::name_of(e))
+        .collect();
+    names.dedup();
+    names.join(" and ")
 }
 
 /// A wait for a step to end, cut short by a stop.
@@ -163,13 +175,14 @@ impl Paid {
             Err(Trouble::Refused(401, why)) => return Err(why),
             Err(_) => return Ok(Live::Unknown),
         };
-        let mut other: Vec<String> = Vec::new();
+        let mut other = BTreeMap::new();
         let mut all_known = true;
         for i in items {
             match got.get(&i.endpoint) {
                 Some(p) if media::price_known(&i.endpoint, *p) => {}
-                Some(_) if !other.contains(&i.model_name) => other.push(i.model_name.clone()),
-                Some(_) => {}
+                Some(p) => {
+                    other.insert(i.endpoint.clone(), *p);
+                }
                 None => all_known = false,
             }
         }
@@ -186,8 +199,9 @@ impl Paid {
 
     /// The person said yes to this run's card. Answers what the chat is told. Returns at once: the
     /// work is done on threads of its own.
-    fn approved(self: &Arc<Self>, chat: &str, id: &str) -> String {
-        match self.begin(chat, id) {
+    /// `told`: the prices the card said are not the ones Helm knows.
+    fn approved(self: &Arc<Self>, chat: &str, id: &str, told: &Value) -> String {
+        match self.begin(chat, id, told) {
             Ok(said) => said,
             Err(why) => {
                 self.changed(Some(chat));
@@ -196,7 +210,7 @@ impl Paid {
         }
     }
 
-    fn begin(self: &Arc<Self>, chat: &str, id: &str) -> Result<String, String> {
+    fn begin(self: &Arc<Self>, chat: &str, id: &str, told: &Value) -> Result<String, String> {
         let run = self
             .run(id)?
             .filter(|r| r.chat_id == chat)
@@ -214,10 +228,11 @@ impl Paid {
             refuse("no fal.ai key is saved. It is typed in Settings > Pay as you go.".into())
         })?;
         match self.live_prices(&key, &run.items).map_err(refuse)? {
-            Live::Other(models) if run.live_price => {
+            // Only the prices the card was made with are what the person said yes to.
+            Live::Other(now) if json!(now) != *told => {
                 return Err(refuse(format!(
-                    "fal.ai has changed the price of {} since the card was shown. Ask again with app_make_media.",
-                    models.join(" and ")
+                    "fal.ai has another price for {} than the card said. Ask again with app_make_media.",
+                    names(&json!(now))
                 )))
             }
             _ => {}
@@ -927,9 +942,10 @@ fn canonical(tx: &Transaction<'_>, chat: &str, t: &Value) -> Result<Canonical, S
         usd(spent),
         usd(limit)
     ));
-    if let Some(note) = t["otherPrice"].as_str() {
+    if t["otherPrice"].is_object() {
         details.push(format!(
-            "fal.ai lists another price for {note} than Helm knows, so the real cost may differ."
+            "fal.ai lists another price for {} than Helm knows, so the real cost may differ.",
+            names(&t["otherPrice"])
         ));
     } else if !run.live_price {
         details.push(
@@ -984,7 +1000,11 @@ impl Applier for Make {
 
     fn apply(&self, job: &ApplyJob<'_>) -> String {
         match job.services.get::<Paid>() {
-            Some(paid) => paid.approved(job.chat_id, job.target["runId"].as_str().unwrap_or("")),
+            Some(paid) => paid.approved(
+                job.chat_id,
+                job.target["runId"].as_str().unwrap_or(""),
+                &job.target["otherPrice"],
+            ),
             None => "Not sent: pay as you go is not available.".to_owned(),
         }
     }

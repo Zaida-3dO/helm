@@ -276,6 +276,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // made, which only Helm writes.
     ("paid_settings", Tool),
     ("paid_spend", Data),
+    ("paid_open", Data),
     ("paid_runs", Data),
     ("paid_run_items", Data),
     // Saved website logins: a chat turns one off or removes it only through app_logins.

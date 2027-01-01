@@ -2641,6 +2641,19 @@ async fn a_relayed_outside_send_is_stored_as_another_chat_never_as_typed() {
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].1, "other_chat", "stored as another agent's message");
     assert!(s[0].4.contains("from remote"));
+    // On a model that costs money an outside agent needs the person's switch, as a chat does.
+    e.db.write(|tx| {
+        tx.execute(
+            "UPDATE chats SET provider = 'openrouter', model = 'a/b' WHERE id = ?1",
+            [&chat],
+        )
+    })
+    .unwrap();
+    let args = json!({"chatId": chat, "message": "more", "kind": "update", "mode": "steer"});
+    let call = crate::gate::admit("app_send_message", &args).unwrap();
+    let no = exec.run("remote", None, call).await.unwrap_err();
+    assert!(no.text.contains("chatsMayUse"), "{}", no.text);
+    assert_eq!(subs(&e.db, &chat).len(), 1, "nothing was sent");
 
     // A chat started from the phone is the person's own, framed as their words; the same request
     // sent again answers with the same chat.

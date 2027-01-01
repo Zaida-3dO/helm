@@ -45,6 +45,8 @@ const MODELS: &str = r#"{"data":[
   "architecture":{"output_modalities":["text"]},"supported_parameters":["tools"],"endpoints":["/api/v1/messages"]},
  {"id":"maker/unpriced","name":"u","context_length":100000,"pricing":{"prompt":"-1","completion":"1"},
   "architecture":{"output_modalities":["text"]},"supported_parameters":["tools"],"endpoints":["/api/v1/messages"]},
+ {"id":"maker/fee","name":"f","context_length":100000,"pricing":{"prompt":"1","completion":"1","request":"0.01"},
+  "architecture":{"output_modalities":["text"]},"supported_parameters":["tools"],"endpoints":["/api/v1/messages"]},
  {"id":"maker/notools","name":"n","context_length":100000,"pricing":{"prompt":"1","completion":"1"},
   "architecture":{"output_modalities":["text"]},"supported_parameters":[],"endpoints":["/api/v1/messages"]}]}"#;
 
@@ -114,6 +116,8 @@ impl Stub {
             } else {
                 r#""usage":{"output_tokens":100}"#
             };
+            let usage = format!("data: {{\"type\":\"message_delta\",{usage}}}\n\n");
+            let end = if said.contains("cut off") { "" } else { &usage };
             if said.contains("no credit") {
                 (
                     402,
@@ -130,7 +134,7 @@ impl Stub {
                 )
             } else {
                 (200, "text/event-stream", format!(
-                    "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"input_tokens\":1000,\"cache_read_input_tokens\":10000}}}}}}\n\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"text\":\"hi\"}}}}\n\ndata: {{\"type\":\"message_delta\",{usage}}}\n\n"
+                    "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"input_tokens\":1000,\"cache_read_input_tokens\":10000}}}}}}\n\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"text\":\"hi\"}}}}\n\n{end}"
                 ))
             }
         } else if line.contains("/models/pricing") {
@@ -602,10 +606,22 @@ fn a_chats_answers_go_through_the_relay_and_are_booked_within_the_limit() {
             "no tool the service would bill for"
         );
         assert!(sent.body.get("metadata").is_none());
+        assert_eq!(
+            sent.body["provider"]["max_price"],
+            json!({"prompt": "1.000000", "completion": "10.000000", "request": "0"}),
+            "nobody dearer than the price it is booked at may answer"
+        );
     }
     // The service's own figure wins when it gives one.
     ask(&at.key, "/v1/messages", "with cost", false);
     until("booked", || (env.spent() - 0.503).abs() < 1e-9);
+
+    // One that stops before its last figures may be charged to its full length: 1,000 tokens.
+    ask(&at.key, "/v1/messages", "cut off", false);
+    until("booked", || (env.spent() - 0.515).abs() < 1e-9);
+    env.db
+        .write(|tx| tx.execute("DELETE FROM paid_spend WHERE usd = 0.012", []))
+        .unwrap();
 
     let (status, text) = ask(&at.key, "/v1/messages", "no credit", false);
     assert!(
@@ -622,6 +638,33 @@ fn a_chats_answers_go_through_the_relay_and_are_booked_within_the_limit() {
         "a refusal costs nothing"
     );
     assert_eq!(paid.budget.month().unwrap().held, 0.0);
+
+    // An answer Helm stopped in the middle of counts at the next start, once, at what was held.
+    let under_way = store::Spend {
+        id: "under-way".into(),
+        service: Service::OpenRouter,
+        chat_id: Some("chat".into()),
+        what: "Good".into(),
+        usd: 0.25,
+        estimated: true,
+    };
+    std::mem::forget(env.paid().budget.reserve_open(&under_way).unwrap());
+    drop(
+        paid.budget
+            .reserve_open(&store::Spend {
+                id: "free".into(),
+                ..under_way
+            })
+            .unwrap(),
+    );
+    assert!((env.spent() - 0.503).abs() < 1e-9);
+    for _ in 0..2 {
+        let _ = env.paid();
+        assert!((env.spent() - 0.753).abs() < 1e-9, "{}", env.spent());
+    }
+    env.db
+        .write(|tx| tx.execute("DELETE FROM paid_spend WHERE id = 'under-way'", []))
+        .unwrap();
 
     let before = env.stub.lines("/messages");
     env.limit(0.505);
@@ -886,7 +929,22 @@ fn clips_are_made_only_after_a_yes_and_are_never_paid_for_twice() {
     *env.stub.kling.lock().unwrap() = 0.2;
     assert!(chat
         .decide(&dearer, Decision::Allow)
-        .contains("has changed the price"));
+        .contains("another price for Kling 4"));
+    // Asked at that price, the card and the limit go by it (0.2 for 0.157); a yes to that price is
+    // no yes to the next one, nor is a yes to a card fal had not confirmed.
+    let price = |run: &str| chat.run(run).price_usd;
+    let told = chat.make("3b", &["a"]);
+    assert!((price(&told) - 1.4968).abs() < 1e-9, "{}", price(&told));
+    *env.stub.kling.lock().unwrap() = 0.3;
+    assert!(chat
+        .decide(&told, Decision::Allow)
+        .contains("another price for Kling 4"));
+    *env.stub.kling.lock().unwrap() = 0.0;
+    let unsure = chat.make("3c", &["a"]);
+    *env.stub.kling.lock().unwrap() = 0.3;
+    assert!(chat
+        .decide(&unsure, Decision::Allow)
+        .contains("another price for Kling 4"));
     *env.stub.kling.lock().unwrap() = 0.157;
     let off = chat.make("4", &["a"]);
     chat.call("5", json!({"action": "stop", "runId": off}))

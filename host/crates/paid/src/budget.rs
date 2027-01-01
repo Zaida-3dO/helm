@@ -3,6 +3,9 @@
 //! last dollar.
 //!
 //! What is held lives in memory and goes with the process. What was spent is a row in the ledger.
+//! An answer is also written down before it is asked for ([`Budget::reserve_open`]), because nobody
+//! can ask about it again: one that Helm stopped in the middle of is booked at the next start, at
+//! the most it could cost. A clip needs no such note, because its run says where it had got to.
 
 use crate::store::{self, Spend};
 use helm_core::db::Database;
@@ -82,10 +85,17 @@ pub struct Reservation {
     budget: Arc<Budget>,
     id: u64,
     usd: f64,
+    /// The spend this was written down as, when it was.
+    open: Option<String>,
 }
 
 impl Budget {
+    /// One for each start of Helm: what the last one left open is booked here.
     pub fn new(db: Arc<Database>) -> Arc<Self> {
+        if let Err(e) = db.write(store::book_open) {
+            let e: rusqlite::Error = e;
+            log::error!("pay as you go: what was under way could not be booked: {e}");
+        }
         Arc::new(Self {
             db,
             held: Mutex::default(),
@@ -118,6 +128,20 @@ impl Budget {
         self.reserve_all(&[usd]).map(|mut all| all.remove(0))
     }
 
+    /// Hold the price of `spend` and write it down as under way, so that it counts even when Helm
+    /// stops before it is settled. Settle it with the same id.
+    pub fn reserve_open(self: &Arc<Self>, spend: &Spend) -> Result<Reservation, String> {
+        let mut held = self.reserve(spend.usd)?;
+        self.db
+            .write(|tx| store::open(tx, spend, helm_core::now_ms()))
+            .map_err(|e: rusqlite::Error| {
+                log::error!("pay as you go: a request could not be written down: {e}");
+                "The spend could not be written down, so nothing was sent.".to_owned()
+            })?;
+        held.open = Some(spend.id.clone());
+        Ok(held)
+    }
+
     /// Hold each of `prices`, or none of them when they do not fit together.
     pub fn reserve_all(self: &Arc<Self>, prices: &[f64]) -> Result<Vec<Reservation>, String> {
         let wanted: f64 = prices.iter().sum();
@@ -144,6 +168,7 @@ impl Budget {
             budget: self.clone(),
             id: held.add(usd),
             usd,
+            open: None,
         }
     }
 }
@@ -158,11 +183,12 @@ impl Reservation {
     pub fn settle(mut self, spend: &Spend) {
         // Number 0 is nobody's: what is held is let go of here, or not at all.
         let id = std::mem::take(&mut self.id);
+        let open = self.open.take();
         let mut held = self.budget.lock();
-        let booked = self
-            .budget
-            .db
-            .write(|tx| store::book(tx, spend, helm_core::now_ms()));
+        let booked = self.budget.db.write(|tx| {
+            store::book(tx, spend, helm_core::now_ms())?;
+            open.iter().try_for_each(|o| store::close(tx, o))
+        });
         match booked {
             Ok(()) => {
                 held.by_id.remove(&id);
@@ -178,6 +204,12 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        if let Some(open) = self.open.take() {
+            if let Err(e) = self.budget.db.write(|tx| store::close(tx, &open)) {
+                let e: rusqlite::Error = e;
+                log::error!("pay as you go: a request that cost nothing stays written down: {e}");
+            }
+        }
         self.budget.lock().by_id.remove(&self.id);
     }
 }

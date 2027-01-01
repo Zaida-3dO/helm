@@ -309,6 +309,7 @@ const TABLES_NOT_ROLLED: &[(&str, &str)] = &[
         "option_boards",
         "cards and files in that session's transcript",
     ),
+    ("paid_open", "an answer being written in that session"),
     (
         "paid_runs",
         "its note and its tool find the newest session of the chat",
@@ -435,6 +436,7 @@ const TABLES_NOT_MOVED: &[(&str, &str)] = &[
     ("mirror_attachments", "this PC's copy of another PC's chat"),
     ("mirror_chats", "this PC's copy of another PC's chat"),
     ("mirror_rows", "this PC's copy of another PC's chat"),
+    ("paid_open", "what is being spent with this PC's keys"),
     (
         "paid_runs",
         "the clips, their files and the key are this PC's",

@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `paid_settings` | the limit, the chats' switch, the picker's models, the output folder |
 //! | `paid_spend` | one row per charge: an answer, a clip, a picture |
+//! | `paid_open` | the answers under way, each with the most it can cost |
 //! | `paid_runs`, `paid_run_items` | each set of clips and pictures, and where each one has got to |
 
 use crate::keys::Service;
@@ -121,6 +122,14 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              estimated  INTEGER NOT NULL
          );
          CREATE INDEX IF NOT EXISTS paid_spend_at ON paid_spend(at);
+         CREATE TABLE IF NOT EXISTS paid_open (
+             id         TEXT PRIMARY KEY,
+             at         INTEGER NOT NULL,
+             service    TEXT NOT NULL,
+             chat_id    TEXT,
+             what       TEXT NOT NULL,
+             usd        REAL NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS paid_runs (
              id          TEXT PRIMARY KEY,
              chat_id     TEXT NOT NULL,
@@ -216,6 +225,31 @@ pub fn book(tx: &Transaction<'_>, s: &Spend, now: i64) -> rusqlite::Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Write down a request that is about to be sent, at the most it can cost.
+pub fn open(tx: &Transaction<'_>, s: &Spend, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO paid_open (id, at, service, chat_id, what, usd)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![s.id, now, s.service.id(), s.chat_id, s.what, s.usd],
+    )?;
+    Ok(())
+}
+
+pub fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    tx.execute("DELETE FROM paid_open WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Book every request that was still under way when Helm last stopped. What it did cost is not
+/// known, so it counts as the most it could.
+pub fn book_open(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "INSERT OR IGNORE INTO paid_spend (id, at, service, chat_id, what, usd, estimated)
+             SELECT id, at, service, chat_id, what, usd, 1 FROM paid_open;
+         DELETE FROM paid_open;",
+    )
 }
 
 /// When the calendar month `now` falls in began, by this PC's clock.

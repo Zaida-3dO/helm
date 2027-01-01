@@ -216,6 +216,12 @@ impl AppExecutor {
             .services
             .get::<helm_chats::ChatRuntime>()
             .ok_or_else(|| refused("Helm's chats are not available."))?;
+        // An agent or another person's Helm is not the person: on a model that costs money it
+        // needs their switch, as a chat does.
+        if !own_words {
+            helm_chats::paid::may_send(&rt, to, SubmissionOrigin::OtherChat, None)
+                .map_err(|e| refused(e.message))?;
+        }
         let text = framed(args["message"].as_str().unwrap_or(""));
         let sid = uuid::Uuid::new_v4().to_string();
         let from = match as_person {

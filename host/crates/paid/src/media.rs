@@ -332,7 +332,7 @@ pub fn rows() -> Vec<Value> {
 }
 
 /// To a hundredth of a cent, so a price adds up the same wherever it is shown.
-fn cents(usd: f64) -> f64 {
+pub(crate) fn cents(usd: f64) -> f64 {
     (usd * 1e4).round() / 1e4
 }
 
@@ -350,6 +350,30 @@ pub fn price_known(endpoint: &str, unit_usd: f64) -> bool {
                     .any(|by| (unit_usd - p * by).abs() <= p * by * 0.001)
             })
     })
+}
+
+/// What a model is called, by its endpoint.
+pub fn name_of(endpoint: &str) -> Option<&'static str> {
+    by_endpoint(endpoint).map(|m| m.name)
+}
+
+/// How many times dearer `endpoint` may be than Helm's table, when fal says a unit of it costs
+/// `unit_usd` and that is no price Helm knows. fal tells one base price and not which size it is
+/// for, so it is held against the cheapest: too much is kept of the monthly limit, never too
+/// little. Never under 1.
+pub fn dearer(endpoint: &str, unit_usd: f64) -> f64 {
+    let cheapest = by_endpoint(endpoint)
+        .into_iter()
+        .flat_map(|m| m.sizes)
+        .map(|s| s.silent.unwrap_or(s.usd).min(s.usd))
+        .fold(f64::INFINITY, f64::min);
+    [1.0, 1e3, 1e-3]
+        .iter()
+        .map(|by| unit_usd / (cheapest * by))
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .min_by(|a, b| a.ln().abs().total_cmp(&b.ln().abs()))
+        .unwrap_or(1.0)
+        .max(1.0)
 }
 
 /// A file to copy beside the run before the card is shown.

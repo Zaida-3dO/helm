@@ -7,7 +7,7 @@
 use crate::net;
 use helm_chats::types::PaidModelInfo;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -108,6 +108,17 @@ impl Model {
     pub fn most(&self, tokens: u64, answer: u64) -> f64 {
         let p = self.price_at(tokens);
         tokens as f64 * p.input.max(p.cache_write.unwrap_or(0.0)) + answer as f64 * p.output
+    }
+
+    /// The dearest provider a request this large may go to, as the service takes it: dollars per
+    /// million tokens. The list has one price for a model that several providers sell, and a
+    /// streamed answer does not say what it cost, so without this a dearer one could answer and the
+    /// ledger would never know.
+    pub fn max_price(&self, tokens: u64) -> Value {
+        let p = self.price_at(tokens);
+        // Rounded up: the listed price itself must pass.
+        let per_m = |usd: f64| format!("{:.6}", (usd * 1e12 - 1e-3).ceil().max(0.0) / 1e6);
+        json!({"prompt": per_m(p.input), "completion": per_m(p.output), "request": "0"})
     }
 
     /// The longest answer a chat asks this model for.
@@ -251,13 +262,16 @@ fn number(v: &Value) -> Option<f64> {
     (n.is_finite() && n >= 0.0).then_some(n)
 }
 
-/// A price row; `None` when a part is missing, negative or unreadable, because the limit could not
-/// be worked out from it.
+/// A price row; `None` when a part is missing, negative or unreadable, or when each request has a
+/// fee of its own, because the limit could not be worked out from it.
 fn price(v: &Value) -> Option<Price> {
     let part = |k: &str| match &v[k] {
         Value::Null => Some(None),
         given => number(given).map(Some),
     };
+    if part("request")?.is_some_and(|fee| fee > 0.0) {
+        return None;
+    }
     Some(Price {
         input: number(&v["prompt"])?,
         output: number(&v["completion"])?,
