@@ -247,3 +247,29 @@ test("live: a secret Read or a command prints never reaches the model (nothing s
     close();
   }
 });
+
+test("live: a path written in a prompt opens the file in an ordinary chat and not in a lean one (nothing spent)", { skip: !live, timeout: 120_000 }, async () => {
+  for (const lean of [false, true]) {
+    const fake = await startFakeLocalModel({ key: KEY, models: [{ name: "fake-flash", loaded: true }], reply: () => ({ text: "ok" }) });
+    const { env, close } = await offline();
+    const { host, cwd, done } = startReal(
+      { model: "fake-flash", local: { baseUrl: fake.url, model: "fake-flash" }, ...(lean ? { lean: true, systemPrompt: "Be brief." } : {}) },
+      { ...env, HELM_LOCAL_MODEL_KEY: KEY },
+    );
+    try {
+      assert.equal((await host.ready(60_000)).success, true);
+      const file = path.join(cwd, "note.txt");
+      fs.writeFileSync(file, "pelican seventy-seven\n");
+      const text = `What is in @${file.replaceAll("\\", "/")} ?`;
+      assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text }, 60_000)).success, true);
+      await host.waitFor((e) => e.type === "agent_settled", 60_000, 0);
+      const sent = JSON.stringify(fake.messages().map((m) => m.body ?? {}));
+      assert.ok(sent.includes("What is in @"), "the prompt reached the model");
+      assert.equal(sent.includes("pelican seventy-seven"), !lean, lean ? "the file did not" : "and the file with it: without that this test proves nothing");
+    } finally {
+      await done();
+      await fake.close();
+      close();
+    }
+  }
+});
