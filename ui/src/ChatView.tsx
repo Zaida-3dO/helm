@@ -674,8 +674,10 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       <Transcript
         onFolded={setFolded}
         rows={view.rows}
-        live={busy}
+        // A window that stops short of the newest row ends on an old turn, which is not running.
+        live={busy && !view.hasNewer}
         hasOlder={view.hasOlder}
+        hasNewer={view.hasNewer}
         ctx={ctx}
         jumpToRowId={jumpTo}
         scrollSignal={scrollSignal}
@@ -686,10 +688,19 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         onLoadOlder={async () => {
           if (!view.olderCursor) return;
           try {
-              store.page(await ops.page(chatId, { before: view.olderCursor, stack: true }), 'older');
+              store.older(await ops.page(chatId, { before: view.olderCursor, stack: true }));
             } catch (e) {
               setNotice(`Could not load older messages: ${String((e as Error).message ?? e)}`);
             }
+        }}
+        onLoadNewer={async () => {
+          const after = view.newerCursor;
+          if (!after) return;
+          try {
+            await store.reread(chatId, () => ops.page(chatId, { after, stack: true }), after);
+          } catch (e) {
+            setNotice(`Could not load newer messages: ${String((e as Error).message ?? e)}`);
+          }
         }}
         onJumpLatest={async () => {
           setJumpTo(null);

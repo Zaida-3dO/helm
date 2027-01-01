@@ -2,7 +2,8 @@
 // reader is there; scrolling up detaches it. When not following, the rows in view are the anchors:
 // after any change above them (older rows arriving, a row growing, a turn folding) the scroll top
 // is moved so the first anchor still on screen stays put. A "Jump to latest" button shows whenever
-// the reader is away from the end.
+// the reader is away from the end. The rows held can stop short of the newest one (`hasNewer`):
+// their bottom is not the end, so reaching it loads the page below and never starts following.
 //
 // Stability:
 // - Every row keeps one ref callback for as long as it is mounted, and one ResizeObserver watches
@@ -26,6 +27,9 @@ export interface VirtualListProps {
   hasOlder: boolean;
   /** Load the page above. Resolves once the rows are in the store. */
   onLoadOlder: () => Promise<void>;
+  hasNewer: boolean;
+  /** Load the page below. Resolves once the rows are in the store. */
+  onLoadNewer: () => Promise<void>;
   /** A detached thread reloads its newest page before following again. */
   onJumpLatest: () => Promise<void>;
   /** Scroll so this key is in view, once, and suppress the paging that scroll would trigger. */
@@ -60,7 +64,7 @@ interface Rows {
   refs: Map<string, RowRef>;
 }
 
-export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest, jumpTo, onFollowChange, scrollSignal, estimate, resume, onLeave }: VirtualListProps) {
+export function VirtualList({ keys, render, hasOlder, onLoadOlder, hasNewer, onLoadNewer, onJumpLatest, jumpTo, onFollowChange, scrollSignal, estimate, resume, onLeave }: VirtualListProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const geometry = useRef<Geometry | null>(null);
   geometry.current ??= new Geometry(sharedHeights);
@@ -266,10 +270,24 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
   const gesture = () => {
     gestureAt.current = performance.now();
   };
+  const loadNewerNear = (el: HTMLDivElement) => {
+    if (!hasNewer || loading.current || Date.now() <= suppressPagingUntil.current) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight >= PAGE_TRIGGER) return;
+    loading.current = true;
+    setFollowing(false);
+    if (!anchors.current.length) anchors.current = captureAnchors(el);
+    void onLoadNewer().finally(() => {
+      loading.current = false;
+    });
+  };
+
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
     gesture();
     hold(null);
-    if (e.deltaY < 0 && (scroller.current?.scrollTop ?? 0) > 0) setFollowing(false);
+    const el = scroller.current;
+    if (e.deltaY < 0 && (el?.scrollTop ?? 0) > 0) setFollowing(false);
+    // At the very bottom of the held rows a wheel down scrolls nothing, so no scroll event comes.
+    else if (e.deltaY > 0 && el) loadNewerNear(el);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!NAV_KEYS.has(e.key)) return;
@@ -281,7 +299,7 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
     const el = scroller.current;
     if (!el) return;
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < BOTTOM_SLACK;
-    if (atBottom) setFollowing(true);
+    if (atBottom && !hasNewer) setFollowing(true);
     else if (dragging.current || performance.now() - gestureAt.current < GESTURE_MS) setFollowing(false);
     else if (following.current) {
       // Content moved the end away from us: follow it.
@@ -305,6 +323,7 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
         loading.current = false;
       });
     }
+    loadNewerNear(el);
   };
 
   useLayoutEffect(() => {
@@ -401,7 +420,7 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
           <div style={{ height: total - offsets[end]! }} />
         </div>
       </div>
-      {showJump && (
+      {(showJump || hasNewer) && (
         <button type="button" className="jump-latest" onClick={jumpLatest} data-testid="jump-latest">
           <Glyph name="arrow-down" size={13} />
           Latest

@@ -20,6 +20,8 @@ export interface TranscriptProps {
   hasOlder: boolean;
   ctx: RowContext;
   onLoadOlder: () => Promise<void>;
+  hasNewer: boolean;
+  onLoadNewer: () => Promise<void>;
   onJumpLatest: () => Promise<void>;
   onFollowChange: (following: boolean) => void;
   jumpToRowId?: number | null;
@@ -67,7 +69,7 @@ function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
   );
 }
 
-export function Transcript({ onFolded, rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks, resume, onLeave }: TranscriptProps) {
+export function Transcript({ onFolded, rows, live, hasOlder, ctx, onLoadOlder, hasNewer, onLoadNewer, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks, resume, onLeave }: TranscriptProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   // Each older session of the stack carries the divider drawn where its rows end.
   const dividers = useMemo(
@@ -166,6 +168,8 @@ export function Transcript({ onFolded, rows, live, hasOlder, ctx, onLoadOlder, o
       keys={keys}
       hasOlder={hasOlder}
       onLoadOlder={onLoadOlder}
+      hasNewer={hasNewer}
+      onLoadNewer={onLoadNewer}
       onJumpLatest={onJumpLatest}
       onFollowChange={onFollowChange}
       jumpTo={jumpKey}

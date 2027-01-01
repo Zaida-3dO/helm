@@ -91,6 +91,18 @@ export function applyRows(view: ThreadView, incoming: MessageRow[], keep: Keep =
   return capRows({ ...view, rows }, keep);
 }
 
+/**
+ * Rows a running chat sends. A view that stops short of the newest row takes changes to what it
+ * holds and rows from before its end, and no more: a row appended past the gap would sit beside
+ * rows it does not follow. The newer ones come with the next page.
+ */
+export function applyLive(view: ThreadView, incoming: MessageRow[], keep: Keep = 'newest'): ThreadView {
+  if (!view.hasNewer) return applyRows(view, incoming, keep);
+  const end = view.rows.at(-1);
+  const held = new Set(view.rows.map((r) => r.id));
+  return applyRows(view, end ? incoming.filter((r) => held.has(r.id) || compareRows(r, end) < 0) : [], keep);
+}
+
 export function capRows(view: ThreadView, keep: Keep): ThreadView {
   if (view.rows.length <= MAX_ROWS) return view;
   if (keep === 'newest') {
@@ -148,7 +160,7 @@ export function carryView(from: ThreadView, to: ThreadView, chat: ChatRecord, th
     sessions: [...new Set([...from.sessions, ...to.sessions, chat.id])],
     carried: true,
   };
-  return applyRows(seeded, to.rows, to.hasNewer || from.hasNewer ? 'oldest' : 'newest');
+  return applyLive(seeded, to.rows, to.hasNewer || from.hasNewer ? 'oldest' : 'newest');
 }
 
 /**
@@ -163,7 +175,7 @@ function heldEarlier(view: ThreadView, page: TranscriptPage): MessageRow[] {
 }
 
 /** Apply a transcript page. `replace` is a fresh read (open, refresh, or an "around" jump). */
-export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace' | 'older' | 'newer'): ThreadView {
+export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace' | 'older' | 'newer', keep: Keep = 'newest'): ThreadView {
   if (page.chatId !== view.chatId) return view;
   if (how === 'replace') {
     const base: ThreadView = {
@@ -187,7 +199,7 @@ export function applyPage(view: ThreadView, page: TranscriptPage, how: 'replace'
     const earlier = heldEarlier(view, page);
     if (earlier.length === 0) return applyRows(withPending, page.messages, 'newest');
     const sessions = mergeSessions({ ...view, sessions: [...new Set([...view.sessions, ...withPending.sessions])] }, page);
-    const next = applyRows({ ...withPending, sessions, sessionMarks: mergeMarks(view.sessionMarks, page) }, [...earlier, ...page.messages], 'oldest');
+    const next = applyRows({ ...withPending, sessions, sessionMarks: mergeMarks(view.sessionMarks, page) }, [...earlier, ...page.messages], keep);
     // The older end of what is held reaches further than the page's when the page starts inside it.
     const oldest = next.rows[0]!.id;
     const reaches = oldest === view.rows[0]!.id && !page.messages.some((r) => r.id === oldest);

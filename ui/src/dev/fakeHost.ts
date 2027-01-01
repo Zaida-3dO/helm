@@ -990,7 +990,11 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       const at = all.findIndex((r) => r.id === a.around);
       if (at >= 0) end = Math.min(all.length, at + 1 + Math.floor(PAGE / 2));
     }
-    const start = Math.max(0, end - PAGE);
+    let start = Math.max(0, end - PAGE);
+    if (typeof a.after === 'string') {
+      start = all.findIndex((r) => String(r.id) === a.after) + 1 || all.length;
+      end = Math.min(all.length, start + PAGE);
+    }
     const messages = all.slice(start, end);
     const sessionMarks: SessionMark[] = [];
     for (let j = 1; j < messages.length; j++) {
@@ -1011,7 +1015,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       hasOlder: start > 0,
       hasNewer: end < all.length,
       olderCursor: start > 0 ? String(all[start]!.id) : null,
-      newerCursor: null,
+      newerCursor: end < all.length ? String(all[end - 1]!.id) : null,
       runs: [],
       pending: c.pending,
       sessionMarks,

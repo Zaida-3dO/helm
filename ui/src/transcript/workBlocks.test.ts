@@ -419,6 +419,21 @@ test('in a local chat, working notes (text in the same response as the next tool
       claude: true,
       want: [1, 2, 4, 6, 'fold[3,5]'],
     },
+    {
+      name: 'a hand-off written over and over shows once, the last one',
+      rows: [
+        ask(1),
+        row({ id: 2, role: 'user', text: 'This chat is being rolled over into a fresh one.', timestamp: 2000, details: { kind: 'roll-over', mode: 'steer' } }),
+        reply(3, '# Hand-off, first'),
+        call(4),
+        row({ id: 5, role: 'user', text: 'This chat is being rolled over into a fresh one. Your first try did not arrive.', timestamp: 5000, details: { kind: 'roll-over' } }),
+        reply(6, '# Hand-off, again'),
+        call(7),
+        reply(8, '# Hand-off, last'),
+      ],
+      claude: true,
+      want: [1, 2, 'fold[3,4]', 5, 8, 'fold[6,7]'],
+    },
   ];
   for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), !c.claude)), c.want, c.name);
 });

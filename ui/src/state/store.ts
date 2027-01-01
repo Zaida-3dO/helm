@@ -8,6 +8,7 @@ import type { ChatRecord, MessageRow, Submission, ThreadState, TranscriptPage } 
 import { perf } from '../perf/perf.ts';
 import {
   applyChat,
+  applyLive,
   applyPage,
   applyPending,
   applyRows,
@@ -118,23 +119,27 @@ export class ChatStore {
     }
   }
 
-  page(page: TranscriptPage, how: 'older' | 'newer'): void {
-    this.update(page.chatId, (v) => applyPage(v, page, how));
+  older(page: TranscriptPage): void {
+    this.update(page.chatId, (v) => applyPage(v, page, 'older'));
   }
 
   /**
    * Reads a chat's page afresh and shows it in place of what is held. A row that arrives while the
    * read is under way may be missing from its answer, and no later event repeats it, so those rows
    * are put back on top. A page that stops short of the newest row leaves them for paging.
+   *
+   * With `after`, the read is the page below the held rows and is added to them, unless the view
+   * no longer ends where it did.
    */
-  async reread(chatId: string, read: () => Promise<TranscriptPage>): Promise<TranscriptPage> {
+  async reread(chatId: string, read: () => Promise<TranscriptPage>, after?: string): Promise<TranscriptPage> {
     const arrived: MessageRow[] = [];
     const open = this.reads.get(chatId) ?? new Set<MessageRow[]>();
     this.reads.set(chatId, open.add(arrived));
     try {
       const page = await read();
       this.update(chatId, (v) => {
-        const next = applyPage(v, page, 'replace');
+        if (after !== undefined && v.newerCursor !== after) return v;
+        const next = applyPage(v, page, after === undefined ? 'replace' : 'newer', this.keep.get(chatId));
         return page.hasNewer ? next : applyRows(next, arrived, 'newest');
       });
       return page;
@@ -173,7 +178,7 @@ export class ChatStore {
   rows(chatId: string, rows: MessageRow[]): void {
     for (const arrived of this.reads.get(chatId) ?? []) arrived.push(...rows);
     const before = this.views.get(chatId);
-    this.update(chatId, (v) => applyRows(v, rows, this.keep.get(chatId) ?? 'newest'));
+    this.update(chatId, (v) => applyLive(v, rows, this.keep.get(chatId) ?? 'newest'));
     timeRows(chatId, rows, before);
   }
 

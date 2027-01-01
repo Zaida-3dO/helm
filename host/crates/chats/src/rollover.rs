@@ -79,6 +79,9 @@ pub const HANDOFF_WAIT: Duration = Duration::from_secs(900);
 pub const HANDOFF_CAP: Duration = Duration::from_secs(2700);
 /// How often the agent is asked before the roll over gives up.
 const HANDOFF_ASKS: u32 = 2;
+/// How many tool calls may follow a written hand-off before the turn is taken to be going round
+/// in circles. Writing a packet file is not counted.
+const HANDOFF_STRAYS: u32 = 3;
 /// How long a cascading roll over waits for its children to go quiet before it carries on
 /// without them. Ten minutes covers a child finishing a step and writing its document; past
 /// that the roster marks the straggler and the roll over proceeds.
@@ -1544,7 +1547,15 @@ async fn wait_for_handoff(
             if !waits_its_turn(rt, &chat.id, &request.id) {
                 worked += POLL;
             }
-            continue;
+            match handoff_in_a_loop(rt, chat, &request.id).map_err(|e| e.to_string())? {
+                Some(text) => {
+                    return Ok(Handoff {
+                        text,
+                        since: request.since,
+                    })
+                }
+                None => continue,
+            }
         }
         // The request's own place in the chat; a child's note can stand between the mark and it.
         let asked_at = rt
@@ -1572,6 +1583,43 @@ async fn wait_for_handoff(
             since: request.since,
         });
     }
+}
+
+/// The hand-off of a turn that will not end. Some models write it and then make one needless
+/// tool call after another, writing it again after each, until the wait runs out. Once
+/// [`HANDOFF_STRAYS`] calls have followed a laid-out hand-off, the newest one is taken.
+fn handoff_in_a_loop(
+    rt: &ChatRuntime,
+    chat: &ChatRecord,
+    request_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    // A packet file goes into the hand-off folder, which is named after the stack.
+    let folder = chat.stack_id.as_deref().unwrap_or(&chat.id);
+    let rows = rt.db().snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT role = 'assistant', CASE role WHEN 'assistant' THEN text ELSE '' END
+             FROM messages
+             WHERE chat_id = ?1 AND active = 1
+               AND id > (SELECT id FROM messages WHERE chat_id = ?1 AND source_key = ?2)
+               AND (role = 'assistant'
+                    OR role = 'toolResult' AND instr(COALESCE(details, ''), ?3) = 0)
+             ORDER BY id",
+        )?;
+        let rows = st.query_map([&chat.id, &format!("u:{request_id}"), folder], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+    let mut newest = None;
+    let mut strays = 0;
+    for (said, text) in rows {
+        if !said {
+            strays += u32::from(newest.is_some());
+        } else if headings_in(&text) >= 3 {
+            newest = Some(text);
+        }
+    }
+    Ok(newest.filter(|_| strays >= HANDOFF_STRAYS))
 }
 
 /// Whether the request has not been taken up yet: still saved, its start held, or queued at the
@@ -2932,8 +2980,21 @@ mod tests {
             "it waits for the new chat"
         );
         assert_eq!(h.state(&later), "saved");
-        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
-            .await;
+        // The turn does not end: it writes a packet file, then calls one tool after another.
+        let call = |id: &str, path: PathBuf| json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "Write", "args": {"file_path": path}});
+        let packet = handoff_dir(&h.rt, &chat).join("notes.md");
+        for (id, path) in [
+            ("packet", packet),
+            ("stray_1", "a".into()),
+            ("stray_2", "b".into()),
+        ] {
+            w.emit(call(id, path)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let successors =
+            format!("SELECT count(*) FROM chat_succession WHERE predecessor_id = '{chat}'");
+        assert_eq!(h.col(&successors), ["0"], "two calls are let through");
+        w.emit(call("stray_3", "c".into())).await;
         let mut sw = h.worker().await;
         sw.ready().await;
         let first = sw.expect("prompt").await;

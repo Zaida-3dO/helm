@@ -222,4 +222,11 @@ test('a carried view keeps the earlier rows a fresh read joins on to', () => {
     assert.deepEqual([read.rows.map((r) => r.id), read.olderCursor], [ids, cursor], name);
     if (ids[0] === 1) assert.deepEqual(dated(read), [['a', 7]], name);
   }
+  // Past the cap the end the reader is away from goes: not the newest rows while they follow them.
+  const long = { ...view, rows: Array.from({ length: MAX_ROWS }, (_, i) => at(i + 1, 'a')) };
+  const fresh = page([at(MAX_ROWS, 'a'), at(MAX_ROWS + 1, 'b')], true);
+  const followed = applyPage(long, fresh, 'replace');
+  assert.deepEqual([followed.rows.at(-1)!.id, followed.hasNewer, followed.olderCursor], [MAX_ROWS + 1, false, '2']);
+  const readingBack = applyPage(long, fresh, 'replace', 'oldest');
+  assert.deepEqual([readingBack.rows[0]!.id, readingBack.hasNewer], [1, true]);
 });

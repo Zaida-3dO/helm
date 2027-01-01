@@ -68,6 +68,26 @@ test('a row that arrives during a fresh read survives the older page', async () 
     await store.reread('c1', async () => page());
     assert.deepEqual(store.view('c1').rows.map((r) => r.id), [1], c.name);
   }
+
+  // A view that stops short of the newest row takes no row past the gap until it pages down to it.
+  const store = new ChatStore();
+  const held = () => store.view('c1').rows.map((r) => [r.id, r.text]);
+  await store.reread('c1', async () => page({ hasNewer: true, newerCursor: '1' }));
+  store.rows('c1', [row({ id: 1, role: 'user', text: 'edited', revision: 2 }), reply]);
+  assert.deepEqual(held(), [[1, 'edited']]);
+  const below = page({ messages: [reply] });
+  await store.reread('c1', async () => below, 'gone');
+  assert.deepEqual(held(), [[1, 'edited']], 'a page for a window that has since moved is let go');
+  await store.reread(
+    'c1',
+    async () => {
+      store.rows('c1', [row({ id: 3, role: 'assistant', text: 'arrived meanwhile' })]);
+      return below;
+    },
+    '1',
+  );
+  assert.deepEqual(held(), [[1, 'edited'], [2, 'the reply'], [3, 'arrived meanwhile']]);
+  assert.equal(store.view('c1').hasNewer, false);
 });
 
 test('unwatched threads are evicted past MAX_THREADS; watched ones stay', () => {

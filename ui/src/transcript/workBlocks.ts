@@ -267,6 +267,29 @@ function groupAgents(items: Item[]): Item[] {
 }
 
 /**
+ * The hand-offs a later one replaced, which fold with the work. Some models, asked to hand over,
+ * write the hand-off, go on calling tools and write it again, over and over: only the last one
+ * says anything.
+ */
+function replacedHandoffs(rows: readonly MessageRow[]): Set<number> {
+  const out = new Set<number>();
+  let asked = false;
+  let last: MessageRow | undefined;
+  for (const r of rows) {
+    if (r.role === 'user' && r.details?.kind === 'roll-over' && r.text.startsWith('This chat is being rolled over')) {
+      asked = true;
+    } else if (r.role === 'user' && !isHelmNote(r) && !isHelmNudge(r)) {
+      asked = false;
+      last = undefined;
+    } else if (asked && isNote(r) && !alwaysShown(r)) {
+      if (last) out.add(last.id);
+      last = r;
+    }
+  }
+  return out;
+}
+
+/**
  * Lay out rows as items. `live` says whether the newest turn is still running; `expanded` lists
  * the group keys the reader has opened (a turn's `revealKey` opens its group); `dividers` carries
  * when each roll-over happened (keyed by the older session's id) so the meeting of two sessions
@@ -281,7 +304,8 @@ export function layout(
   local = false,
 ): Item[] {
   const items: Item[] = [];
-  const folds = (r: MessageRow): boolean => groupable(r) || (local && isWorkingNote(r));
+  const replaced = replacedHandoffs(rows);
+  const folds = (r: MessageRow): boolean => groupable(r) || replaced.has(r.id) || (local && isWorkingNote(r));
   let i = 0;
   // A page read across a roll-over stack: where the rows change session, put up a divider where
   // the older session the reader meets going up ends.
@@ -351,7 +375,7 @@ export function layout(
     // The reply never folds, even when it is a working note: the last text of a turn always shows.
     // Only while the turn runs can a newer progress line take over from a working note, as it
     // takes over from any note.
-    const keepReply = reply >= 0 && currentProg < reply ? reply : -1;
+    const keepReply = reply >= 0 && currentProg < reply && !replaced.has(work[reply]!.id) ? reply : -1;
     const inGroup = (j: number): boolean => j !== keepReply && folds(work[j]!);
     // One work group per turn, under the whole turn: every groupable row of it in time order,
     // however scattered it arrived among the visible rows. A run of nothing but the blank
