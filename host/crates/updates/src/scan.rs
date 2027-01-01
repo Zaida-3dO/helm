@@ -2,10 +2,18 @@
 //!
 //! The installer build writes `Helm_<version>_x64-setup.exe`. A candidate must carry exactly that
 //! name, be a plain file (not a link) that starts like a Windows program, and have a higher
-//! version than the running app. Nothing here reads the network, and nothing runs the file.
+//! version than the running app. It must also carry a good signature for that version
+//! ([`helm_setupsig`]): being able to write to the folder is not enough to be offered. Nothing
+//! here runs the file.
+//!
+//! The folder may be a share that others can write to, so the file there is never the one that is
+//! started. [`stage`] copies it into a new private folder, checks every byte of the copy, and
+//! keeps the copy open so that it stays as it was checked.
 
+use helm_setupsig::{PublicKey, Refused};
 use std::cmp::Ordering;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 const PREFIX: &str = "Helm_";
@@ -133,8 +141,17 @@ fn check_folder(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What a look in the folder found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The newest setup that may be offered.
+    pub setup: Option<Candidate>,
+    /// Why a newer one was passed over, when its signature is the reason.
+    pub refused: Option<String>,
+}
+
 /// Look in `dir` for the newest setup file that passes the file checks.
-pub fn scan(dir: &Path, current: &Version) -> Result<Option<Candidate>, String> {
+pub fn scan(dir: &Path, current: &Version, keys: &[PublicKey]) -> Result<Found, String> {
     check_folder(dir)?;
     let mut names: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| format!("Could not read the folder: {e}"))? {
@@ -143,47 +160,173 @@ pub fn scan(dir: &Path, current: &Version) -> Result<Option<Candidate>, String> 
             names.push(name.to_owned());
         }
     }
+    let mut found = Found::default();
     // Try the candidates from the newest down, so one bad file does not hide an older good one.
     let mut remaining: Vec<&str> = names.iter().map(String::as_str).collect();
     while let Some(c) = pick_newest(remaining.iter().copied(), current) {
-        if validate(dir, &c.file_name, current).is_ok() {
-            return Ok(Some(c));
+        match validate(dir, &c.file_name, current, keys) {
+            Ok(_) => {
+                found.setup = Some(c);
+                break;
+            }
+            Err(Invalid::Signature(why)) if found.refused.is_none() => {
+                found.refused = Some(not_offered(&c.version, &why));
+            }
+            Err(_) => {}
         }
         remaining.retain(|n| *n != c.file_name);
     }
-    Ok(None)
+    Ok(found)
 }
 
-/// Re-check a candidate right before it is used: the name, that it is newer, that it sits directly
-/// in the folder, and that it is a plain file that starts like a Windows program. Returns its path.
-pub fn validate(dir: &Path, file_name: &str, current: &Version) -> Result<PathBuf, String> {
-    check_folder(dir)?;
+fn not_offered(version: &str, why: &Refused) -> String {
+    format!("Helm {version} is in the update folder but was left alone: {why}.")
+}
+
+/// Why a file in the folder is not a setup to offer.
+#[derive(Debug)]
+enum Invalid {
+    File(&'static str),
+    Signature(Refused),
+}
+
+/// Check one file: the name, that it is newer, that it sits directly in the folder, that it is a
+/// plain file that starts like a Windows program, and that it carries a good signature for its
+/// version. Returns its path and version.
+fn validate(
+    dir: &Path,
+    file_name: &str,
+    current: &Version,
+    keys: &[PublicKey],
+) -> Result<PathBuf, Invalid> {
+    check_folder(dir).map_err(|_| Invalid::File("The update folder is not a plain folder."))?;
     let plain_name = Path::new(file_name)
         .file_name()
         .is_some_and(|n| n == std::ffi::OsStr::new(file_name));
     let newer = version_of_setup_name(file_name).is_some_and(|v| &v > current);
     if !plain_name || !newer {
-        return Err("That is not a newer Helm setup file.".into());
+        return Err(Invalid::File("That is not a newer Helm setup file."));
     }
     let path = dir.join(file_name);
     let meta = std::fs::symlink_metadata(&path)
-        .map_err(|_| "The setup file is no longer there.".to_owned())?;
+        .map_err(|_| Invalid::File("The setup file is no longer there."))?;
     if !meta.is_file() || is_link(&meta) {
-        return Err("The setup file is not a plain file.".into());
+        return Err(Invalid::File("The setup file is not a plain file."));
     }
+    let unreadable = |_| Invalid::File("The setup file could not be read.");
+    let mut file = File::open(&path).map_err(unreadable)?;
     let mut head = [0u8; 2];
-    std::fs::File::open(&path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .map_err(|_| "The setup file could not be read.".to_owned())?;
+    file.read_exact(&mut head).map_err(unreadable)?;
     if &head != b"MZ" {
-        return Err("The setup file is not a Windows program.".into());
+        return Err(Invalid::File("The setup file is not a Windows program."));
     }
+    helm_setupsig::carries_signature(&mut file, version_text(file_name), keys)
+        .map_err(Invalid::Signature)?;
     Ok(path)
+}
+
+/// The version text in a setup's name, as it was signed.
+fn version_text(file_name: &str) -> &str {
+    &file_name[PREFIX.len()..file_name.len() - SUFFIX.len()]
+}
+
+/// A checked copy of a setup file, in a folder of its own. While this is held, nothing can write
+/// to the copy or replace it.
+#[derive(Debug)]
+pub struct Staged {
+    pub path: PathBuf,
+    pub version: String,
+    _held: File,
+}
+
+/// Why no checked copy was made.
+#[derive(Debug)]
+pub enum NotStaged {
+    /// The setup is not one to start.
+    Refused(String),
+    /// It could not be copied, which says nothing about the setup.
+    NotCopied(String),
+}
+
+/// Copy the candidate into a new folder under `into` and check the whole copy. The copy is what
+/// the caller starts: the one in the update folder may be changed by others at any moment, and a
+/// setup started there would also load what somebody put beside it.
+pub fn stage(
+    dir: &Path,
+    candidate: &Candidate,
+    current: &Version,
+    keys: &[PublicKey],
+    into: &Path,
+) -> Result<Staged, NotStaged> {
+    let failed = |e: &dyn std::fmt::Display| {
+        NotStaged::NotCopied(format!(
+            "The setup file could not be copied to this PC: {e}"
+        ))
+    };
+    let refused = |why: Refused| match why {
+        Refused::Unreadable(e) => failed(&e),
+        why => NotStaged::Refused(not_offered(&candidate.version, &why)),
+    };
+    let from = validate(dir, &candidate.file_name, current, keys).map_err(|e| match e {
+        Invalid::File(why) => NotStaged::Refused(why.to_owned()),
+        Invalid::Signature(why) => refused(why),
+    })?;
+    let folder = into.join(uuid::Uuid::new_v4().to_string());
+    helm_core::privfs::create_private_dir_all(&folder).map_err(|e| failed(&e))?;
+    let path = folder.join(&candidate.file_name);
+    let version = version_text(&candidate.file_name);
+    // The bytes alone: no attributes and no second streams come along from the folder. And no
+    // more of them than were signed, however long the file has become.
+    let checked = (|| {
+        let mut from = File::open(&from).map_err(|e| failed(&e))?;
+        let size = helm_setupsig::carries_signature(&mut from, version, keys).map_err(refused)?;
+        from.rewind().map_err(|e| failed(&e))?;
+        let mut from = std::io::BufReader::with_capacity(1 << 20, from).take(size);
+        File::create_new(&path)
+            .and_then(|mut to| std::io::copy(&mut from, &mut to))
+            .map_err(|e| failed(&e))?;
+        let mut file = hold(&path).map_err(|e| failed(&e))?;
+        helm_setupsig::verify(&mut file, version, keys).map_err(refused)?;
+        Ok(file)
+    })();
+    match checked {
+        Ok(held) => Ok(Staged {
+            path,
+            version: candidate.version.clone(),
+            _held: held,
+        }),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            Err(e)
+        }
+    }
+}
+
+/// Open a file for reading in a way that lets others read and run it, and nobody write, rename or
+/// delete it.
+fn hold(path: &Path) -> std::io::Result<File> {
+    let mut how = File::options();
+    how.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        how.share_mode(FILE_SHARE_READ);
+    }
+    how.open(path)
+}
+
+/// Remove the copies earlier updates left. One that is still running stays for the next time.
+pub fn sweep(into: &Path) {
+    for entry in std::fs::read_dir(into).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helm_setupsig::SigningKey;
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
@@ -252,32 +395,111 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_scan_and_the_install_time_recheck() {
+    fn the_folder_scan_and_the_checked_copy() {
+        let key = SigningKey::from_seed(&[1; 32]).unwrap();
+        let stranger = SigningKey::from_seed(&[2; 32]).unwrap();
+        let keys = [key.public()];
         let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().join("staged");
+        let folder = dir.path().join("share");
+        std::fs::create_dir(&folder).unwrap();
         let cur = v("0.3.0");
-        let put = |name: &str, bytes: &[u8]| std::fs::write(dir.path().join(name), bytes).unwrap();
+        let name = |version: &str| format!("Helm_{version}_x64-setup.exe");
+        let put = |version: &str, bytes: &[u8]| {
+            let path = folder.join(name(version));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let look = || scan(&folder, &cur, &keys).unwrap();
         // A newer-looking file that is not a program, a folder with a setup name, and a real one.
-        put("Helm_0.9.0_x64-setup.exe", b"not a program");
-        std::fs::create_dir(dir.path().join("Helm_0.8.0_x64-setup.exe")).unwrap();
-        put("Helm_0.4.0_x64-setup.exe", b"MZ pretend");
-        let found = scan(dir.path(), &cur).unwrap().unwrap();
-        assert_eq!(found.file_name, "Helm_0.4.0_x64-setup.exe");
-        assert!(validate(dir.path(), &found.file_name, &cur).is_ok());
+        key.sign(&put("0.9.0", b"not a program"), "0.9.0").unwrap();
+        std::fs::create_dir(folder.join(name("0.8.0"))).unwrap();
+        key.sign(&put("0.4.0", b"MZ pretend"), "0.4.0").unwrap();
+        let good = Candidate {
+            version: "0.4.0".into(),
+            file_name: name("0.4.0"),
+        };
+        assert_eq!(
+            look(),
+            Found {
+                setup: Some(good.clone()),
+                refused: None
+            }
+        );
         // The install-time check refuses what the scan would not have offered.
         for bad in [
-            "Helm_0.9.0_x64-setup.exe",     // not a program
-            "Helm_0.8.0_x64-setup.exe",     // a folder
-            "Helm_0.2.0_x64-setup.exe",     // missing and older
-            "..\\Helm_0.4.0_x64-setup.exe", // outside the folder
-            "sub/Helm_0.4.0_x64-setup.exe",
-            "evil.exe",
+            name("0.9.0"),                    // not a program
+            name("0.8.0"),                    // a folder
+            name("0.2.0"),                    // missing and older
+            format!("..\\{}", name("0.4.0")), // outside the folder
+            format!("sub/{}", name("0.4.0")),
+            "evil.exe".into(),
         ] {
-            assert!(validate(dir.path(), bad, &cur).is_err(), "{bad}");
+            assert!(validate(&folder, &bad, &cur, &keys).is_err(), "{bad}");
         }
         // The running app caught up after the file was found: no longer an update.
-        assert!(validate(dir.path(), &found.file_name, &v("0.4.0")).is_err());
+        assert!(validate(&folder, &name("0.4.0"), &v("0.4.0"), &keys).is_err());
+
+        // Newer ones with no signature, somebody else's, or a good one made for another version:
+        // each is passed over with the reason, and the older good one is still offered.
+        let signed = std::fs::read(folder.join(name("0.4.0"))).unwrap();
+        for (why, made) in [
+            ("not signed", b"MZ other".to_vec()),
+            ("not valid", {
+                let p = put("0.5.0", b"MZ other");
+                stranger.sign(&p, "0.5.0").unwrap();
+                std::fs::read(p).unwrap()
+            }),
+            ("not valid", signed.clone()),
+        ] {
+            put("0.5.0", &made);
+            let found = look();
+            assert_eq!(found.setup.as_ref(), Some(&good), "{why}");
+            let refused = found.refused.unwrap();
+            assert!(
+                refused.contains("Helm 0.5.0") && refused.contains(why),
+                "{refused}"
+            );
+        }
+        std::fs::remove_file(folder.join(name("0.5.0"))).unwrap();
+
+        // What starts is a private copy, alone in its folder, whatever stands beside the original.
+        std::fs::write(folder.join("version.dll"), b"MZ planted").unwrap();
+        let staged = stage(&folder, &good, &cur, &keys, &into).unwrap();
+        assert!(staged.path.starts_with(&into));
+        assert_eq!(std::fs::read(&staged.path).unwrap(), signed);
+        let beside = std::fs::read_dir(staged.path.parent().unwrap()).unwrap();
+        assert_eq!(beside.count(), 1);
+        #[cfg(windows)]
+        {
+            assert!(File::options().write(true).open(&staged.path).is_err());
+            assert!(std::fs::remove_file(&staged.path).is_err());
+        }
+        // The one in the folder changes after it was offered: same size, same signature.
+        let mut swapped = signed.clone();
+        swapped[5] ^= 1;
+        put("0.4.0", &swapped);
+        assert_eq!(
+            look().setup.as_ref(),
+            Some(&good),
+            "the quick look cannot tell"
+        );
+        let e = stage(&folder, &good, &cur, &keys, &into).unwrap_err();
+        assert!(
+            matches!(&e, NotStaged::Refused(why) if why.contains("changed")),
+            "{e:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&into).unwrap().count(),
+            1,
+            "the bad copy is gone"
+        );
+        drop(staged);
+        sweep(&into);
+        assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0);
+
         // A missing or relative folder is an error, not "nothing found".
-        assert!(scan(&dir.path().join("gone"), &cur).is_err());
-        assert!(scan(Path::new("relative"), &cur).is_err());
+        assert!(scan(&dir.path().join("gone"), &cur, &keys).is_err());
+        assert!(scan(Path::new("relative"), &cur, &keys).is_err());
     }
 }

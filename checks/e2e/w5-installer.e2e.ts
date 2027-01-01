@@ -75,7 +75,7 @@ describe("installer: what the NSIS bundle carries", () => {
     const overlay = JSON.parse(fs.readFileSync(path.join(REPO, "host", "app", "tauri.installer.json"), "utf8")) as { bundle: { resources: Record<string, string> } };
     assert.equal(overlay.bundle.resources["../../target/release/helm-git.exe"], "helm-git.exe", "helm-git.exe lands next to helm.exe, where the host looks for it");
     const script = (JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts["build:installer"]!;
-    assert.match(script, /cargo build --release -p helm-gitshim -p helm-launcher && tauri build .*--config host\/app\/tauri\.installer\.json/, "the stand-in and the launcher are built before the bundle and the overlay is applied");
+    assert.match(script, /cargo build --release -p helm-gitshim -p helm-launcher && tauri build .*--config host\/app\/tauri\.installer\.json && cargo run --release -p helm-setupsig --bin helm-sign -- sign-built$/, "the stand-in and the launcher are built before the bundle, the overlay is applied, and the setup is signed last");
   });
 
   test("the installer carries the launcher and ends it before Helm is closed", () => {

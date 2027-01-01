@@ -16,11 +16,14 @@ helm-hosttools = { path = "../hosttools" }
 # The update watchdog: the launcher program in its one-shot mode. No cycle, since the launcher
 # depends only on core, ipc and platform.
 helm-launcher = { path = "../launcher" }
+# Which setup files may be offered and started.
+helm-setupsig = { path = "../setupsig" }
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

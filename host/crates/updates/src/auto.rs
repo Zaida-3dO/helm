@@ -4,7 +4,8 @@
 //!
 //! It runs the same `update_install` as the button. Each setup file is tried once
 //! (`diagnostics/auto-update.json`), so one that fails cannot restart Helm over and over; the
-//! button still offers it, and a rebuilt file is tried again.
+//! button still offers it, and a rebuilt file is tried again. One that could not be copied from
+//! the folder has not been tried.
 
 use crate::{update_install, UpdateService};
 use helm_core::db::Database;
@@ -100,6 +101,10 @@ pub(crate) async fn look(ctx: &OpCtx, opened: bool, idle: impl Fn() -> Option<u6
         }
         Err(e) => {
             log::warn!("automatic update: {}", e.message);
+            // The copy from the folder failed half way: nothing is wrong with the file itself.
+            if e.code == crate::NOT_COPIED {
+                let _ = std::fs::remove_file(&attempt);
+            }
             false
         }
     }

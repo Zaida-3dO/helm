@@ -32,6 +32,13 @@ npm run e2e -w checks               # end to end against the debug app (build it
 The installer writes `Helm_<version>_x64-setup.exe`. Run it to install Helm for your user; it needs
 no admin rights, and running a newer one updates Helm in place.
 
+Helm offers a setup from the update folder only when it is signed with a key that Helm knows. To
+update from your own builds, make a key once with
+`cargo run -p helm-setupsig --bin helm-sign -- new-key`, put the line it prints in
+`host/crates/setupsig/keys.txt` in place of the one there, and open the first setup you build by hand.
+`build:installer` signs as its last step; without a key it says so, and the setup can still be opened
+by hand. The private key stays in the system's credential store.
+
 The UI also runs on its own, without Tauri, against a fake host: `npx vite --port <port>` in `ui/`.
 Add `?seed=250` to the URL to preload a long chat.
 

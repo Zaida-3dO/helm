@@ -45,8 +45,10 @@ function useSwitch(key: string, initial: boolean): [boolean, (on: boolean) => vo
 
 function describe(s: UpdateStatus | null): string {
   if (!s || !s.source) return 'Helm looks in this folder every 10 minutes for a setup file newer than this version. Nothing is downloaded.';
-  if (s.error) return s.error;
-  return s.available ? `Version ${s.available.version} is ready: restart from the top bar.` : `No setup file newer than ${s.current} in this folder.`;
+  const ready = s.available && `Version ${s.available.version} is ready: restart from the top bar.`;
+  // Both can be true: a setup that was left alone, and an older one that is good.
+  if (ready || s.error) return [ready, s.error].filter(Boolean).join(' ');
+  return `No setup file newer than ${s.current} in this folder.`;
 }
 
 export function UpdateSourceRow() {

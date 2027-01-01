@@ -16,7 +16,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build:debug": "tauri build --debug --no-bundle",
-    "build:installer": "cargo build --release -p helm-gitshim -p helm-launcher && tauri build --bundles nsis --config host/app/tauri.installer.json",
+    "build:installer": "cargo build --release -p helm-gitshim -p helm-launcher && tauri build --bundles nsis --config host/app/tauri.installer.json && cargo run --release -p helm-setupsig --bin helm-sign -- sign-built",
     "test": "npm test --workspaces --if-present"
   },
   "devDependencies": {

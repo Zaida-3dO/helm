@@ -2495,6 +2495,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "helm-setupsig"
+version = "3.2.6"
+dependencies = [
+ "helm-platform",
+ "hex",
+ "ring",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "helm-shell"
 version = "3.2.7"
 dependencies = [
@@ -2598,6 +2609,7 @@ dependencies = [
  "helm-ipc",
  "helm-launcher",
  "helm-platform",
+ "helm-setupsig",
  "helm-workers",
  "log",
  "rusqlite",
@@ -2605,6 +2617,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

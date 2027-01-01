@@ -1,7 +1,8 @@
 // The dev fake host's update ops (the top-bar pill and Settings → General's update folder in a
 // plain browser). `?update=ready` in the page URL starts with a folder chosen and a newer setup
 // found; otherwise no folder is chosen, and choosing one (the fake folder dialog answers
-// C:/Helm/builds) finds the same newer setup.
+// C:/Helm/builds) finds the same newer setup. `?update=unsigned` adds a still newer one that was
+// left alone because it carries no signature.
 //
 // Dev builds only. fakeHost.ts imports this file, so this file only imports types from it.
 
@@ -12,14 +13,14 @@ import type { FakeOpHandler } from './fakeHost.ts';
 const FOLDER = 'C:/Helm/builds';
 
 export function updatesFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
-  const ready = typeof location !== 'undefined' && new URLSearchParams(location.search).get('update') === 'ready';
-  let source: string | null = ready ? FOLDER : null;
+  const asked = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('update') : null;
+  let source: string | null = asked === 'ready' || asked === 'unsigned' ? FOLDER : null;
   const status = (): UpdateStatus => ({
     current: '0.3.0',
     source,
     available: source ? { version: '0.3.1', fileName: 'Helm_0.3.1_x64-setup.exe' } : null,
     checkedAt: source ? Date.now() : null,
-    error: null,
+    error: asked === 'unsigned' ? 'Helm 0.3.2 is in the update folder but was left alone: it is not signed.' : null,
   });
   const handler: FakeOpHandler = (op, a, ctx) => {
     switch (op) {

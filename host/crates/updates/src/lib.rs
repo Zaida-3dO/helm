@@ -7,7 +7,10 @@
 //! installer build writes `Helm_<version>_x64-setup.exe` (Settings, General). After launch and then
 //! every 10 minutes Helm looks there for a setup file with a higher version than its own. When one
 //! is found the top bar offers "Restart to update"; confirming quits Helm the way a quit does
-//! (drafts saved, workers drained) and starts that setup file, hands-free and detached.
+//! (drafts saved, workers drained) and starts that setup, hands-free and detached.
+//!
+//! Only a setup signed with a key this Helm knows is offered, and what starts is a private copy
+//! of it that was checked whole ([`scan::stage`]): others may be able to write to the folder.
 //!
 //! | op | class | does |
 //! |---|---|---|
@@ -43,7 +46,8 @@ use helm_core::lifecycle::{AppControl, QuitCoordinator, QuitOutcome, Shell, Work
 use helm_core::prefs::{self, PrefKey};
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, AppEvent, EventSink, OpClass, OpCtx, OpRegistry, Services};
-use scan::{Candidate, Version};
+use helm_setupsig::PublicKey;
+use scan::{Candidate, NotStaged, Staged, Version};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -51,6 +55,13 @@ use std::time::Duration;
 
 /// The folder to look in. Only the user chooses it, because it decides what program Helm runs.
 pub const UPDATE_SOURCE: PrefKey = PrefKey::classified("updateSource");
+
+/// The folder under the profile that checked copies of setups are started from.
+const STAGED: &str = "update-setup";
+
+/// The error code of an install that could not copy the setup from the folder: a share that went
+/// away, a full disk. Nothing is wrong with the setup, so it is worth trying again.
+pub(crate) const NOT_COPIED: &str = "not_copied";
 
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(15);
 const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -140,6 +151,7 @@ pub struct UpdateService {
     db: Arc<Database>,
     events: Arc<dyn EventSink>,
     current: Version,
+    keys: Vec<PublicKey>,
     state: Mutex<State>,
 }
 
@@ -149,8 +161,16 @@ impl UpdateService {
             db,
             events,
             current,
+            keys: helm_setupsig::built_in(),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Accept setups signed with these keys instead of the built-in ones.
+    #[cfg(test)]
+    fn with_keys(mut self, keys: Vec<PublicKey>) -> Self {
+        self.keys = keys;
+        self
     }
 
     fn source(&self) -> Option<PathBuf> {
@@ -166,8 +186,8 @@ impl UpdateService {
     pub fn check(&self) -> Value {
         let (found, error) = match self.source() {
             None => (None, None),
-            Some(dir) => match scan::scan(&dir, &self.current) {
-                Ok(found) => (found, None),
+            Some(dir) => match scan::scan(&dir, &self.current, &self.keys) {
+                Ok(found) => (found.setup, found.refused),
                 Err(e) => (None, Some(e)),
             },
         };
@@ -196,18 +216,34 @@ impl UpdateService {
         })
     }
 
-    /// The newer setup file, checked again against the disk. The path is built here, from the
-    /// saved folder, never taken from the caller.
+    /// The newer setup in the saved folder now, and where it is. The path is built here, never
+    /// taken from the caller.
     fn candidate(&self) -> Result<(Candidate, PathBuf), ApiError> {
         let dir = self
             .source()
             .ok_or_else(|| ApiError::conflict("No update folder is chosen."))?;
-        let found = scan::scan(&dir, &self.current)
-            .map_err(ApiError::conflict)?
-            .ok_or_else(|| ApiError::conflict("There is no newer setup file in the folder."))?;
-        let path =
-            scan::validate(&dir, &found.file_name, &self.current).map_err(ApiError::conflict)?;
-        Ok((found, path))
+        let found = scan::scan(&dir, &self.current, &self.keys).map_err(ApiError::conflict)?;
+        let setup = found.setup.ok_or_else(|| {
+            ApiError::conflict(
+                found
+                    .refused
+                    .unwrap_or_else(|| "There is no newer setup file in the folder.".into()),
+            )
+        })?;
+        let path = dir.join(&setup.file_name);
+        Ok((setup, path))
+    }
+
+    /// A checked copy of the newer setup, ready to start.
+    fn stage(&self, profile: &Profile) -> Result<Staged, ApiError> {
+        let (setup, path) = self.candidate()?;
+        let dir = path.parent().unwrap_or(&path);
+        let into = profile.path(STAGED);
+        scan::sweep(&into);
+        scan::stage(dir, &setup, &self.current, &self.keys, &into).map_err(|e| match e {
+            NotStaged::Refused(why) => ApiError::conflict(why),
+            NotStaged::NotCopied(why) => ApiError::new(NOT_COPIED, why),
+        })
     }
 }
 
@@ -242,10 +278,14 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     services.insert(Arc::new(SetupLauncher::real()));
     services.insert(Arc::new(RelaunchWatch::real()));
     services.insert(svc.clone());
+    let staged = services.get::<Profile>().map(|p| p.path(STAGED));
     std::thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
             std::thread::sleep(FIRST_CHECK_AFTER);
+            if let Some(dir) = staged {
+                scan::sweep(&dir);
+            }
             loop {
                 svc.check();
                 std::thread::sleep(CHECK_EVERY);
@@ -351,8 +391,14 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let workers = ctx.services.need::<Workers>()?.0.clone();
     let shell = ctx.services.need::<Shell>()?.0.clone();
     let caller = caller_chat_id(&args);
-    // Refuse before stopping anything when the file is not good.
-    svc.candidate()?;
+    let profile = ctx.services.need::<Profile>()?;
+    // Before anything is stopped: a file that is not good stops nothing.
+    let staged = {
+        let (svc, profile) = (svc.clone(), profile.clone());
+        tokio::task::spawn_blocking(move || svc.stage(&profile))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))??
+    };
     match quit
         .run_for_update(
             ctx.events.clone(),
@@ -371,36 +417,22 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
                     shell.show_main();
                 }
             };
-            let profile = ctx.services.get::<Profile>();
-            let diag = profile.as_ref().map(|p| p.path("diagnostics"));
-            // Check once more as late as possible.
-            let (found, path) = match svc.candidate() {
-                Ok(c) => c,
-                Err(e) => {
-                    call_off();
-                    return Err(e);
-                }
-            };
+            let diag = profile.path("diagnostics");
             // The resume record goes first, so the next run finds it however it is started; it
             // is removed again if the setup does not start.
-            match &diag {
-                Some(d) => helm_core::trail::note_update_resume(
-                    d,
-                    &helm_core::trail::UpdateResume {
-                        from: env!("CARGO_PKG_VERSION").to_owned(),
-                        to: found.version.clone(),
-                        caller_chat_id: caller,
-                        at_ms: now_ms() as i64,
-                    },
-                ),
-                None => log::warn!("update: no profile; the resume record was not left"),
-            }
-            let setup_pid = match (launcher.0)(&path) {
+            helm_core::trail::note_update_resume(
+                &diag,
+                &helm_core::trail::UpdateResume {
+                    from: env!("CARGO_PKG_VERSION").to_owned(),
+                    to: staged.version.clone(),
+                    caller_chat_id: caller,
+                    at_ms: now_ms() as i64,
+                },
+            );
+            let setup_pid = match (launcher.0)(&staged.path) {
                 Ok(pid) => pid,
                 Err(e) => {
-                    if let Some(d) = &diag {
-                        helm_core::trail::clear_update_resume(d);
-                    }
+                    helm_core::trail::clear_update_resume(&diag);
                     call_off();
                     return Err(ApiError::internal(e.to_string()));
                 }
@@ -408,22 +440,17 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             // The promise outlives us: leave the note the always-on launcher watches, and start
             // the watchdog, so the installed Helm starts again once the setup's process ends,
             // whatever the setup did. Neither may keep Helm from exiting.
-            match (&profile, &diag) {
-                (Some(p), Some(d)) => {
-                    helm_core::trail::note_update_pending(d, setup_pid, now_ms() as i64);
-                    match ctx.services.get::<RelaunchWatch>() {
-                        Some(watch) => match (watch.0)(p, setup_pid) {
-                            Ok(pid) => log::info!("update: relaunch watch started (pid {pid})"),
-                            Err(e) => log::warn!(
-                                "update: the relaunch watch was not started: {e}; the setup's own relaunch and the launcher remain"
-                            ),
-                        },
-                        None => log::warn!(
-                            "update: no relaunch watch; the setup's own relaunch and the launcher remain"
-                        ),
-                    }
-                }
-                _ => log::warn!("update: no profile; the relaunch note and watch were not left"),
+            helm_core::trail::note_update_pending(&diag, setup_pid, now_ms() as i64);
+            match ctx.services.get::<RelaunchWatch>() {
+                Some(watch) => match (watch.0)(&profile, setup_pid) {
+                    Ok(pid) => log::info!("update: relaunch watch started (pid {pid})"),
+                    Err(e) => log::warn!(
+                        "update: the relaunch watch was not started: {e}; the setup's own relaunch and the launcher remain"
+                    ),
+                },
+                None => log::warn!(
+                    "update: no relaunch watch; the setup's own relaunch and the launcher remain"
+                ),
             }
             log::info!("restarting to update (setup pid {setup_pid})");
             shell.exit(0);
@@ -483,14 +510,16 @@ mod tests {
         let db = Arc::new(Database::open(&profile.db_path(), &MigrationRegistry::new()).unwrap());
         let sink = Arc::new(RecordingSink::default());
         let shell = Arc::new(FakeShell::default());
-        let launched: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let key = helm_setupsig::SigningKey::from_seed(&[5; 32]).unwrap();
+        // What was started: the file's name, and its content at that moment.
+        type Started = (PathBuf, Vec<u8>);
+        let launched: Arc<Mutex<Vec<Started>>> = Arc::default();
         let l2 = launched.clone();
         let quit = Arc::new(QuitCoordinator::new());
-        let svc = Arc::new(UpdateService::new(
-            db.clone(),
-            sink.clone(),
-            Version::parse("0.3.0").unwrap(),
-        ));
+        let svc = Arc::new(
+            UpdateService::new(db.clone(), sink.clone(), Version::parse("0.3.0").unwrap())
+                .with_keys(vec![key.public()]),
+        );
         let mut s = Services::new();
         s.insert(db.clone());
         s.insert(profile.clone());
@@ -506,7 +535,8 @@ mod tests {
             if r2.load(Ordering::SeqCst) {
                 return Err(std::io::Error::other("refused"));
             }
-            l2.lock().unwrap().push(p.to_path_buf());
+            let content = std::fs::read(p).unwrap();
+            l2.lock().unwrap().push((p.to_path_buf(), content));
             Ok(4242)
         }))));
         // The watchdog records the setup it was asked to watch, and starts nothing.
@@ -552,7 +582,21 @@ mod tests {
 
         // A newer setup appears: the next check reports it once, and the dialog data lists at
         // most four of the six running chats.
-        std::fs::write(setups.join("Helm_0.3.1_x64-setup.exe"), b"MZ").unwrap();
+        let setup = setups.join("Helm_0.3.1_x64-setup.exe");
+        let put = |bytes: &[u8]| {
+            std::fs::write(&setup, bytes).unwrap();
+            key.sign(&setup, "0.3.1").unwrap();
+            std::fs::read(&setup).unwrap()
+        };
+        // One with no signature is named, never offered and never started.
+        std::fs::write(&setup, b"MZ").unwrap();
+        let st = update_check(&ctx, Value::Null).unwrap();
+        assert_eq!(st["available"], Value::Null);
+        assert!(st["error"].as_str().unwrap().contains("not signed"), "{st}");
+        let err = update_install(ctx.clone(), Value::Null).await.unwrap_err();
+        assert!(err.message.contains("not signed"), "{}", err.message);
+        assert!(!quit.is_quitting(), "nothing was stopped for it");
+        let first = put(b"MZ");
         let kinds_before = sink.kinds().len();
         let st = update_check(&ctx, Value::Null).unwrap();
         assert_eq!(st["available"]["version"], "0.3.1");
@@ -638,10 +682,16 @@ mod tests {
         let out = confirm(json!({"callerChatId": "chat-1"})).await.unwrap();
         assert_eq!(out["outcome"], "restarting");
         assert_eq!(*watched.lock().unwrap(), vec![4242]);
-        assert_eq!(
-            *launched.lock().unwrap(),
-            vec![setups.join("Helm_0.3.1_x64-setup.exe")]
-        );
+        // What starts is a copy of it in Helm's own folder.
+        {
+            let launched = launched.lock().unwrap();
+            let [(path, content)] = launched.as_slice() else {
+                panic!("one start: {launched:?}");
+            };
+            assert!(path.starts_with(profile.path(STAGED)), "{path:?}");
+            assert_eq!(path.file_name(), setup.file_name());
+            assert_eq!(*content, first);
+        }
         assert_eq!(shell.0.load(Ordering::SeqCst), 100);
         assert_eq!(
             shell.1.lock().unwrap().len(),
@@ -713,7 +763,6 @@ mod tests {
             .unwrap();
 
         // A setup that does not start is not tried again until the file changes.
-        let setup = setups.join("Helm_0.3.1_x64-setup.exe");
         #[cfg(windows)]
         {
             let writing = std::fs::OpenOptions::new()
@@ -728,8 +777,8 @@ mod tests {
         refuse.store(false, Ordering::SeqCst);
         assert!(!look(true, long).await, "tried already");
         assert!(launched.lock().unwrap().is_empty());
-        std::fs::write(&setup, b"MZ, built again").unwrap();
+        let again = put(b"MZ, built again");
         assert!(look(false, long).await);
-        assert_eq!(*launched.lock().unwrap(), vec![setup]);
+        assert_eq!(launched.lock().unwrap()[0].1, again);
     }
 }

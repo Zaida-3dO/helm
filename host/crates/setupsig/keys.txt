@@ -1,0 +1,5 @@
+# The public keys a Helm setup may be signed with, one per line (64 hex digits).
+# Each belongs to a private key that never leaves the PC that builds the setups.
+# Building Helm for yourself? Run `cargo run -p helm-setupsig --bin helm-sign -- new-key`
+# and put the key it prints here in place of the one below.
+360dbf094bf139a01c254b5f29023ce6e2a288c855dbfc57efb2e15c9d11e329
