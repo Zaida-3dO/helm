@@ -76,6 +76,8 @@ export interface ChipModel {
   tooltip: string;
   /** True while "Off for today" holds: the menu then offers "Back on". */
   pausedToday: boolean;
+  /** False when only chosen chats are shown in Spanish: there is then nothing to pause. */
+  canPause: boolean;
 }
 
 /** `HH:MM` of a moment in local time. */
@@ -86,7 +88,7 @@ export function clockText(ms: number): string {
 
 /** The composer chip: only for a person who has the layer enabled or a chat set to on, never for a remote chat. */
 export function chipModel(settings: EsSettings | null, state: EsActive | undefined, now: number): ChipModel {
-  const hidden: ChipModel = { visible: false, on: false, tooltip: '', pausedToday: false };
+  const hidden: ChipModel = { visible: false, on: false, tooltip: '', pausedToday: false, canPause: false };
   if (!state || !settings || state.reason === 'remote') return hidden;
   if (!settings.enabled && state.reason !== 'chatOn') return hidden;
   const until = state.until != null ? ` until ${clockText(state.until)}` : '';
@@ -96,12 +98,13 @@ export function chipModel(settings: EsSettings | null, state: EsActive | undefin
     chatOff: 'Spanish is off in this chat.',
     chatOn: 'Spanish is on in this chat.',
     disabled: 'Spanish is off.',
+    notChosen: 'Spanish is off in this chat; it turns on only in the chats you choose.',
     offToday: `Spanish is off for today; it comes back${until ? until.replace(' until', ' at') : ''}.`,
     outsideWindow: `Spanish is off outside its hours${state.until != null ? `; it comes back at ${clockText(state.until)}` : ''}.`,
     window: `Spanish is on${until}.`,
     allDay: 'Spanish is on all day.',
   };
-  return { visible: true, on: state.active, tooltip: why[state.reason], pausedToday };
+  return { visible: true, on: state.active, tooltip: why[state.reason], pausedToday, canPause: settings.everyChat };
 }
 
 /** The lines the hover card shows for a marked word: its meaning and nothing else. The strength

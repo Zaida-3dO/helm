@@ -274,7 +274,9 @@ fn why_off(reason: crate::learner::types::EsActiveReason) -> &'static str {
         R::ChatOff => "The Spanish view is off for this chat.",
         R::OffToday => "The Spanish view is off for today.",
         R::OutsideWindow => "The Spanish view is off outside its hours.",
-        R::Disabled | R::Window | R::AllDay | R::ChatOn => "The Spanish view is off.",
+        R::Disabled | R::NotChosen | R::Window | R::AllDay | R::ChatOn => {
+            "The Spanish view is off."
+        }
     }
 }
 

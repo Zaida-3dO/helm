@@ -24,6 +24,7 @@ import type { FakeOpHandler } from './fakeHost.ts';
 
 const SETTINGS: EsSettings = {
   enabled: false,
+  everyChat: true,
   window: null,
   offUntil: null,
   dialect: 'es-ES',

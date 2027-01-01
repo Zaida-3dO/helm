@@ -231,6 +231,8 @@ pub struct EsWindow {
 #[serde(rename_all = "camelCase")]
 pub struct EsSettings {
     pub enabled: bool,
+    /// `false`: nothing turns on by itself, only the chats set to "always" are shown in Spanish.
+    pub every_chat: bool,
     /// `null`: all day.
     pub window: Option<EsWindow>,
     /// Off until this moment (epoch ms): "off today" sets it to the next 04:00.
@@ -253,6 +255,7 @@ impl Default for EsSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            every_chat: true,
             window: Some(EsWindow {
                 from: "19:00".into(),
                 to: "23:00".into(),
@@ -278,6 +281,8 @@ pub enum EsActiveReason {
     ChatOff,
     ChatOn,
     Disabled,
+    /// Only chosen chats are shown in Spanish, and this one was not.
+    NotChosen,
     OffToday,
     OutsideWindow,
     Window,

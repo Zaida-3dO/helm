@@ -127,38 +127,59 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
         </p>
       )}
 
-      <SettingRow title="Show chats in Spanish" description="Turn the Spanish view on. Each chat can still be set to always or never from its ES button." testId="es-row-enabled">
+      <SettingRow title="Show chats in Spanish" description="Turn the Spanish view on. Each chat can also be set to always or never from its ES button." testId="es-row-enabled">
         <Checkbox label="On" checked={saved.enabled} onChange={(enabled) => change({ enabled })} data-testid="es-enabled" />
       </SettingRow>
 
-      <SettingRow title="Hours" description={windowLabel(saved.window)} testId="es-row-window">
-        <div className="es-window">
-          <Checkbox label="All day" checked={allDay} onChange={(on) => change({ window: on ? null : { from, to } })} data-testid="es-window-all-day" />
-          {!allDay && (
-            <span className="es-window-times">
-              <TextInput type="time" aria-label="From" value={from} onChange={(e) => editWindow(e.target.value, to)} data-testid="es-window-from" />
-              <span>to</span>
-              <TextInput type="time" aria-label="To" value={to} onChange={(e) => editWindow(from, e.target.value)} data-testid="es-window-to" />
-            </span>
-          )}
-        </div>
+      <SettingRow
+        title="Turn on in"
+        description={saved.everyChat ? 'Every chat turns Spanish on by itself, except the ones set to never.' : 'Nothing turns on by itself. Use a chat’s ES button and choose “always”.'}
+        testId="es-row-every-chat"
+      >
+        <Segmented
+          label="Turn on in"
+          value={saved.everyChat ? 'every' : 'chosen'}
+          options={[
+            { value: 'every', label: 'Every chat' },
+            { value: 'chosen', label: 'Only chats I choose' },
+          ]}
+          onChange={(v) => change({ everyChat: v === 'every' })}
+          testId="es-every-chat"
+        />
       </SettingRow>
-      {problem && (
+
+      {saved.everyChat && (
+        <SettingRow title="Hours" description={windowLabel(saved.window)} testId="es-row-window">
+          <div className="es-window">
+            <Checkbox label="All day" checked={allDay} onChange={(on) => change({ window: on ? null : { from, to } })} data-testid="es-window-all-day" />
+            {!allDay && (
+              <span className="es-window-times">
+                <TextInput type="time" aria-label="From" value={from} onChange={(e) => editWindow(e.target.value, to)} data-testid="es-window-from" />
+                <span>to</span>
+                <TextInput type="time" aria-label="To" value={to} onChange={(e) => editWindow(from, e.target.value)} data-testid="es-window-to" />
+              </span>
+            )}
+          </div>
+        </SettingRow>
+      )}
+      {saved.everyChat && problem && (
         <p className="es-error" role="alert" data-testid="es-window-problem">
           {problem}
         </p>
       )}
 
-      <SettingRow title={paused ? 'Off for today' : 'Pause for today'} description={paused || 'Turns the Spanish view off until 04:00, then it comes back by itself.'} testId="es-row-off-today">
-        <Button
-          variant="secondary"
-          onClick={() => change({ offUntil: paused ? null : nextFourAm(Date.now()) })}
-          data-testid="es-off-today"
-          data-paused={paused ? 'true' : 'false'}
-        >
-          {paused ? 'Back on' : 'Off for today'}
-        </Button>
-      </SettingRow>
+      {saved.everyChat && (
+        <SettingRow title={paused ? 'Off for today' : 'Pause for today'} description={paused || 'Turns the Spanish view off until 04:00, then it comes back by itself.'} testId="es-row-off-today">
+          <Button
+            variant="secondary"
+            onClick={() => change({ offUntil: paused ? null : nextFourAm(Date.now()) })}
+            data-testid="es-off-today"
+            data-paused={paused ? 'true' : 'false'}
+          >
+            {paused ? 'Back on' : 'Off for today'}
+          </Button>
+        </SettingRow>
+      )}
 
       <SettingRow title="Spanish" description="Which Spanish the words and spelling follow." testId="es-row-dialect">
         <Segmented label="Dialect" value={saved.dialect} options={DIALECTS} onChange={(dialect) => change({ dialect })} testId="es-dialect" />
@@ -194,7 +215,7 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
         </select>
       </SettingRow>
 
-      <SettingRow title="Show Spanish on the phone" description="The phone's voice chat shows its text in Spanish too, in the same hours. What it says aloud stays English." testId="es-row-phone">
+      <SettingRow title="Show Spanish on the phone" description="The phone's voice chat shows its text in Spanish too, whenever the chat does. What it says aloud stays English." testId="es-row-phone">
         <Checkbox label="On" checked={saved.phone} onChange={(phone) => change({ phone })} data-testid="es-phone" />
       </SettingRow>
 

@@ -402,6 +402,20 @@ fn the_window_and_what_it_means() {
             local(19, 30),
             a(true, Why::Window, Some(local(23, 0))),
         ),
+        (
+            "only chosen chats: a chat that follows stays off inside the hours",
+            r#"{"enabled": true, "everyChat": false}"#.into(),
+            Some("c-follow"),
+            local(19, 30),
+            a(false, Why::NotChosen, None),
+        ),
+        (
+            "only chosen chats: one set to on is on",
+            r#"{"enabled": true, "everyChat": false}"#.into(),
+            Some("c-on"),
+            local(12, 0),
+            a(true, Why::ChatOn, None),
+        ),
     ];
     for (name, json, chat, now, want) in rows {
         let s = parse_strict(&serde_json::from_str(&json).unwrap()).unwrap();
@@ -836,6 +850,12 @@ fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
                 hour(5)
             ),
         );
+        hist(
+            tx,
+            "n",
+            hour(0),
+            r#"{"enabled": true, "everyChat": false, "window": null}"#,
+        );
         chat_hist(tx, "c-on", hour(0), "on");
         chat_hist(tx, "c-off", hour(0), "off");
         Ok::<(), rusqlite::Error>(())
@@ -851,6 +871,20 @@ fn the_arrival_gate_reads_the_state_at_the_messages_moment() {
             false,
         ),
         ("on when it arrived", "p", "c1", hour(3), true),
+        (
+            "only chosen chats: a chat that follows",
+            "n",
+            "c1",
+            hour(3),
+            false,
+        ),
+        (
+            "only chosen chats: one set to on",
+            "n",
+            "c-on",
+            hour(3),
+            true,
+        ),
         (
             "a switch carried over from the session before holds from the chat's start",
             "p",

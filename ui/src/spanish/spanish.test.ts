@@ -39,6 +39,7 @@ const rendering = (over: Partial<EsRendering> = {}): EsRendering => ({
 const active = (over: Partial<EsActive> = {}): EsActive => ({ active: true, reason: 'allDay', until: null, phone: true, ...over });
 const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   enabled: true,
+  everyChat: true,
   window: null,
   offUntil: null,
   dialect: 'es-ES',
@@ -205,6 +206,7 @@ test('the chip is drawn only for a person who has the layer in play, and says wh
     { name: 'this chat never', s: settings(), st: active({ active: false, reason: 'chatOff' }), visible: true, on: false, says: /off in this chat/ },
     { name: 'this chat always, layer off', s: settings({ enabled: false }), st: active({ reason: 'chatOn' }), visible: true, on: true, says: /on in this chat/ },
     { name: 'a chat on another computer', s: settings(), st: active({ active: false, reason: 'remote' }), visible: false },
+    { name: 'only chosen chats: the button stays, with no hour in its words', s: settings({ everyChat: false }), st: active({ active: false, reason: 'notChosen' }), visible: true, on: false, says: /^Spanish is off in this chat; it turns on only in the chats you choose\.$/ },
   ];
   for (const x of rows) {
     const m = chipModel(x.s, x.st, at);

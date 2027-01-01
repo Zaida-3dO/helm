@@ -46,9 +46,13 @@ export function ComposerChip({ ctx }: { ctx: AccessoryContext }) {
     { id: 'chat-follow', label: 'In this chat: follow my setting', checked: mode === 'follow', onSelect: () => void store.setChatMode(chatId, 'follow').catch(fail) },
     { id: 'chat-on', label: 'In this chat: always', checked: mode === 'on', onSelect: () => void store.setChatMode(chatId, 'on').catch(fail) },
     { id: 'chat-off', label: 'In this chat: never', checked: mode === 'off', onSelect: () => void store.setChatMode(chatId, 'off').catch(fail) },
-    m.pausedToday
-      ? { id: 'back-on', label: 'Back on', separator: true, onSelect: () => void store.setOffToday(false).catch(fail) }
-      : { id: 'off-today', label: 'Off for today', separator: true, onSelect: () => void store.setOffToday(true).catch(fail) },
+    ...(m.canPause
+      ? [
+          m.pausedToday
+            ? { id: 'back-on', label: 'Back on', separator: true, onSelect: () => void store.setOffToday(false).catch(fail) }
+            : { id: 'off-today', label: 'Off for today', separator: true, onSelect: () => void store.setOffToday(true).catch(fail) },
+        ]
+      : []),
     { id: 'settings', label: 'Spanish settings…', separator: true, onSelect: () => openSpanishPage('settings') },
     { id: 'progress', label: 'Progress…', onSelect: () => openSpanishPage('progress') },
   ];

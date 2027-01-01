@@ -3,4 +3,4 @@
 /**
  * Why the layer is on or off for a person (and chat) right now.
  */
-export type EsActiveReason = "remote" | "chatOff" | "chatOn" | "disabled" | "offToday" | "outsideWindow" | "window" | "allDay";
+export type EsActiveReason = "remote" | "chatOff" | "chatOn" | "disabled" | "notChosen" | "offToday" | "outsideWindow" | "window" | "allDay";

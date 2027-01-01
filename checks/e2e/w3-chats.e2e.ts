@@ -361,4 +361,37 @@ describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
 ${es?.log().slice(-3000)}`);
     }
   });
+
+  test("S2: with only chosen chats, a fresh chat stays English inside the hours until it is set to always", async () => {
+    try {
+      const at = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+      const current = (await api(esPage(), "es_settings_get", {})) as Record<string, unknown>;
+      const window = { from: at(Date.now() - 60 * 60_000), to: at(Date.now() + 60 * 60_000) };
+      await api(esPage(), "es_settings_save", { settings: { ...current, enabled: true, window, offUntil: null } });
+      await newChat(esPage(), scratchDir("helm-e2e-chat-"));
+      const chip = (on: boolean) => esPage().locator(tid("es-chip", `[data-on="${on}"]`)).waitFor({ timeout: 10_000 });
+      await chip(true);
+      // The choice is on the settings page, and takes the hours with it.
+      await esPage().locator(tid("es-chip")).click();
+      await esPage().locator(tid("es-chip-menu")).getByText("Spanish settings…").click();
+      await esPage().locator(tid("es-row-window")).waitFor({ timeout: 10_000 });
+      await esPage().getByText("Only chats I choose").click();
+      await esPage().locator(tid("es-row-window")).waitFor({ state: "detached", timeout: 5_000 });
+      await esPage().keyboard.press("Escape");
+      await chip(false);
+      await send(esPage(), "see you on tuesday");
+      await waitStatus(esPage(), "idle");
+      await esPage().waitForTimeout(1_500);
+      assert.equal(await esPage().locator(tid("es-body")).count(), 0, "nothing turned itself on");
+      await esPage().locator(tid("es-chip")).click();
+      assert.equal(await esPage().locator(tid("es-chip-menu")).getByText("Off for today").count(), 0, "there is nothing to pause");
+      await esPage().locator(tid("es-chip-menu")).getByText("In this chat: always").click();
+      await chip(true);
+      await send(esPage(), "hello there my friend");
+      await esPage().locator(tid("es-body")).first().waitFor({ timeout: 30_000 });
+    } catch (e) {
+      await shot(esPage(), OUT, "w3-spanish-chosen-failed");
+      throw e;
+    }
+  });
 });

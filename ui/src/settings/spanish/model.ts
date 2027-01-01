@@ -92,6 +92,8 @@ export function activeLine(a: EsActive, now: number): string {
       return 'Off in a chat on another computer.';
     case 'disabled':
       return 'Off. Turn it on in Settings.';
+    case 'notChosen':
+      return 'On only in the chats you choose.';
   }
 }
 
@@ -167,6 +169,7 @@ export function sourceLabel(source: string): string {
 export function sameSettings(a: EsSettings, b: EsSettings): boolean {
   return (
     a.enabled === b.enabled &&
+    a.everyChat === b.everyChat &&
     a.offUntil === b.offUntil &&
     a.dialect === b.dialect &&
     a.level === b.level &&

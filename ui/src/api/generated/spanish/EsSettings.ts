@@ -10,6 +10,10 @@ import type { Strictness } from "./Strictness";
  */
 export type EsSettings = { enabled: boolean, 
 /**
+ * `false`: nothing turns on by itself, only the chats set to "always" are shown in Spanish.
+ */
+everyChat: boolean, 
+/**
  * `null`: all day.
  */
 window: EsWindow | null, 

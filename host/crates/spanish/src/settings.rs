@@ -112,8 +112,9 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
             Ok(d)
         };
     };
-    const FIELDS: [&str; 10] = [
+    const FIELDS: [&str; 11] = [
         "enabled",
+        "everyChat",
         "window",
         "offUntil",
         "dialect",
@@ -154,6 +155,9 @@ fn parse(v: &Value, strict: bool) -> Result<EsSettings, String> {
     }
     Ok(EsSettings {
         enabled: field(o, "enabled", strict, d.enabled, |v| bool_of(v, "enabled"))?,
+        every_chat: field(o, "everyChat", strict, d.every_chat, |v| {
+            bool_of(v, "everyChat")
+        })?,
         window: field(o, "window", strict, d.window.clone(), window_of)?,
         off_until: field(o, "offUntil", strict, d.off_until, off_until_of)?,
         dialect: field(o, "dialect", strict, d.dialect, |v| {
@@ -436,6 +440,9 @@ pub fn effective(
     if !s.enabled {
         return answer(false, EsActiveReason::Disabled, None);
     }
+    if !s.every_chat {
+        return answer(false, EsActiveReason::NotChosen, None);
+    }
     if let Some(until) = s.off_until.filter(|u| *u > now) {
         return answer(false, EsActiveReason::OffToday, Some(until));
     }
@@ -469,7 +476,7 @@ pub fn arrived_active(
     let Some(s) = settings_at(conn, profile, at) else {
         return false;
     };
-    if !s.enabled {
+    if !s.enabled || !s.every_chat {
         return false;
     }
     if s.off_until.is_some_and(|u| u > at) {
@@ -484,7 +491,7 @@ pub fn arrived_active(
 
 /// The next moment a person's answer (with no chat named) changes by itself.
 pub fn next_boundary(s: &EsSettings, now: i64, zone: &dyn Zone) -> Option<i64> {
-    if !s.enabled {
+    if !s.enabled || !s.every_chat {
         return None;
     }
     let off = s.off_until.filter(|u| *u > now);

@@ -21,6 +21,7 @@ const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime(
 
 const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   enabled: true,
+  everyChat: true,
   window: { from: '19:00', to: '23:00' },
   offUntil: null,
   dialect: 'es-ES',
@@ -84,6 +85,7 @@ test('the active line follows the reason', () => {
     [a('offToday', at(22, 4)), 'Off for today; it comes back at 04:00.'],
     [a('outsideWindow', at(21, 19) + 24 * 3600_000), 'Off until 19:00, when its hours start.'],
     [a('disabled'), 'Off. Turn it on in Settings.'],
+    [a('notChosen'), 'On only in the chats you choose.'],
     [a('chatOff'), 'Off in this chat.'],
     [a('remote'), 'Off in a chat on another computer.'],
   ];
@@ -138,6 +140,7 @@ test('word sources, settings equality and model choices', () => {
   assert.equal(sameSettings(settings(), settings()), true);
   const differs: Array<Partial<EsSettings>> = [
     { enabled: false },
+    { everyChat: false },
     { window: null },
     { window: { from: '19:00', to: '23:30' } },
     { offUntil: 5 },
